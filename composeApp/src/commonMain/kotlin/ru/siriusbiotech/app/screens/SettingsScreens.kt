@@ -52,6 +52,7 @@ import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.Tag
+import ru.siriusbiotech.app.design.ThemeSlider
 import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.onboardingGradientColors
 import ru.siriusbiotech.app.design.brandGradientMesh
@@ -226,14 +227,14 @@ private fun ThemeSettingRow(state: AppState) {
     ) {
         Column(Modifier.weight(1f)) {
             WireText(
-                text = "Тёмная тема",
+                text = "Тема приложения",
                 size = 14.5.sp,
                 lineHeight = 19.sp,
                 weight = FontWeight.Medium,
                 color = SiriusColors.Ink,
             )
             WireText(
-                text = if (state.darkTheme) "Включена" else "Выключена",
+                text = if (state.darkTheme) "Тёмная" else "Светлая",
                 size = 11.5.sp,
                 lineHeight = 15.sp,
                 color = SiriusColors.Muted,
@@ -241,7 +242,10 @@ private fun ThemeSettingRow(state: AppState) {
             )
         }
         Spacer(Modifier.width(8.dp))
-        WireSwitch(checked = state.darkTheme, onCheckedChange = { state.setDarkTheme(it) })
+        ThemeSlider(
+            checked = state.darkTheme,
+            onCheckedChange = { state.setDarkTheme(it) },
+        )
     }
 }
 

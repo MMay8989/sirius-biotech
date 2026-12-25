@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -111,6 +112,7 @@ import ru.siriusbiotech.app.design.SwipeRefreshBox
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireIcons
+import ru.siriusbiotech.app.design.rememberImeMirrorModifier
 import ru.siriusbiotech.app.design.WireText
 
 @Composable
@@ -382,7 +384,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
         messages.groupBy { it.createdAt.take(10) }.toSortedMap()
     }
     val todayMoscow = currentMoscowDate()
-    val totalLazyItems = (if (meeting != null) 1 else 0) + groupedMessages.size + messages.size
+    val totalLazyItems = groupedMessages.size + messages.size
 
     LaunchedEffect(chatId) {
         state.loadThread(chatId)
@@ -426,6 +428,19 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
             onBlockUser = { blockConfirm = true },
         )
         if (state.isOffline) OfflineBanner(lastSyncAt = state.lastSyncAt, onRetry = { state.refreshAll() })
+        if (meeting != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 17.dp, end = 17.dp, top = 8.dp, bottom = 2.dp),
+            ) {
+                ChatMeetingPreview(
+                    meeting = meeting,
+                    otherName = state.people.firstOrNull { it.id == chat?.personId }?.name ?: "",
+                    onClick = { state.openMeeting(meeting.id) },
+                )
+            }
+        }
         if (messages.isEmpty() && loading) {
             LoadingBlock("Загружаем сообщения…", modifier = Modifier.weight(1f))
         } else if (messages.isEmpty()) {
@@ -442,15 +457,6 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
                 contentPadding = PaddingValues(start = 17.dp, end = 17.dp, top = 10.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (meeting != null) {
-                    item(key = "meeting-preview") {
-                        ChatMeetingPreview(
-                            meeting = meeting,
-                            otherName = state.people.firstOrNull { it.id == chat?.personId }?.name ?: "",
-                            onClick = { state.openMeeting(meeting.id) },
-                        )
-                    }
-                }
                 groupedMessages.forEach { (date, dateMessages) ->
                     item(key = "date-$date") {
                         WireText(
@@ -1472,6 +1478,12 @@ internal fun ChatComposer(
     onSend: () -> Unit,
 ) {
     val canSend = (draft.isNotBlank() || pendingAttachments.isNotEmpty() || pendingForward != null) && !sending
+    var composerFocused by remember { mutableStateOf(false) }
+    val imeMirrorModifier = rememberImeMirrorModifier(
+        value = draft,
+        isPassword = false,
+        focused = composerFocused,
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1671,7 +1683,10 @@ internal fun ChatComposer(
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraftChange,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { composerFocused = it.isFocused }
+                        .then(imeMirrorModifier),
                     enabled = !sending,
                     maxLines = 4,
                     textStyle = TextStyle(

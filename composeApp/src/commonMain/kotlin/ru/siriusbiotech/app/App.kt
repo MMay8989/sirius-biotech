@@ -36,6 +36,9 @@ import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.siriusBackground
+import ru.siriusbiotech.app.design.ImeMirrorOverlay
+import ru.siriusbiotech.app.design.ImeMirrorState
+import ru.siriusbiotech.app.design.LocalImeMirror
 import ru.siriusbiotech.app.design.SiriusTheme
 import ru.siriusbiotech.app.design.InAppNotificationBanner
 import ru.siriusbiotech.app.design.Toast
@@ -88,6 +91,7 @@ import ru.siriusbiotech.app.screens.WelcomeScreen
 @Composable
 fun App(repository: AppRepository) {
     val state = remember { AppState(repository) }
+    val imeMirror = remember { ImeMirrorState() }
     DisposableEffect(Unit) {
         onDispose { state.dispose() }
     }
@@ -117,12 +121,16 @@ fun App(repository: AppRepository) {
         density = baseDensity.density * UI_SCALE_BASE * state.uiScale,
         fontScale = baseDensity.fontScale,
     )
-    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+    CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
+        LocalImeMirror provides imeMirror,
+    ) {
     SiriusTheme(darkTheme = state.darkTheme) {
         if (state.maintenance) {
             MaintenanceScreen(onRetry = { state.retrySystemConfig() })
             return@SiriusTheme
         }
+        androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -167,6 +175,8 @@ fun App(repository: AppRepository) {
                     )
                 }
             }
+        }
+        ImeMirrorOverlay(imeMirror)
         }
         LaunchedEffect(state.stage, state.isGuest) {
             if (state.stage == AppStage.Main && !state.isGuest) {

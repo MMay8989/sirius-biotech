@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.siriusbiotech.app.data.AppState
@@ -170,21 +171,50 @@ fun ProfileScreen(state: AppState) {
                 Spacer(Modifier.height(4.dp))
                 WireText("Портфолио", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
                 Spacer(Modifier.height(9.dp))
-                AppCard(padding = PaddingValues(17.dp)) {
-                    WireText(
-                        text = "Проекты и публикации",
-                        size = 15.sp,
-                        lineHeight = 19.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.Ink,
-                    )
-                    WireText(
-                        text = "2 публикации, видно участникам",
-                        size = 12.5.sp,
-                        lineHeight = 16.sp,
-                        color = SiriusColors.Muted,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
+                if (profile.portfolio.isEmpty()) {
+                    AppCard(padding = PaddingValues(17.dp)) {
+                        WireText(
+                            text = "Портфолио пока не заполнено",
+                            size = 13.sp,
+                            lineHeight = 18.sp,
+                            color = SiriusColors.Muted,
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        profile.portfolio.forEach { item ->
+                            AppCard(padding = PaddingValues(16.dp)) {
+                                WireText(
+                                    text = item.title,
+                                    size = 15.sp,
+                                    lineHeight = 19.sp,
+                                    weight = FontWeight.Bold,
+                                    color = SiriusColors.Ink,
+                                )
+                                if (item.description.isNotBlank()) {
+                                    WireText(
+                                        text = item.description,
+                                        size = 13.sp,
+                                        lineHeight = 18.sp,
+                                        color = SiriusColors.Muted,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                                if (item.url.isNotBlank()) {
+                                    WireText(
+                                        text = item.url,
+                                        size = 12.5.sp,
+                                        lineHeight = 16.sp,
+                                        weight = FontWeight.Medium,
+                                        color = SiriusColors.TealDark,
+                                        modifier = Modifier.padding(top = 5.dp),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(20.dp))
                 Row(

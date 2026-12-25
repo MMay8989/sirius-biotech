@@ -738,6 +738,18 @@ class AndroidAppRepository(context: Context) : AppRepository {
         }
         patch.emailVisibility?.let { body.put("emailVisibility", it) }
         patch.phoneVisibility?.let { body.put("phoneVisibility", it) }
+        patch.portfolio?.let { items ->
+            val array = JSONArray()
+            items.forEach { item ->
+                array.put(
+                    JSONObject()
+                        .put("title", item.title)
+                        .put("description", item.description)
+                        .put("url", item.url),
+                )
+            }
+            body.put("portfolio", array)
+        }
         patch.consent?.let { body.put("consent", it) }
         parseAndCacheProfile(request("PATCH", "/api/v1/me/profile", body = body))
     }
@@ -907,8 +919,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     private fun parseBootstrap(root: JSONObject): BootstrapData {
         val rawSessions = root.array("sessions").objects()
-        val publishedSessions = rawSessions.filter { it.str("label") == "PUBLISHED" }
-        val sessions = (publishedSessions.ifEmpty { rawSessions }).map(::parseSession)
+        val sessions = rawSessions.map(::parseSession)
 
         val posts = parsePublishedPosts(root.array("posts").objects())
 
@@ -2290,7 +2301,22 @@ class AndroidAppRepository(context: Context) : AppRepository {
             emailVerified = if (obj.has("email_verified")) obj.optBoolean("email_verified", true) else obj.optBoolean("emailVerified", true),
             profileCompleted = if (obj.has("profile_completed")) obj.optBoolean("profile_completed", true) else obj.optBoolean("profileCompleted", true),
             consentAcceptedAt = obj.firstStr("consent_accepted_at", "consentAcceptedAt"),
+            portfolio = parsePortfolioItems(obj.optJSONArray("portfolio")),
         )
+    }
+
+    private fun parsePortfolioItems(array: JSONArray?): List<PortfolioItem> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val title = item.str("title").trim()
+            if (title.isBlank()) return@mapNotNull null
+            PortfolioItem(
+                title = title.take(200),
+                description = item.str("description").trim().take(2000),
+                url = item.str("url").trim().take(1000),
+            )
+        }.take(30)
     }
 
     private fun parsePerson(obj: JSONObject): Person {
@@ -2310,6 +2336,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
             interests = interests,
             contactEmail = contacts?.str("email").orEmpty(),
             contactPhone = contacts?.str("phone").orEmpty(),
+            portfolio = parsePortfolioItems(obj.optJSONArray("portfolio")),
         )
     }
 

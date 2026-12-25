@@ -104,11 +104,18 @@ data class UserProfile(
     val emailVerified: Boolean = true,
     val profileCompleted: Boolean = true,
     val consentAcceptedAt: String = "",
+    val portfolio: List<PortfolioItem> = emptyList(),
 ) {
     val initials: String get() = initialsOf(name)
     val firstName: String get() = givenName.ifBlank { firstNameOf(name) }
     val subtitle: String get() = listOf(position, company).filter { it.isNotBlank() }.joinToString(", ")
 }
+
+data class PortfolioItem(
+    val title: String,
+    val description: String = "",
+    val url: String = "",
+)
 
 data class AuthCandidate(
     val selectionId: String,
@@ -134,6 +141,7 @@ data class OwnProfilePatch(
     val interests: List<String>? = null,
     val emailVisibility: String? = null,
     val phoneVisibility: String? = null,
+    val portfolio: List<PortfolioItem>? = null,
     val consent: Boolean? = null,
 )
 
@@ -239,6 +247,7 @@ data class Person(
     val interests: List<String> = emptyList(),
     val contactEmail: String = "",
     val contactPhone: String = "",
+    val portfolio: List<PortfolioItem> = emptyList(),
 ) {
     val initials: String get() = initialsOf(name)
     val subtitle: String get() = listOf(position, company).filter { it.isNotBlank() }.joinToString(", ")

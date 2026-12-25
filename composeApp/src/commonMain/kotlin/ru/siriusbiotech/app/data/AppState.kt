@@ -3353,6 +3353,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 val updated = repo.patchMeeting(meetingId, status)
                 meetings = meetings.map { if (it.id == meetingId) updated else it }
+                availableTablesBySlot.clear()
                 refreshPeopleQuietly()
                 showToast(
                     when (status) {
@@ -3382,6 +3383,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 val updated = repo.patchMeeting(meetingId, "cancelled", clean)
                 meetings = meetings.map { if (it.id == meetingId) updated else it }
+                availableTablesBySlot.clear()
                 refreshPeopleQuietly()
                 showToast("Встреча отменена")
                 onSuccess()
@@ -3415,6 +3417,12 @@ class AppState(private val repo: AppRepository) {
     fun availableTablesFor(date: String, time: String): List<MeetingTableSlot>? =
         availableTablesBySlot[availableTablesSlotKey(date, time)]
 
+    fun unavailableTableNumbersFor(date: String, time: String): Set<Int>? {
+        val slots = availableTablesFor(date, time) ?: return null
+        val free = slots.filter { it.available }.mapNotNull { it.tableNumber }.toSet()
+        return ((1..20).toSet() - free).ifEmpty { emptySet() }
+    }
+
     fun loadAvailableTables(date: String, time: String, force: Boolean = false) {
         val cleanDate = date.take(10)
         val cleanTime = time.take(5)
@@ -3426,7 +3434,6 @@ class AppState(private val repo: AppRepository) {
                 .filter { it.available }
                 .mapNotNull { it.tableNumber }
                 .toSet()
-                .takeIf { cached.isNotEmpty() }
             return
         }
         if (availableTablesLoading[key] == true) return
@@ -3434,13 +3441,11 @@ class AppState(private val repo: AppRepository) {
             availableTablesLoading[key] = true
             try {
                 val slots = repo.getAvailableTables(cleanDate, cleanTime)
-                if (slots.isNotEmpty()) {
-                    availableTablesBySlot[key] = slots
-                    activeAvailableTableNumbers = slots
-                        .filter { it.available }
-                        .mapNotNull { it.tableNumber }
-                        .toSet()
-                }
+                availableTablesBySlot[key] = slots
+                activeAvailableTableNumbers = slots
+                    .filter { it.available }
+                    .mapNotNull { it.tableNumber }
+                    .toSet()
             } catch (_: Exception) {
                 // Gracefully fall back to local meeting table filtering when offline or unsupported
             } finally {
@@ -3468,8 +3473,8 @@ class AppState(private val repo: AppRepository) {
                     if (lang == "en") "Participant is not available in this time slot. Choose another time."
                     else "Участник недоступен в выбранное время. Выберите другой слот."
                 "only pending" in lower || "reschedul" in lower || "перенес" in lower ->
-                    if (lang == "en") "Only pending meetings can be rescheduled. Cancel and book a new meeting instead."
-                    else "Перенести можно только ожидающую встречу. Отмените текущую и назначьте новую."
+                    if (lang == "en") "This meeting can no longer be rescheduled."
+                    else "Эту встречу нельзя перенести."
                 "already booked" in lower || "время уже занято" in lower ->
                     conflictMessage
                 raw.isNotBlank() -> raw
@@ -3521,7 +3526,7 @@ class AppState(private val repo: AppRepository) {
                 )
                 meetings = meetings + created
                 meetingOptions.remove(personId)
-                availableTablesBySlot.remove(availableTablesSlotKey(date, startClock))
+                availableTablesBySlot.clear()
                 stack = stack.dropLastWhile { it is Route.Booking } + Route.BookingSuccess(created.id, isCounter = false)
                 onSuccess()
             } catch (e: Exception) {
@@ -3574,7 +3579,7 @@ class AppState(private val repo: AppRepository) {
                 val closed = original.copy(status = closedStatus, reason = "Предложено другое время")
                 meetings = meetings.map { if (it.id == meetingId) closed else it } + created
                 meetingOptions.remove(otherId)
-                availableTablesBySlot.remove(availableTablesSlotKey(date, startClock))
+                availableTablesBySlot.clear()
                 stack = stack.dropLastWhile { it is Route.CounterOffer } +
                     Route.BookingSuccess(created.id, isCounter = true)
                 onSuccess()

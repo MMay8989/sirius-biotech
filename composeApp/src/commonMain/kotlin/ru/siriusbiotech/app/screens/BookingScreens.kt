@@ -108,11 +108,22 @@ fun BookingScreen(state: AppState, personId: String) {
     val optionsLoading = state.meetingOptionsLoading[personId] == true
     val date = dates[dateIndex.coerceIn(dates.indices)]
     val slot = BOOKING_TIME_SLOTS[timeIndex.coerceIn(BOOKING_TIME_SLOTS.indices)]
+    val slotStartClock = slot.substringBefore('–')
     val slotEnabled = options == null || bookingSlotEnabled(date, slot, options)
+    val freeTables = state.availableTablesFor(date, slotStartClock)
+    val disabledTables = state.unavailableTableNumbersFor(date, slotStartClock).orEmpty()
 
     LaunchedEffect(personId) {
         state.clearBookingError()
         state.loadMeetingOptions(personId, force = true)
+    }
+    LaunchedEffect(date, slotStartClock) {
+        state.loadAvailableTables(date, slotStartClock)
+    }
+    LaunchedEffect(freeTables) {
+        if (freeTables != null && (table <= 0 || table in disabledTables)) {
+            table = (1..20).firstOrNull { it !in disabledTables } ?: 0
+        }
     }
 
     Column(Modifier.fillMaxSize().siriusBackground()) {
@@ -163,10 +174,15 @@ fun BookingScreen(state: AppState, personId: String) {
                 Spacer(Modifier.height(16.dp))
                 BookingSectionTitle("Стол")
                 Spacer(Modifier.height(8.dp))
-                BookingTableGrid(selected = table, compact = compact, onSelect = {
-                    table = it
-                    state.clearBookingError()
-                })
+                BookingTableGrid(
+                    selected = table.takeIf { it > 0 },
+                    compact = compact,
+                    disabledTables = disabledTables,
+                    onSelect = {
+                        table = it
+                        state.clearBookingError()
+                    },
+                )
                 Spacer(Modifier.height(18.dp))
                 BookingSectionTitle("Тема встречи")
                 Spacer(Modifier.height(8.dp))
@@ -192,7 +208,8 @@ fun BookingScreen(state: AppState, personId: String) {
                 SiriusButton(
                     text = "Готово",
                     onClick = { confirmOpen = true },
-                    enabled = slotEnabled && title.isNotBlank() && !state.bookingSubmitting,
+                    enabled = slotEnabled && title.isNotBlank() && table > 0 &&
+                        table !in disabledTables && !state.bookingSubmitting,
                     height = 52.dp,
                 )
                 Spacer(Modifier.height(28.dp))
@@ -514,13 +531,22 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                         )
                     }
                     meeting.status == "accepted" -> {
-                        SiriusButton(
-                            text = "Отменить встречу",
-                            onClick = { cancelOpen = true },
-                            kind = SiriusButtonKind.Danger,
-                            enabled = state.meetingActionId == null,
-                            height = 50.dp,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SiriusButton(
+                                text = "Изменить время",
+                                onClick = { state.openCounterOffer(meeting.id) },
+                                kind = SiriusButtonKind.Secondary,
+                                enabled = state.meetingActionId == null,
+                                height = 50.dp,
+                            )
+                            SiriusButton(
+                                text = "Отменить встречу",
+                                onClick = { cancelOpen = true },
+                                kind = SiriusButtonKind.Danger,
+                                enabled = state.meetingActionId == null,
+                                height = 50.dp,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(28.dp))
@@ -587,12 +613,23 @@ fun CounterOfferScreen(state: AppState, meetingId: String) {
     val optionsLoading = state.meetingOptionsLoading[otherId] == true
     val date = dates[dateIndex.coerceIn(dates.indices)]
     val slot = BOOKING_TIME_SLOTS[timeIndex.coerceIn(BOOKING_TIME_SLOTS.indices)]
+    val slotStartClock = slot.substringBefore('–')
     val slotEnabled = options == null || bookingSlotEnabled(date, slot, options)
-    val canSubmit = slotEnabled && table > 0 && !state.bookingSubmitting
+    val freeTables = state.availableTablesFor(date, slotStartClock)
+    val disabledTables = state.unavailableTableNumbersFor(date, slotStartClock).orEmpty()
+    val canSubmit = slotEnabled && table > 0 && table !in disabledTables && !state.bookingSubmitting
 
     LaunchedEffect(meetingId, otherId) {
         state.clearBookingError()
         state.loadMeetingOptions(otherId, force = true)
+    }
+    LaunchedEffect(date, slotStartClock) {
+        state.loadAvailableTables(date, slotStartClock)
+    }
+    LaunchedEffect(freeTables) {
+        if (freeTables != null && (table <= 0 || table in disabledTables)) {
+            table = (1..20).firstOrNull { it !in disabledTables } ?: 0
+        }
     }
 
     Column(Modifier.fillMaxSize().siriusBackground()) {
@@ -708,6 +745,7 @@ fun CounterOfferScreen(state: AppState, meetingId: String) {
                 BookingTableGrid(
                     selected = table.takeIf { it > 0 },
                     compact = compact,
+                    disabledTables = disabledTables,
                     onSelect = {
                         table = it
                         state.clearBookingError()
@@ -871,6 +909,7 @@ private fun BookingTimeWheelRow(
 private fun BookingTableGrid(
     selected: Int?,
     compact: Boolean,
+    disabledTables: Set<Int> = emptySet(),
     onSelect: (Int) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)) {
@@ -880,7 +919,7 @@ private fun BookingTableGrid(
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
             ) {
                 row.forEach { number ->
-                    val unavailable = number in BOOKING_UNAVAILABLE_TABLES
+                    val unavailable = number in BOOKING_UNAVAILABLE_TABLES || number in disabledTables
                     val isSelected = selected == number
                     val shape = SiriusShape
                     Box(

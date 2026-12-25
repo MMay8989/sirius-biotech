@@ -592,6 +592,7 @@ private fun MeetingsTab(state: AppState, compact: Boolean) {
                     mode = subTab,
                     onAccept = { acceptTarget = meeting },
                     onDecline = { declineTarget = meeting },
+                    onReschedule = { state.openCounterOffer(meeting.id) },
                     onCancel = { cancelTarget = meeting },
                 )
             }
@@ -785,6 +786,7 @@ private fun MeetingListCard(
     mode: Int,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
+    onReschedule: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val incoming = meeting.isIncoming(me)
@@ -910,13 +912,31 @@ private fun MeetingListCard(
             )
         } else if (scheduledMode) {
             Spacer(Modifier.height(10.dp))
-            SiriusButton(
-                text = "Отменить встречу",
-                onClick = onCancel,
-                kind = SiriusButtonKind.Danger,
-                height = 44.dp,
-                enabled = state.meetingActionId == null,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillButton(
+                    text = "Изменить время",
+                    onClick = onReschedule,
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    enabled = state.meetingActionId == null,
+                    height = 40.dp,
+                    horizontalPadding = 10.dp,
+                    fontSize = 12.sp,
+                )
+                PillButton(
+                    text = "Отменить",
+                    onClick = onCancel,
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    enabled = state.meetingActionId == null,
+                    height = 40.dp,
+                    horizontalPadding = 10.dp,
+                    fontSize = 12.sp,
+                )
+            }
         }
         if (historyMode && meeting.reason.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
@@ -1228,21 +1248,50 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                     Spacer(Modifier.height(11.dp))
                     WireText("Портфолио", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
                     Spacer(Modifier.height(9.dp))
-                    AppCard(padding = PaddingValues(17.dp)) {
-                        WireText(
-                            text = "Проекты и публикации",
-                            size = 15.sp,
-                            lineHeight = 19.sp,
-                            weight = FontWeight.Bold,
-                            color = SiriusColors.Ink,
-                        )
-                        WireText(
-                            text = "4 публикации, открыто для участников",
-                            size = 12.5.sp,
-                            lineHeight = 16.sp,
-                            color = SiriusColors.Muted,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+                    if (person.portfolio.isEmpty()) {
+                        AppCard(padding = PaddingValues(16.dp)) {
+                            WireText(
+                                text = "Портфолио пока не заполнено",
+                                size = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SiriusColors.Muted,
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            person.portfolio.forEach { item ->
+                                AppCard(padding = PaddingValues(16.dp)) {
+                                    WireText(
+                                        text = item.title,
+                                        size = 15.sp,
+                                        lineHeight = 19.sp,
+                                        weight = FontWeight.Bold,
+                                        color = SiriusColors.Ink,
+                                    )
+                                    if (item.description.isNotBlank()) {
+                                        WireText(
+                                            text = item.description,
+                                            size = 13.sp,
+                                            lineHeight = 18.sp,
+                                            color = SiriusColors.Muted,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        )
+                                    }
+                                    if (item.url.isNotBlank()) {
+                                        WireText(
+                                            text = item.url,
+                                            size = 12.5.sp,
+                                            lineHeight = 16.sp,
+                                            weight = FontWeight.Medium,
+                                            color = SiriusColors.TealDark,
+                                            modifier = Modifier.padding(top = 5.dp),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     Spacer(Modifier.height(28.dp))
                 }

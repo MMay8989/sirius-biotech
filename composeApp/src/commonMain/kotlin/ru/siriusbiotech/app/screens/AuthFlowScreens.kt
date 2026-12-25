@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -68,6 +69,7 @@ import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.onboardingGradientColors
 import ru.siriusbiotech.app.design.brandGradientMesh
+import ru.siriusbiotech.app.design.rememberImeMirrorModifier
 import ru.siriusbiotech.app.design.WireText
 
 @Composable
@@ -75,7 +77,13 @@ fun OtpScreen(state: AppState) {
     var code by rememberSaveable { mutableStateOf("") }
     var secondsLeft by rememberSaveable { mutableStateOf(60) }
     var resendTick by remember { mutableStateOf(0) }
+    var otpFocused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val imeMirrorModifier = rememberImeMirrorModifier(
+        value = code,
+        isPassword = false,
+        focused = otpFocused,
+    )
 
     LaunchedEffect(resendTick) {
         secondsLeft = 60
@@ -130,7 +138,9 @@ fun OtpScreen(state: AppState) {
                     modifier = Modifier
                         .size(1.dp)
                         .alpha(0f)
-                        .focusRequester(focusRequester),
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { otpFocused = it.isFocused }
+                        .then(imeMirrorModifier),
                     enabled = !state.loginBusy,
                     singleLine = true,
                     textStyle = TextStyle(fontFamily = AppFontFamily, fontSize = 1.sp, color = Color.Transparent),

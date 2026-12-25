@@ -1,5 +1,6 @@
 package ru.siriusbiotech.app.design
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -79,12 +80,18 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppNotification
 import ru.siriusbiotech.app.data.AppNotificationKind
@@ -282,10 +289,15 @@ fun SiriusTextField(
         var passwordVisible by remember { mutableStateOf(false) }
         val shape = SiriusShape
         val hidden = isPassword && !passwordVisible
+        val imeMirrorModifier = rememberImeMirrorModifier(
+            value = value,
+            isPassword = isPassword,
+            focused = focused,
+        )
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().then(imeMirrorModifier),
             enabled = enabled,
             singleLine = singleLine,
             textStyle = TextStyle(
@@ -378,10 +390,15 @@ fun SearchField(
     val focused by interactionSource.collectIsFocusedAsState()
     val shape = SiriusShape
     val compactField = minHeight < 48.dp
+    val imeMirrorModifier = rememberImeMirrorModifier(
+        value = value,
+        isPassword = false,
+        focused = focused,
+    )
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().then(imeMirrorModifier),
         singleLine = true,
         textStyle = TextStyle(
             fontFamily = AppFontFamily,
@@ -563,8 +580,6 @@ fun GuestPromptCard(
         WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
         Spacer(Modifier.height(12.dp))
         WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(7.dp))
-        WireText(text, size = 13.5.sp, lineHeight = 19.sp, color = SiriusColors.Muted, textAlign = TextAlign.Center)
         Spacer(Modifier.height(16.dp))
         SiriusButton(
             text = "Войти в аккаунт",
@@ -934,10 +949,17 @@ fun BrandWordmark(
 @Composable
 fun SharedHeader(state: AppState) {
     val foreground = Color.White
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
+                .shadow(
+                    elevation = 3.dp,
+                    shape = RectangleShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.20f),
+                    spotColor = Color.Black.copy(alpha = 0.20f),
+                )
                 .background(SiriusColors.HeaderGradient)
                 .statusBarsPadding(),
         ) {
@@ -1037,12 +1059,6 @@ fun SharedHeader(state: AppState) {
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(Color.White.copy(alpha = 0.16f)),
-        )
         if (state.isOffline) {
             OfflineBanner(lastSyncAt = state.lastSyncAt, onRetry = { state.refreshAll() })
         }
@@ -1387,10 +1403,6 @@ fun EmptyState(
         WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
         Spacer(Modifier.height(14.dp))
         WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, textAlign = TextAlign.Center)
-        if (text.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            WireText(text, size = 13.5.sp, lineHeight = 19.sp, color = SiriusColors.Muted, textAlign = TextAlign.Center)
-        }
         if (actionText != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
             SiriusButton(
@@ -1510,6 +1522,73 @@ fun ThemedPillNotice(
             textAlign = TextAlign.Center,
             maxLines = 2,
         )
+    }
+}
+
+@Composable
+fun ThemeSlider(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 29.dp else 3.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "themeThumb",
+    )
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier = modifier
+            .size(width = 58.dp, height = 32.dp)
+            .clip(shape)
+            .background(if (checked) SiriusColors.Dark else SiriusColors.SoftBg)
+            .border(1.5.dp, if (checked) SiriusColors.Dark else SiriusColors.Line, shape)
+            .clickable { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+                .border(1.dp, if (checked) SiriusColors.Dark else SiriusColors.Line, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(15.dp)) {
+                val w = size.width
+                val h = size.height
+                if (checked) {
+                    val center = Offset(w * 0.42f, h * 0.50f)
+                    val radius = size.minDimension * 0.34f
+                    drawCircle(color = Color(0xFF1F2A2C), radius = radius, center = center)
+                    drawCircle(
+                        color = Color.White,
+                        radius = radius * 0.86f,
+                        center = Offset(center.x + radius * 0.55f, center.y - radius * 0.32f),
+                    )
+                } else {
+                    val center = Offset(w * 0.5f, h * 0.5f)
+                    val radius = size.minDimension * 0.20f
+                    val rayStart = radius * 1.45f
+                    val rayEnd = radius * 2.05f
+                    val rayColor = Color(0xFFD08A2E)
+                    drawCircle(color = rayColor, radius = radius, center = center)
+                    for (i in 0 until 8) {
+                        val angle = i * (PI / 4.0)
+                        val dx = cos(angle).toFloat()
+                        val dy = sin(angle).toFloat()
+                        drawLine(
+                            color = rayColor,
+                            start = Offset(center.x + dx * rayStart, center.y + dy * rayStart),
+                            end = Offset(center.x + dx * rayEnd, center.y + dy * rayEnd),
+                            strokeWidth = size.minDimension * 0.09f,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

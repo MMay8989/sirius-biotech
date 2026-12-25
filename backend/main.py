@@ -432,8 +432,35 @@ def fail(status=404, detail='Not found'):
     raise HTTPException(status, detail)
 
 
+def parse_portfolio(row):
+    keys = row.keys() if hasattr(row, 'keys') else []
+    if 'portfolio' not in keys:
+        return []
+    try:
+        raw = json.loads(row['portfolio'] or '[]')
+    except Exception:
+        raw = []
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for item in raw[:30]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get('title') or '').strip()[:200]
+        if not title:
+            continue
+        result.append({
+            'title': title,
+            'description': str(item.get('description') or '').strip()[:2000],
+            'url': str(item.get('url') or '').strip()[:1000],
+        })
+    return result
+
+
 def profile(row):
-    return {k: row[k] for k in ('id', 'name', 'role', 'bio', 'company', 'position', 'avatar_url')}
+    result = {k: row[k] for k in ('id', 'name', 'role', 'bio', 'company', 'position', 'avatar_url')}
+    result['portfolio'] = parse_portfolio(row)
+    return result
 
 
 def own_interests(row):
@@ -763,6 +790,7 @@ def init_db():
                 'password_hash': "TEXT NOT NULL DEFAULT ''", 'password_changed_at': "TEXT NOT NULL DEFAULT ''",
                 'email_visibility': "TEXT NOT NULL DEFAULT 'after_meeting'",
                 'phone_visibility': "TEXT NOT NULL DEFAULT 'after_meeting'",
+                'portfolio': "TEXT NOT NULL DEFAULT '[]'",
                 'last_seen': 'REAL NOT NULL DEFAULT 0',
                 'email_verified': 'INTEGER NOT NULL DEFAULT 0',
                 'profile_completed': 'INTEGER NOT NULL DEFAULT 0',
@@ -2720,6 +2748,12 @@ class ProfilePatch(Model):
     position: str | None = Field(default=None,max_length=200)
 
 
+class PortfolioItem(Model):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default='', max_length=2000)
+    url: str = Field(default='', max_length=1000)
+
+
 class OwnProfilePatch(Model):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     surname: str | None = Field(default=None, max_length=100)
@@ -2733,6 +2767,7 @@ class OwnProfilePatch(Model):
     interests: list[str] | None = Field(default=None, max_length=30)
     emailVisibility: Literal['all', 'after_meeting', 'nobody'] | None = None
     phoneVisibility: Literal['all', 'after_meeting', 'nobody'] | None = None
+    portfolio: list[PortfolioItem] | None = Field(default=None, max_length=30)
     consent: bool | None = None
 
 
@@ -2782,6 +2817,26 @@ def _apply_own_profile_patch(data: OwnProfilePatch, user: dict):
                 if value and value not in clean:
                     clean.append(value[:80])
             c.execute('UPDATE people SET interests=? WHERE id=?', (json.dumps(clean[:30], ensure_ascii=False), user['id']))
+        if 'portfolio' in changes:
+            clean_portfolio = []
+            for item in changes['portfolio'] or []:
+                if isinstance(item, dict):
+                    raw_title = item.get('title')
+                    raw_description = item.get('description')
+                    raw_url = item.get('url')
+                else:
+                    raw_title = getattr(item, 'title', '')
+                    raw_description = getattr(item, 'description', '')
+                    raw_url = getattr(item, 'url', '')
+                title = str(raw_title or '').strip()[:200]
+                if not title:
+                    continue
+                clean_portfolio.append({
+                    'title': title,
+                    'description': str(raw_description or '').strip()[:2000],
+                    'url': str(raw_url or '').strip()[:1000],
+                })
+            c.execute('UPDATE people SET portfolio=? WHERE id=?', (json.dumps(clean_portfolio[:30], ensure_ascii=False), user['id']))
         updated = c.execute('SELECT * FROM people WHERE id=?', (user['id'],)).fetchone()
         if 'name' not in changes:
             first = updated['first_name'] or ''
@@ -5127,8 +5182,8 @@ def counter_meeting(meeting_id: str,data: MeetingCounter,user=Depends(require_on
         row = c.execute('SELECT * FROM meetings WHERE id=? AND (owner_id=? OR person_id=?)',(meeting_id,user['id'],user['id'])).fetchone()
         if not row:
             error = (404, 'Not found')
-        elif row['status'] != 'pending':
-            error = (409, 'Only pending meetings can be rescheduled')
+        elif row['status'] not in ('pending', 'accepted'):
+            error = (409, 'Only pending or accepted meetings can be rescheduled')
         else:
             other = row['person_id'] if row['owner_id'] == user['id'] else row['owner_id']
             other_row = c.execute("SELECT active, deleted FROM people WHERE id=?", (other,)).fetchone()

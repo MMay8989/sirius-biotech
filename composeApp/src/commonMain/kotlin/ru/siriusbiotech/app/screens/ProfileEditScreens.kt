@@ -40,6 +40,7 @@ import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
 import ru.siriusbiotech.app.data.OwnProfilePatch
+import ru.siriusbiotech.app.data.PortfolioItem
 import ru.siriusbiotech.app.data.normalizeProfileCategory
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.CloseButton
@@ -78,6 +79,12 @@ fun EditProfileScreen(state: AppState) {
     var phone by rememberSaveable { mutableStateOf(profile.phone) }
     var bio by rememberSaveable { mutableStateOf(profile.bio) }
     var interests by rememberSaveable { mutableStateOf(profile.interests) }
+    var portfolio by remember(profile.id) { mutableStateOf(profile.portfolio) }
+    var portfolioSheet by remember { mutableStateOf(false) }
+    var portfolioEditIndex by remember { mutableStateOf<Int?>(null) }
+    var portfolioTitle by remember { mutableStateOf("") }
+    var portfolioDescription by remember { mutableStateOf("") }
+    var portfolioUrl by remember { mutableStateOf("") }
     var categorySheet by remember { mutableStateOf(false) }
     var interestSheet by remember { mutableStateOf(false) }
     var customInterest by remember { mutableStateOf("") }
@@ -153,16 +160,86 @@ fun EditProfileScreen(state: AppState) {
             )
 
             ProfileSection("Портфолио")
-            AppCard(padding = PaddingValues(17.dp)) {
-                WireText("Проекты и публикации", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                WireText(
-                    "Редактирование появится позже",
-                    size = 12.5.sp,
-                    lineHeight = 16.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
+            if (portfolio.isEmpty()) {
+                AppCard(padding = PaddingValues(15.dp)) {
+                    WireText(
+                        "Добавьте проекты, публикации или ссылки на материалы",
+                        size = 13.sp,
+                        lineHeight = 18.sp,
+                        color = SiriusColors.Muted,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    portfolio.forEachIndexed { index, item ->
+                        AppCard(
+                            onClick = {
+                                portfolioEditIndex = index
+                                portfolioTitle = item.title
+                                portfolioDescription = item.description
+                                portfolioUrl = item.url
+                                portfolioSheet = true
+                            },
+                            padding = PaddingValues(14.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.Top) {
+                                Column(Modifier.weight(1f)) {
+                                    WireText(
+                                        item.title,
+                                        size = 15.sp,
+                                        lineHeight = 19.sp,
+                                        weight = FontWeight.Bold,
+                                        color = SiriusColors.Ink,
+                                    )
+                                    if (item.description.isNotBlank()) {
+                                        WireText(
+                                            item.description,
+                                            size = 12.5.sp,
+                                            lineHeight = 17.sp,
+                                            color = SiriusColors.Muted,
+                                            modifier = Modifier.padding(top = 3.dp),
+                                        )
+                                    }
+                                    if (item.url.isNotBlank()) {
+                                        WireText(
+                                            item.url,
+                                            size = 12.sp,
+                                            lineHeight = 16.sp,
+                                            weight = FontWeight.Medium,
+                                            color = SiriusColors.TealDark,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                            maxLines = 2,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(SiriusShape)
+                                        .clickable { portfolio = portfolio.filterIndexed { i, _ -> i != index } },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WireText("×", size = 20.sp, lineHeight = 21.sp, color = SiriusColors.Muted, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
+            DashedAddButton(
+                text = "+ Добавить",
+                onClick = {
+                    portfolioEditIndex = null
+                    portfolioTitle = ""
+                    portfolioDescription = ""
+                    portfolioUrl = ""
+                    portfolioSheet = true
+                },
+            )
 
             val error = state.profileError
             if (!error.isNullOrBlank()) {
@@ -184,6 +261,7 @@ fun EditProfileScreen(state: AppState) {
                             phone = phone.trim(),
                             bio = bio.trim(),
                             interests = interests,
+                            portfolio = portfolio,
                         ),
                         successMessage = "Профиль сохранён",
                     ) { state.handleBack() }
@@ -193,6 +271,69 @@ fun EditProfileScreen(state: AppState) {
                 height = 52.dp,
             )
             Spacer(Modifier.height(28.dp))
+        }
+    }
+
+    if (portfolioSheet) {
+        WireBottomSheet(onDismiss = { portfolioSheet = false }) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                WireText(
+                    if (portfolioEditIndex == null) "Новый проект" else "Изменить запись",
+                    size = 19.sp,
+                    lineHeight = 23.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.Ink,
+                    modifier = Modifier.weight(1f),
+                )
+                CloseButton(onClick = { portfolioSheet = false })
+            }
+            Spacer(Modifier.height(12.dp))
+            SiriusTextField(
+                "Название",
+                portfolioTitle,
+                { portfolioTitle = it.take(200) },
+                placeholder = "Название проекта или публикации",
+            )
+            Spacer(Modifier.height(8.dp))
+            SiriusTextField(
+                "Описание",
+                portfolioDescription,
+                { portfolioDescription = it.take(2000) },
+                placeholder = "Кратко опишите проект",
+                singleLine = false,
+            )
+            Spacer(Modifier.height(8.dp))
+            SiriusTextField(
+                "Ссылка",
+                portfolioUrl,
+                { portfolioUrl = it.take(1000) },
+                placeholder = "https://...",
+                keyboardType = KeyboardType.Uri,
+            )
+            Spacer(Modifier.height(16.dp))
+            SiriusButton(
+                text = if (portfolioEditIndex == null) "Добавить" else "Сохранить",
+                onClick = {
+                    val cleanTitle = portfolioTitle.trim()
+                    if (cleanTitle.isNotEmpty()) {
+                        val item = PortfolioItem(
+                            title = cleanTitle,
+                            description = portfolioDescription.trim(),
+                            url = portfolioUrl.trim(),
+                        )
+                        val index = portfolioEditIndex
+                        portfolio = if (index == null) {
+                            portfolio + item
+                        } else {
+                            portfolio.mapIndexed { i, old -> if (i == index) item else old }
+                        }
+                    }
+                    portfolioSheet = false
+                },
+                enabled = portfolioTitle.isNotBlank() && portfolio.size < 30,
+                height = 50.dp,
+            )
+            Spacer(Modifier.height(8.dp))
         }
     }
 
