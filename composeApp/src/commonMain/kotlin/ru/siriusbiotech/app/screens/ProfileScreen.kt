@@ -377,7 +377,7 @@ private fun OwnNameLines(profile: UserProfile, light: Boolean, expanded: Boolean
         lineHeight = if (expanded) 30.sp else 29.sp,
         weight = FontWeight.Bold,
         color = if (light) Color.White else SiriusColors.Ink,
-        letterSpacing = (-0.5).sp,
+        letterSpacing = 0.sp,
         textAlign = if (expanded) TextAlign.Start else TextAlign.Center,
     )
     if (firstName.isNotBlank()) {
@@ -387,7 +387,7 @@ private fun OwnNameLines(profile: UserProfile, light: Boolean, expanded: Boolean
             lineHeight = if (expanded) 27.sp else 27.sp,
             weight = FontWeight.Bold,
             color = if (light) Color.White else SiriusColors.Ink,
-            letterSpacing = (-0.4).sp,
+            letterSpacing = 0.sp,
             textAlign = if (expanded) TextAlign.Start else TextAlign.Center,
         )
     }

@@ -93,15 +93,17 @@ fun App(repository: AppRepository) {
 
     val gradientAuth = state.stage == AppStage.Login && state.authScreen == AuthScreen.Login
     val onboardingAuth = state.authScreen == AuthScreen.Onboarding
+    val gradientAuthBranch = state.stage == AppStage.Login &&
+        (state.authScreen == AuthScreen.Otp || state.authScreen == AuthScreen.NoAccess)
     val passwordSetup = state.currentRoute == Route.PasswordSetup
     val lightStatusBars = when (state.stage) {
         AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
-        AppStage.Login -> gradientAuth || onboardingAuth || state.darkTheme
+        AppStage.Login -> gradientAuth || onboardingAuth || gradientAuthBranch || state.darkTheme
         AppStage.Main -> state.currentRoute == null || passwordSetup || state.darkTheme
     }
     val lightNavigationBars = when (state.stage) {
         AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
-        AppStage.Login -> gradientAuth || onboardingAuth || state.darkTheme
+        AppStage.Login -> gradientAuth || onboardingAuth || gradientAuthBranch || state.darkTheme
         AppStage.Main -> passwordSetup || state.darkTheme
     }
     PlatformSystemBars(lightStatusBars, lightNavigationBars)

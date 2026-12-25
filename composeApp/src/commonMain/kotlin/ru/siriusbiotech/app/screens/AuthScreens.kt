@@ -122,6 +122,7 @@ fun WelcomeScreen(state: AppState) {
                             modifier = Modifier.yearUnderline(
                                 color = Color.White.copy(alpha = 0.94f),
                                 lineYFraction = 0.792f,
+                                strokeWidth = (titleSize.value * 0.052f).dp,
                             ),
                         )
                     }
@@ -288,6 +289,7 @@ fun SplashScreen(progress: Float = 0f) {
                     modifier = Modifier.yearUnderline(
                         color = Color.White.copy(alpha = 0.94f),
                         lineYFraction = 0.800f,
+                        strokeWidth = (titleSize.value * 0.052f).dp,
                     ),
                 )
             }

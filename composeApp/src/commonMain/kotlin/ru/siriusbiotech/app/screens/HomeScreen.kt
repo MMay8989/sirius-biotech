@@ -84,6 +84,8 @@ import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireChip
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.MainTabBottomSpacer
+import ru.siriusbiotech.app.design.WireStatus
+import ru.siriusbiotech.app.design.WireStatusTone
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.brandGradientMesh
 import ru.siriusbiotech.app.design.homeHeroBackdrop
@@ -161,6 +163,7 @@ fun HomeScreen(state: AppState) {
                                     lineHeight = (greetingSize.value * 1.05f).sp,
                                     weight = FontWeight.ExtraBold,
                                     color = Color.White,
+                                    letterSpacing = 0.sp,
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 AppCard(padding = PaddingValues(16.dp)) {
@@ -183,7 +186,7 @@ fun HomeScreen(state: AppState) {
                                     lineHeight = (greetingSize.value * 1.05f).sp,
                                     weight = FontWeight.ExtraBold,
                                     color = Color.White,
-                                    letterSpacing = (-greetingSize.value * 0.04f).sp,
+                                    letterSpacing = 0.sp,
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 WireText(
@@ -254,7 +257,7 @@ fun HomeScreen(state: AppState) {
                                     lineHeight = 22.sp,
                                     weight = FontWeight.Bold,
                                     color = SiriusColors.Ink,
-                                    letterSpacing = (-0.36).sp,
+                                    letterSpacing = 0.sp,
                                     modifier = Modifier.weight(1f),
                                 )
                                 WireText(
@@ -396,90 +399,91 @@ private fun HomeEventCard(
     onClick: () -> Unit,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val compact = maxWidth < 300.dp
-        AppCard(
-            onClick = onClick,
-            background = SiriusColors.Surface,
-            borderColor = SiriusColors.Line,
-            padding = PaddingValues(if (compact) 15.dp else 17.dp),
+        val compact = maxWidth < 340.dp
+        val timeWidth = if (compact) 46.dp else 52.dp
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier.width(timeWidth),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Tag(
-                    text = "БЛИЖАЙШЕЕ МЕРОПРИЯТИЕ",
-                    color = SiriusColors.TealDark,
-                    fontSize = 9.5.sp,
-                )
-                Spacer(Modifier.weight(1f))
-                Spacer(Modifier.width(6.dp))
                 WireText(
-                    text = timerLabel,
-                    size = 9.5.sp,
-                    lineHeight = 12.5.sp,
+                    text = start,
+                    size = if (compact) 15.sp else 17.sp,
+                    lineHeight = if (compact) 18.sp else 20.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.Ink,
+                    softWrap = false,
+                )
+                WireText(
+                    text = end,
+                    size = if (compact) 11.sp else 12.sp,
+                    lineHeight = if (compact) 14.sp else 15.sp,
                     color = SiriusColors.Muted,
-                    maxLines = 1,
                     softWrap = false,
                 )
             }
-            Spacer(Modifier.height(if (compact) 11.dp else 13.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            Spacer(Modifier.width(if (compact) 9.dp else 11.dp))
+            Box(
+                modifier = Modifier
+                    .width(if (compact) 3.dp else 4.dp)
+                    .fillMaxHeight()
+                    .clip(SiriusShape)
+                    .background(SiriusColors.Accent),
+            )
+            Spacer(Modifier.width(if (compact) 9.dp else 11.dp))
+            AppCard(
+                onClick = onClick,
+                modifier = Modifier.weight(1f),
+                background = SiriusColors.Surface,
+                borderColor = SiriusColors.Line,
+                padding = PaddingValues(if (compact) 14.dp else 17.dp),
             ) {
-                Column(
-                    modifier = Modifier.width(if (compact) 42.dp else 48.dp),
-                    horizontalAlignment = Alignment.End,
-                ) {
-                    WireText(
-                        start,
-                        size = if (compact) 13.sp else 14.sp,
-                        lineHeight = if (compact) 16.sp else 17.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.TealDark,
-                        softWrap = false,
-                    )
-                    WireText(
-                        end,
-                        size = 11.sp,
-                        lineHeight = 14.sp,
-                        color = SiriusColors.Muted,
-                        softWrap = false,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .height(if (compact) 48.dp else 52.dp)
-                        .background(Color(0xFFBFDCDC)),
+                WireText(
+                    text = "БЛИЖАЙШЕЕ МЕРОПРИЯТИЕ",
+                    size = if (compact) 10.5.sp else 11.5.sp,
+                    lineHeight = if (compact) 13.sp else 14.5.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.TealDark,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    WireText(
-                        text = title,
-                        size = if (compact) 14.5.sp else 16.sp,
-                        lineHeight = if (compact) 18.sp else 20.5.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.Ink,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    WireText(
-                        text = meta,
-                        size = if (compact) 11.sp else 12.sp,
-                        lineHeight = if (compact) 15.sp else 16.5.sp,
-                        color = SiriusColors.Muted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 if (statusLabel != null) {
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(statusLabel, active = true)
+                    Spacer(Modifier.height(5.dp))
+                    WireStatus(text = statusLabel, tone = WireStatusTone.Ok)
                 }
+                Spacer(Modifier.height(4.dp))
+                WireText(
+                    text = title,
+                    size = if (compact) 14.5.sp else 15.5.sp,
+                    lineHeight = if (compact) 18.sp else 19.5.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.Ink,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(5.dp))
+                WireText(
+                    text = meta,
+                    size = if (compact) 11.5.sp else 12.sp,
+                    lineHeight = if (compact) 15.sp else 16.sp,
+                    color = SiriusColors.Muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                WireText(
+                    text = timerLabel,
+                    size = if (compact) 11.sp else 12.sp,
+                    lineHeight = if (compact) 14.sp else 15.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.TealDark,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -538,7 +542,7 @@ private fun QuickRecommendations(
             lineHeight = 22.sp,
             weight = FontWeight.Bold,
             color = Color.White,
-            letterSpacing = (-0.36).sp,
+            letterSpacing = 0.sp,
         )
         WireText(
             text = "Самые подходящие по интересам люди из вашего персонального списка рекомендаций",
@@ -675,7 +679,7 @@ private fun FeaturedPostCard(post: PostItem, onClick: () -> Unit) {
             lineHeight = 22.sp,
             weight = FontWeight.Bold,
             color = SiriusColors.Ink,
-            letterSpacing = (-0.36).sp,
+            letterSpacing = 0.sp,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )

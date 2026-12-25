@@ -140,7 +140,7 @@ fun PeopleScreen(state: AppState) {
                     lineHeight = (titleSize.value * 1.05f).sp,
                     weight = FontWeight.ExtraBold,
                     color = SiriusColors.Ink,
-                    letterSpacing = (-titleSize.value * 0.04f).sp,
+                    letterSpacing = 0.sp,
                 )
                 Spacer(Modifier.height(12.dp))
                 SegmentedTabs(
@@ -1397,7 +1397,7 @@ private fun PersonNameLines(
         lineHeight = (lastSize.value * 1.08f).sp,
         weight = FontWeight.Bold,
         color = if (light) Color.White else SiriusColors.Ink,
-        letterSpacing = (-0.5).sp,
+        letterSpacing = 0.sp,
         textAlign = if (expanded) TextAlign.Start else TextAlign.Center,
     )
     if (firstName.isNotBlank()) {
@@ -1407,7 +1407,7 @@ private fun PersonNameLines(
             lineHeight = (firstSize.value * 1.08f).sp,
             weight = FontWeight.Bold,
             color = if (light) Color.White else SiriusColors.Ink,
-            letterSpacing = (-0.4).sp,
+            letterSpacing = 0.sp,
             textAlign = if (expanded) TextAlign.Start else TextAlign.Center,
         )
     }

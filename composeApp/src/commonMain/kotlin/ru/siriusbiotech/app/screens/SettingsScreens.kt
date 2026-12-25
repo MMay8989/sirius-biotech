@@ -896,7 +896,7 @@ fun PasswordSetupScreen(state: AppState) {
                 lineHeight = 30.sp,
                 weight = FontWeight.Bold,
                 color = Color.White,
-                letterSpacing = (-0.5).sp,
+                letterSpacing = 0.sp,
             )
             Spacer(Modifier.height(6.dp))
             WireText(

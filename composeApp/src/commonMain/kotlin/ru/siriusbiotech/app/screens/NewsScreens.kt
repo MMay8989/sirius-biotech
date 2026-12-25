@@ -108,7 +108,7 @@ fun PostDetailScreen(state: AppState, postId: String) {
                 lineHeight = 30.sp,
                 weight = FontWeight.ExtraBold,
                 color = SiriusColors.Ink,
-                letterSpacing = (-1.12).sp,
+                letterSpacing = 0.sp,
                 modifier = Modifier.padding(top = 12.dp),
             )
             Box(
@@ -211,7 +211,7 @@ fun NotificationsScreen(state: AppState) {
                 .padding(horizontal = 17.dp),
         ) {
             Spacer(Modifier.height(10.dp))
-            WireText("Сегодня", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, letterSpacing = (-0.36).sp)
+            WireText("Сегодня", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, letterSpacing = 0.sp)
             Spacer(Modifier.height(10.dp))
             if (today.isEmpty()) {
                 EmptyState(title = "Пока нет уведомлений", text = "Здесь появятся встречи, сообщения и новости.")
@@ -230,7 +230,7 @@ fun NotificationsScreen(state: AppState) {
             }
             if (earlier.isNotEmpty()) {
                 Spacer(Modifier.height(20.dp))
-                WireText("Ранее", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, letterSpacing = (-0.36).sp)
+                WireText("Ранее", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, letterSpacing = 0.sp)
                 Spacer(Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     earlier.forEach { notification ->

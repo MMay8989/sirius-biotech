@@ -876,6 +876,7 @@ fun BrandWordmark(
                 Modifier.yearUnderline(
                     color = if (light) Color.White.copy(alpha = 0.94f) else SiriusColors.Teal,
                     lineYFraction = 0.828f,
+                    strokeWidth = (size.value * 0.052f).dp,
                 )
             } else {
                 Modifier
@@ -887,16 +888,11 @@ fun BrandWordmark(
 @Composable
 fun SharedHeader(state: AppState) {
     val foreground = Color.White
-    val headerBase = SiriusColors.HeaderGradientColors.first()
-    Column(modifier = Modifier.fillMaxWidth().background(headerBase)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .brandGradientMesh(
-                    colors = SiriusColors.HeaderGradientColors,
-                    meshAlpha = 0.065f,
-                    meshVariant = 2,
-                )
+                .background(SiriusColors.HeaderGradient)
                 .statusBarsPadding(),
         ) {
             val compact = maxWidth < 300.dp
@@ -1042,7 +1038,7 @@ fun DetailTopBar(
             lineHeight = 23.sp,
             weight = FontWeight.Bold,
             color = foreground,
-            letterSpacing = (-0.38).sp,
+            letterSpacing = 0.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1300,7 +1296,7 @@ fun SectionTitle(
                 lineHeight = 23.sp,
                 weight = FontWeight.Bold,
                 color = SiriusColors.Ink,
-                letterSpacing = (-0.36).sp,
+                letterSpacing = 0.sp,
             )
             if (!subtitle.isNullOrBlank()) {
                 WireText(

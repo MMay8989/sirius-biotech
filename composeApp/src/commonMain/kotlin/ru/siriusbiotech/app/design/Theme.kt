@@ -183,7 +183,7 @@ object SiriusColors {
         )
     val HeaderGradientColors: List<Color>
         get() = if (darkModeState) {
-            listOf(Color(0xFF00535A), Color(0xFF006C85))
+            listOf(Color(0xFF003E45), Color(0xFF005A6C))
         } else {
             listOf(Color(0xFF007377), Color(0xFF007D9D))
         }
@@ -259,35 +259,35 @@ private val DarkAppColorScheme = darkColorScheme(
 private fun appTypography(): Typography = Typography(
     displayLarge = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.ExtraBold,
-        fontSize = 46.sp, lineHeight = 44.sp, letterSpacing = (-1.2).sp,
+        fontSize = 46.sp, lineHeight = 44.sp, letterSpacing = 0.sp,
     ),
     displayMedium = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.ExtraBold,
-        fontSize = 36.sp, lineHeight = 38.sp, letterSpacing = (-1.0).sp,
+        fontSize = 36.sp, lineHeight = 38.sp, letterSpacing = 0.sp,
     ),
     displaySmall = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.ExtraBold,
-        fontSize = 30.sp, lineHeight = 32.sp, letterSpacing = (-1.1).sp,
+        fontSize = 30.sp, lineHeight = 32.sp, letterSpacing = 0.sp,
     ),
     headlineLarge = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.Bold,
-        fontSize = 28.sp, lineHeight = 33.6.sp, letterSpacing = (-1.12).sp,
+        fontSize = 28.sp, lineHeight = 33.6.sp, letterSpacing = 0.sp,
     ),
     headlineMedium = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.Bold,
-        fontSize = 26.sp, lineHeight = 29.sp, letterSpacing = (-0.5).sp,
+        fontSize = 26.sp, lineHeight = 29.sp, letterSpacing = 0.sp,
     ),
     headlineSmall = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.Bold,
-        fontSize = 20.sp, lineHeight = 24.sp, letterSpacing = (-0.4).sp,
+        fontSize = 20.sp, lineHeight = 24.sp, letterSpacing = 0.sp,
     ),
     titleLarge = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.Bold,
-        fontSize = 18.sp, lineHeight = 23.sp, letterSpacing = (-0.36).sp,
+        fontSize = 18.sp, lineHeight = 23.sp, letterSpacing = 0.sp,
     ),
     titleMedium = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.Bold,
-        fontSize = 16.sp, lineHeight = 20.sp, letterSpacing = (-0.24).sp,
+        fontSize = 16.sp, lineHeight = 20.sp, letterSpacing = 0.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = AppFontFamily, fontWeight = FontWeight.Bold,

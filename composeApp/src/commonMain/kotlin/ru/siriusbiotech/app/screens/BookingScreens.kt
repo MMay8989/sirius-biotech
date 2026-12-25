@@ -821,7 +821,7 @@ private fun BookingSectionTitle(text: String) {
         lineHeight = 20.sp,
         weight = FontWeight.Bold,
         color = SiriusColors.Ink,
-        letterSpacing = (-0.2).sp,
+        letterSpacing = 0.sp,
     )
 }
 

@@ -89,8 +89,8 @@ fun OtpScreen(state: AppState) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    Column(Modifier.fillMaxSize().siriusBackground()) {
-        DetailTopBar(title = "Подтверждение", onBack = { state.backToLoginScreen() })
+    Column(Modifier.fillMaxSize().brandGradientMesh()) {
+        DetailTopBar(title = "Подтверждение", onBack = { state.backToLoginScreen() }, onDark = true)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -104,7 +104,8 @@ fun OtpScreen(state: AppState) {
                 size = 25.sp,
                 lineHeight = 29.sp,
                 weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
+                color = Color.White,
+                letterSpacing = 0.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -113,7 +114,8 @@ fun OtpScreen(state: AppState) {
                 text = "Мы отправили 6-значный код на ${state.otpContact.ifBlank { "вашу почту" }}. Он действует 10 минут.",
                 size = 14.sp,
                 lineHeight = 20.sp,
-                color = SiriusColors.Muted,
+                weight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -148,8 +150,17 @@ fun OtpScreen(state: AppState) {
                                 .weight(1f)
                                 .height(54.dp)
                                 .clip(shape)
-                                .background(SiriusColors.Surface)
-                                .border(1.5.dp, if (focused) SiriusColors.Dark else SiriusColors.Line, shape)
+                                .background(Color.White.copy(alpha = if (digit.isEmpty()) 0.14f else 0.97f))
+                                .border(
+                                    if (focused) 2.dp else 1.5.dp,
+                                    when {
+                                        focused && digit.isEmpty() -> Color.White
+                                        focused -> Color.White
+                                        digit.isNotEmpty() -> Color.White.copy(alpha = 0.55f)
+                                        else -> Color.White.copy(alpha = 0.45f)
+                                    },
+                                    shape,
+                                )
                                 .clickable(enabled = !state.loginBusy) { runCatching { focusRequester.requestFocus() } },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -178,7 +189,7 @@ fun OtpScreen(state: AppState) {
                         text = "Повторно через $secondsLeft с",
                         size = 12.sp,
                         lineHeight = 15.sp,
-                        color = SiriusColors.Muted,
+                        color = Color.White.copy(alpha = 0.8f),
                     )
                 } else {
                     Box(
@@ -195,7 +206,7 @@ fun OtpScreen(state: AppState) {
                             size = 12.sp,
                             lineHeight = 15.sp,
                             weight = FontWeight.SemiBold,
-                            color = SiriusColors.TealDark,
+                            color = Color.White,
                         )
                     }
                 }
@@ -206,7 +217,8 @@ fun OtpScreen(state: AppState) {
                     text = state.loginError.orEmpty(),
                     size = 12.5.sp,
                     lineHeight = 17.sp,
-                    color = SiriusColors.Danger,
+                    weight = FontWeight.Medium,
+                    color = Color(0xFFFFD8D8),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -218,13 +230,14 @@ fun OtpScreen(state: AppState) {
                 enabled = code.length == 6 && !state.loginBusy,
                 loading = state.loginBusy,
                 height = 52.dp,
+                onDark = true,
             )
             Spacer(Modifier.height(10.dp))
             WireText(
                 text = "Нет письма? Проверьте «Спам» или напишите организатору.",
                 size = 12.sp,
                 lineHeight = 16.sp,
-                color = SiriusColors.Muted,
+                color = Color.White.copy(alpha = 0.8f),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -238,9 +251,9 @@ fun NoAccessScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .siriusBackground(),
+            .brandGradientMesh(),
     ) {
-        DetailTopBar(title = "Нет доступа", onBack = { state.backToLoginScreen() })
+        DetailTopBar(title = "Нет доступа", onBack = { state.backToLoginScreen() }, onDark = true)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -248,14 +261,14 @@ fun NoAccessScreen(state: AppState) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(58.dp))
-            WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+            WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = Color.White)
             Spacer(Modifier.height(14.dp))
             WireText(
                 text = "Участник не найден",
                 size = 22.sp,
                 lineHeight = 27.sp,
                 weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
+                color = Color.White,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
@@ -263,7 +276,8 @@ fun NoAccessScreen(state: AppState) {
                 text = "Проверьте написание почты. Если вы регистрировались на Саммит, но доступ ещё не открыт, напишите организаторам: support@example.ru",
                 size = 14.sp,
                 lineHeight = 20.sp,
-                color = SiriusColors.Muted,
+                weight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(22.dp))
@@ -271,6 +285,7 @@ fun NoAccessScreen(state: AppState) {
                 text = "Назад ко входу",
                 onClick = { state.backToLoginScreen() },
                 height = 52.dp,
+                onDark = true,
             )
         }
     }
@@ -525,7 +540,7 @@ fun OnboardingScreen(state: AppState) {
                     lineHeight = if (compact) 27.sp else 30.sp,
                     weight = FontWeight.Bold,
                     color = Color.White,
-                    letterSpacing = (-0.5).sp,
+                    letterSpacing = 0.sp,
                 )
                 Spacer(Modifier.height(5.dp))
                 WireText(

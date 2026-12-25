@@ -3,6 +3,7 @@ package ru.siriusbiotech.app.design
 import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -35,6 +36,7 @@ fun Modifier.brandGradientMesh(
         Brush.linearGradient(colors)
     }
     return this
+        .clipToBounds()
         .background(brush)
         .drawBehind { drawBrandMesh(meshAlpha, meshVariant) }
 }
@@ -68,6 +70,7 @@ fun Modifier.siriusBackground(
         Color(0xFF009DA1).copy(alpha = meshAlpha ?: 0.050f)
     }
     return this
+        .clipToBounds()
         .background(background)
         .drawBehind {
             drawBrandMesh(
@@ -88,6 +91,7 @@ fun Modifier.siriusBackground(
 fun Modifier.homeHeroBackdrop(): Modifier {
     val brush = SiriusColors.HeroGradient
     return this
+        .clipToBounds()
         .background(brush)
         .drawBehind {
             drawBrandMesh(
@@ -166,8 +170,8 @@ private fun DrawScope.drawWaveMesh(
     var baseX = -spacingX * 0.55f
     while (baseX <= size.width + spacingX) {
         val path = Path()
-        val contentStart = floor((-offsetY - topOverflow) / step) * step
-        val contentEnd = ceil((size.height - offsetY + topOverflow) / step) * step
+        val contentStart = floor((offsetY - topOverflow) / step) * step
+        val contentEnd = ceil((offsetY + size.height + topOverflow) / step) * step
         var contentY = contentStart
         var first = true
         while (contentY <= contentEnd) {
@@ -192,8 +196,8 @@ private fun DrawScope.drawWaveMesh(
     }
 
     // Horizontal wave family aligned to global content rows.
-    val firstRow = floor((-offsetY - topOverflow) / spacingY).toInt() - 1
-    val lastRow = ceil((size.height - offsetY + topOverflow) / spacingY).toInt() + 1
+    val firstRow = floor((offsetY - topOverflow) / spacingY).toInt() - 1
+    val lastRow = ceil((offsetY + size.height + topOverflow) / spacingY).toInt() + 1
     for (rowIndex in firstRow..lastRow) {
         val path = Path()
         var x = -sideOverflow

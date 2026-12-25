@@ -152,7 +152,7 @@ fun ScheduleScreen(state: AppState) {
                     lineHeight = (titleSize.value * 1.05f).sp,
                     weight = FontWeight.ExtraBold,
                     color = SiriusColors.Ink,
-                    letterSpacing = (-titleSize.value * 0.04f).sp,
+                    letterSpacing = 0.sp,
                 )
                 Spacer(Modifier.height(12.dp))
                 SegmentedTabs(
@@ -811,7 +811,7 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                 lineHeight = 30.sp,
                 weight = FontWeight.ExtraBold,
                 color = SiriusColors.Ink,
-                letterSpacing = (-1.12).sp,
+                letterSpacing = 0.sp,
                 modifier = Modifier.padding(top = 10.dp),
             )
             WireText(

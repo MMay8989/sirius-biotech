@@ -75,7 +75,7 @@ fun UiScaleScreen(state: AppState) {
                         lineHeight = 38.sp,
                         weight = FontWeight.ExtraBold,
                         color = SiriusColors.Ink,
-                        letterSpacing = (-0.7).sp,
+                        letterSpacing = 0.sp,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     WireText(
