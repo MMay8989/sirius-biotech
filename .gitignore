@@ -1,37 +1,36 @@
-.DS_Store
-.env
-.env.*
-!.env.example
-*.key
-*.pem
-*.keystore
-*.jks
-*.sqlite*
-*.db
-*.apk
+# Python & tests
 __pycache__/
+*.py[cod]
 .pytest_cache/
 .venv*/
-build/
-dist/
-server/data/
-server/uploads/
-server/backups/
-server/*LOCAL*
-node_modules/
-android-demo/classes4.dex
-android-demo/res/raw/sirius_school_ca.crt
+venv/
 
-# Android/KMP local build & secrets
-.data/
-.idea/
+# Android / Gradle build outputs
 .gradle/
-.kotlin/
-local.properties
-*.log
-hs_err_*.log
-Token for git.txt
+build/
 composeApp/build/
-backend/.venv/
-backend/__pycache__/
-backend/.pytest_cache/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# PWA generated bundle (built via `python3 pwa/build.py`)
+pwa/dist/
+
+# Large server ONNX weights (>100 MB GitHub limit; trained via ml-colab/train_biotech_recsys.py or pulled from Drive)
+backend/models/*.onnx
+backend/models/*.onnx.zst
+backend/models/tokenizer.json
+backend/models/sentencepiece.bpe.model
+
+# Runtime secrets, DB & OS junk
+.env
+.env.*
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.pem
+*.key
+.DS_Store
+.data/

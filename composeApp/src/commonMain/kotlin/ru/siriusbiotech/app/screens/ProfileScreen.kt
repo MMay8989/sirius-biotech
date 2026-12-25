@@ -126,6 +126,42 @@ fun ProfileScreen(state: AppState) {
                     }
                 }
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp)) {
+                val ru = state.lang != "en"
+                Spacer(Modifier.height(18.dp))
+                WireText(
+                    text = if (ru) "Инструменты участника" else "Summit tools",
+                    size = 18.sp,
+                    lineHeight = 22.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.Ink,
+                )
+                Spacer(Modifier.height(9.dp))
+                AppCard(padding = PaddingValues(horizontal = 15.dp, vertical = 4.dp)) {
+                    ProfileToolRow(
+                        icon = WireIcons.Person,
+                        title = if (ru) "Мой QR-бейдж" else "My QR badge",
+                        subtitle = if (ru) "Динамический код и обмен контактами" else "Rotating badge & contact exchange",
+                        onClick = { state.openQrBadge() },
+                    )
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
+                    ProfileToolRow(
+                        icon = WireIcons.People,
+                        title = if (ru) "Мои интересы (подбор)" else "My interests (matching)",
+                        subtitle = if (state.interestProfile.onboardingCompleted) {
+                            if (ru) "Настроено · ${state.interestProfile.modalities.size.coerceAtLeast(state.interestProfile.interests.size)} тем" else "Configured · ${state.interestProfile.modalities.size.coerceAtLeast(state.interestProfile.interests.size)} topics"
+                        } else {
+                            if (ru) "Быстрая настройка за 15 сек" else "Quick 15s chip setup"
+                        },
+                        onClick = { state.openMicroOnboarding() },
+                    )
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
+                    ProfileToolRow(
+                        icon = WireIcons.Calendar,
+                        title = if (ru) "Свободные слоты встреч" else "Meeting availability",
+                        subtitle = if (ru) "20–22 мая · лимит ${state.availabilityDailyCap} встреч/день" else "May 20–22 · cap ${state.availabilityDailyCap}/day",
+                        onClick = { state.openMeetingAvailability() },
+                    )
+                }
                 Spacer(Modifier.height(20.dp))
                 if (profile.bio.isNotBlank()) {
                     WireText("О себе", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
@@ -178,7 +214,7 @@ fun ProfileScreen(state: AppState) {
                         color = SiriusColors.Ink,
                     )
                     WireText(
-                        text = "2 публикации, видно участникам",
+                        text = "Доступно участникам Сириус.Биотех 2027",
                         size = 12.5.sp,
                         lineHeight = 16.sp,
                         color = SiriusColors.Muted,
@@ -212,11 +248,11 @@ fun ProfileScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(9.dp))
                 AppCard(padding = PaddingValues(17.dp)) {
-                    OwnInfoPair("Почта", profile.email.ifBlank { "you@example.com" })
+                    OwnInfoPair("Почта", profile.email.ifBlank { "Не указана" })
                     Spacer(Modifier.height(10.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
                     Spacer(Modifier.height(10.dp))
-                    OwnInfoPair("Телефон", profile.phone.ifBlank { "+7 (999) 123-45-67" })
+                    OwnInfoPair("Телефон", profile.phone.ifBlank { "Не указан" })
                 }
                 Spacer(Modifier.height(16.dp))
                 AppCard(
@@ -389,6 +425,56 @@ private fun OwnNameLines(profile: UserProfile, light: Boolean, expanded: Boolean
             letterSpacing = (-0.4).sp,
             textAlign = if (expanded) TextAlign.Start else TextAlign.Center,
         )
+    }
+}
+
+@Composable
+private fun ProfileToolRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(SiriusShape)
+                .background(SiriusColors.TealTint),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.material3.Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = SiriusColors.TealDark,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            WireText(
+                text = title,
+                size = 14.5.sp,
+                lineHeight = 18.5.sp,
+                weight = FontWeight.Bold,
+                color = SiriusColors.Ink,
+            )
+            WireText(
+                text = subtitle,
+                size = 12.sp,
+                lineHeight = 16.sp,
+                color = SiriusColors.Muted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        WireText("›", size = 18.sp, lineHeight = 20.sp, color = SiriusColors.Muted, softWrap = false)
     }
 }
 

@@ -56,9 +56,10 @@ import ru.siriusbiotech.app.design.WireText
 
 @Composable
 fun SettingsScreen(state: AppState) {
+    val ru = state.lang != "en"
     if (state.isGuest) {
         Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-            DetailTopBar(title = "Настройки", onBack = { state.handleBack() })
+            DetailTopBar(title = if (ru) "Настройки" else "Settings", onBack = { state.handleBack() })
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -66,13 +67,25 @@ fun SettingsScreen(state: AppState) {
                     .navigationBarsPadding()
                     .padding(horizontal = 17.dp),
             ) {
-                SettingsSectionTitle("Уведомления")
+                AppearanceAndLanguageSection(state = state, ru = ru)
+                SettingsSectionTitle(if (ru) "Уведомления" else "Notifications")
                 SettingsCardGroup {
-                    SettingsRow("Настройки уведомлений", onClick = { state.openNotificationSettings() })
+                    SettingsRow(
+                        if (ru) "Настройки уведомлений" else "Notification preferences",
+                        onClick = { state.openNotificationSettings() },
+                    )
                 }
-                SettingsSectionTitle("О приложении")
+                SettingsSectionTitle(if (ru) "О приложении" else "About")
                 SettingsCardGroup {
-                    SettingsRow("О приложении / версия", onClick = { state.openAboutApp() })
+                    SettingsRow(
+                        if (ru) "Помощь и поддержка" else "Help & support",
+                        onClick = { state.openSupport() },
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        if (ru) "О приложении / версия" else "About / version",
+                        onClick = { state.openAboutApp() },
+                    )
                 }
                 Spacer(Modifier.height(28.dp))
             }
@@ -81,7 +94,7 @@ fun SettingsScreen(state: AppState) {
     }
     val profile = state.profile
     Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        DetailTopBar(title = "Настройки", onBack = { state.handleBack() })
+        DetailTopBar(title = if (ru) "Настройки" else "Settings", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -99,7 +112,7 @@ fun SettingsScreen(state: AppState) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         WireText(
-                            profile?.name.orEmpty().ifBlank { "Профиль участника" },
+                            profile?.name.orEmpty().ifBlank { if (ru) "Профиль участника" else "Participant profile" },
                             size = 16.sp,
                             lineHeight = 20.sp,
                             weight = FontWeight.Bold,
@@ -127,47 +140,158 @@ fun SettingsScreen(state: AppState) {
                 }
             }
 
-            SettingsSectionTitle("Приватность")
+            AppearanceAndLanguageSection(state = state, ru = ru)
+
+            SettingsSectionTitle(if (ru) "Приватность" else "Privacy")
             SettingsCardGroup {
-                SettingsRow("Видимость контактов", onClick = { state.openContactVisibility() })
+                SettingsRow(if (ru) "Видимость контактов" else "Contact visibility", onClick = { state.openContactVisibility() })
                 SettingsDivider()
-                SettingsRow("Заблокированные пользователи", onClick = { state.openBlockedUsers() })
+                SettingsRow(if (ru) "Заблокированные пользователи" else "Blocked users", onClick = { state.openBlockedUsers() })
                 SettingsDivider()
                 SettingsRow(
-                    title = "Пароль",
+                    title = if (ru) "Пароль" else "Password",
                     subtitle = if (profile?.passwordSet == true && !profile.passwordChangedAt.isBlank()) {
-                        "Изменён ${formatMoscowDateTime(profile.passwordChangedAt)}"
+                        if (ru) "Изменён ${formatMoscowDateTime(profile.passwordChangedAt)}" else "Updated ${formatMoscowDateTime(profile.passwordChangedAt)}"
                     } else {
-                        "Не установлен"
+                        if (ru) "Не установлен" else "Not set"
                     },
                     onClick = { state.openPasswordSetup() },
                 )
                 SettingsDivider()
-                SettingsRow("Скрытые рекомендации", onClick = { state.openHiddenRecommendations() })
+                SettingsRow(if (ru) "Скрытые рекомендации" else "Hidden matches", onClick = { state.openHiddenRecommendations() })
             }
 
-            SettingsSectionTitle("Уведомления")
+            SettingsSectionTitle(if (ru) "Уведомления" else "Notifications")
             SettingsCardGroup {
-                SettingsRow("Настройки уведомлений", onClick = { state.openNotificationSettings() })
+                SettingsRow(if (ru) "Настройки уведомлений" else "Notification preferences", onClick = { state.openNotificationSettings() })
             }
 
-            SettingsSectionTitle("О приложении")
+            SettingsSectionTitle(if (ru) "О приложении" else "About")
             SettingsCardGroup {
-                SettingsRow("Политика конфиденциальности", onClick = { state.openPrivacyPolicy() })
+                SettingsRow(if (ru) "Политика конфиденциальности" else "Privacy policy", onClick = { state.openPrivacyPolicy() })
                 SettingsDivider()
-                SettingsRow("Помощь и поддержка", onClick = { state.openSupport() })
+                SettingsRow(if (ru) "Помощь и поддержка" else "Help & support", onClick = { state.openSupport() })
                 SettingsDivider()
-                SettingsRow("О приложении / версия", onClick = { state.openAboutApp() })
+                SettingsRow(if (ru) "О приложении / версия" else "About / version", onClick = { state.openAboutApp() })
             }
 
-            SettingsSectionTitle("Аккаунт")
+            SettingsSectionTitle(if (ru) "Аккаунт" else "Account")
             SettingsCardGroup {
-                SettingsRow("Активные сеансы", onClick = { state.openSessions() })
+                SettingsRow(if (ru) "Активные сеансы" else "Active sessions", onClick = { state.openSessions() })
                 SettingsDivider()
-                SettingsRow("Удалить аккаунт", onClick = { state.openDeleteAccount() }, danger = true)
+                SettingsRow(if (ru) "Удалить аккаунт" else "Delete account", onClick = { state.openDeleteAccount() }, danger = true)
             }
             Spacer(Modifier.height(28.dp))
         }
+    }
+}
+
+@Composable
+private fun AppearanceAndLanguageSection(state: AppState, ru: Boolean) {
+    SettingsSectionTitle(if (ru) "Внешний вид и язык" else "Appearance & Language")
+    SettingsCardGroup {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { state.toggleDarkTheme() }
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                WireText(
+                    text = if (ru) "Тёмная тема" else "Dark theme",
+                    size = 14.5.sp,
+                    lineHeight = 19.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                )
+                WireText(
+                    text = if (state.darkTheme) {
+                        if (ru) "Включена · тёмная палитра Сириус.Биотех" else "On · Dark brand palette"
+                    } else {
+                        if (ru) "Выключена · светлая палитра Сириус.Биотех" else "Off · Light brand palette"
+                    },
+                    size = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = SiriusColors.Muted,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            WireSwitch(
+                checked = state.darkTheme,
+                onCheckedChange = { state.setDarkTheme(it) },
+            )
+        }
+        SettingsDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                WireText(
+                    text = if (ru) "Язык интерфейса" else "Language",
+                    size = 14.5.sp,
+                    lineHeight = 19.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                )
+                WireText(
+                    text = if (ru) "Русский / English" else "Russian / English",
+                    size = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = SiriusColors.Muted,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(
+                modifier = Modifier
+                    .clip(SiriusShape)
+                    .background(SiriusColors.SoftBg)
+                    .border(1.dp, SiriusColors.Line, SiriusShape)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                LanguageSwitchOption(
+                    label = "RU",
+                    active = state.lang != "en",
+                    onClick = { state.setLang("ru") },
+                )
+                LanguageSwitchOption(
+                    label = "EN",
+                    active = state.lang == "en",
+                    onClick = { state.setLang("en") },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageSwitchOption(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(SiriusShape)
+            .background(if (active) SiriusColors.Dark else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText(
+            text = label,
+            size = 12.sp,
+            lineHeight = 14.sp,
+            weight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) Color.White else SiriusColors.Muted,
+            softWrap = false,
+        )
     }
 }
 
@@ -360,7 +484,7 @@ fun PrivacyPolicyScreen(state: AppState) {
                     modifier = Modifier.padding(top = 9.dp),
                 )
                 WireText(
-                    "Сроки хранения данных — текст будет уточнён юридически.",
+                    "Персональные данные хранятся на период проведения Саммита «Сириус.Биотех 2027» и удаляются по запросу участника в разделе «Удалить аккаунт».",
                     size = 14.sp,
                     lineHeight = 20.sp,
                     color = SiriusColors.Muted,
@@ -368,7 +492,7 @@ fun PrivacyPolicyScreen(state: AppState) {
                 )
             }
             WireText(
-                "Редакция: placeholder, 2026",
+                "Редакция: 2027 · Федеральная территория «Сириус»",
                 size = 12.sp,
                 lineHeight = 16.sp,
                 color = SiriusColors.Muted,
@@ -396,7 +520,7 @@ fun SupportScreen(state: AppState) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     WireText("Поддержка", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted, modifier = Modifier.weight(1f))
                     WireText(
-                        "support@example.ru",
+                        "support@siriusbiotech.ru",
                         size = 13.5.sp,
                         lineHeight = 17.sp,
                         weight = FontWeight.SemiBold,
@@ -404,7 +528,7 @@ fun SupportScreen(state: AppState) {
                         modifier = Modifier
                             .clip(SiriusShape)
                             .clickable {
-                                runCatching { uriHandler.openUri("mailto:support@example.ru") }
+                                runCatching { uriHandler.openUri("mailto:support@siriusbiotech.ru") }
                                     .onFailure { state.showSupportUnavailable() }
                             }
                             .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -489,7 +613,7 @@ fun NotificationSettingsScreen(state: AppState) {
         ) {
             Spacer(Modifier.height(10.dp))
             WireText(
-                "Выберите, о чём присылать уведомления. Push-уведомления появятся в demo backend.",
+                "Выберите, о чём присылать уведомления о встречах, сообщениях и программе Саммита.",
                 size = 14.sp,
                 lineHeight = 20.sp,
                 color = SiriusColors.Muted,
@@ -555,7 +679,7 @@ fun AboutAppScreen(state: AppState) {
             AppCard(padding = PaddingValues(17.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     WireText("Версия", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted, modifier = Modifier.weight(1f))
-                    WireText("${state.appVersionName()}, demo", size = 13.sp, lineHeight = 17.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
+                    WireText(state.appVersionName(), size = 13.sp, lineHeight = 17.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
                 }
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))

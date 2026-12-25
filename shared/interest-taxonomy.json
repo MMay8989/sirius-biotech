@@ -1,0 +1,670 @@
+{
+  "schema_version": 2,
+  "version": "2.0.0",
+  "event": "Sirius.Biotech 2027",
+  "matrix_name": "WF6 3-Axis Biotech Matching Matrix",
+  "personas": [
+    {
+      "id": "pharma_bd",
+      "selection_mode": "single",
+      "entity_class": "asset_buyer",
+      "stage_group": "rd_deal",
+      "label_ru": "Pharma / Корпоративный BD и скаутинг",
+      "label_en": "Pharma / Corporate BD & Scouting",
+      "short_ru": "Pharma BD",
+      "short_en": "Pharma BD",
+      "description_ru": "In-licensing, со-разработка, поиск активов и технологических партнёров",
+      "description_en": "In-licensing, co-development, asset acquisition, and tech scouting"
+    },
+    {
+      "id": "biotech_startup",
+      "selection_mode": "single",
+      "entity_class": "asset_owner",
+      "stage_group": "rd_deal",
+      "label_ru": "Биотех-стартап / Разработчик актива",
+      "label_en": "Biotech Startup / Asset Owner",
+      "short_ru": "Биотех-стартап",
+      "short_en": "Biotech Startup",
+      "description_ru": "Out-licensing, привлечение инвестиций, доклиника и клинические программы",
+      "description_en": "Out-licensing, fundraising, preclinical & clinical therapeutic assets"
+    },
+    {
+      "id": "investor_vc",
+      "selection_mode": "single",
+      "entity_class": "capital",
+      "stage_group": "rd_deal",
+      "label_ru": "Инвестор / VC / CVC",
+      "label_en": "Investor / VC / CVC",
+      "short_ru": "Инвестор / VC",
+      "short_en": "Investor / VC",
+      "description_ru": "Венчурный капитал, корпоративные фонды, deal flow и синдикаты",
+      "description_en": "Venture capital, corporate VC, biotech deal flow, and syndication"
+    },
+    {
+      "id": "academia_talent",
+      "selection_mode": "single",
+      "entity_class": "research_talent",
+      "stage_group": "career",
+      "label_ru": "Академия / Учёный / Карьера",
+      "label_en": "Academia / Scientist / Talent",
+      "short_ru": "Академия / Таланты",
+      "short_en": "Academia / Talent",
+      "description_ru": "Научные лаборатории, трансфер IP/TTO, гранты, постдок, работа и менторство",
+      "description_en": "Academic labs, TTO/IP licensing, grants, postdoc, jobs, and mentorship"
+    },
+    {
+      "id": "cro_cdmo",
+      "selection_mode": "single",
+      "entity_class": "service_provider",
+      "stage_group": "rd_deal",
+      "label_ru": "CRO / CDMO / Контрактный сервис",
+      "label_en": "CRO / CDMO / Contract Services",
+      "short_ru": "CRO / CDMO",
+      "short_en": "CRO / CDMO",
+      "description_ru": "Контрактный R&D, GLP-доклиника, клинические исследования и GMP-производство",
+      "description_en": "Contract R&D, GLP preclinical, clinical operations, and cGMP manufacturing"
+    }
+  ],
+  "directional_intents": {
+    "by_persona": {
+      "pharma_bd": [
+        {
+          "id": "in_licensing",
+          "key": "pharma_bd:in_licensing",
+          "label_ru": "In-licensing / Покупка актива",
+          "label_en": "In-licensing / Asset Acquisition",
+          "direction": "demand",
+          "supply_tags": ["licensing_capital", "clinical_funding", "commercialization"],
+          "demand_tags": ["therapeutic_asset", "ip_license"]
+        },
+        {
+          "id": "co_development",
+          "key": "pharma_bd:co_development",
+          "label_ru": "Со-разработка и R&D-партнёрство",
+          "label_en": "Co-development & R&D Partnership",
+          "direction": "bidirectional",
+          "supply_tags": ["co_dev_funding", "rd_capabilities"],
+          "demand_tags": ["novel_platform", "therapeutic_asset", "academic_rd"]
+        },
+        {
+          "id": "outsource_cro_cdmo",
+          "key": "pharma_bd:outsource_cro_cdmo",
+          "label_ru": "Поиск CRO / CDMO подрядчика",
+          "label_en": "Outsource to CRO / CDMO",
+          "direction": "demand",
+          "supply_tags": ["sponsor_contract"],
+          "demand_tags": ["cro_cdmo_service", "gmp_manufacturing"]
+        },
+        {
+          "id": "talent_tech_scouting",
+          "key": "pharma_bd:talent_tech_scouting",
+          "label_ru": "Поиск талантов и ранних технологий",
+          "label_en": "Talent Hiring & Early Tech Scouting",
+          "direction": "demand",
+          "supply_tags": ["rd_roles", "internships", "mentorship", "sponsored_research"],
+          "demand_tags": ["rd_talent", "academic_ip"]
+        }
+      ],
+      "biotech_startup": [
+        {
+          "id": "out_licensing",
+          "key": "biotech_startup:out_licensing",
+          "label_ru": "Out-licensing / Партнёрство с фармой",
+          "label_en": "Out-licensing / Pharma Partnering",
+          "direction": "supply",
+          "supply_tags": ["therapeutic_asset", "novel_platform", "ip_license"],
+          "demand_tags": ["licensing_capital", "co_dev_funding", "commercialization"]
+        },
+        {
+          "id": "fundraising",
+          "key": "biotech_startup:fundraising",
+          "label_ru": "Привлечение инвестиций",
+          "label_en": "Fundraising (Seed–Series B+)",
+          "direction": "demand",
+          "supply_tags": ["equity_deal_flow", "therapeutic_asset"],
+          "demand_tags": ["venture_capital", "grant_funding"]
+        },
+        {
+          "id": "outsource_cro_cdmo",
+          "key": "biotech_startup:outsource_cro_cdmo",
+          "label_ru": "Поиск CRO / CDMO / доклиники",
+          "label_en": "Find CRO / CDMO / Preclinical Partner",
+          "direction": "demand",
+          "supply_tags": ["sponsor_contract"],
+          "demand_tags": ["cro_cdmo_service", "gmp_manufacturing"]
+        },
+        {
+          "id": "hiring_rd",
+          "key": "biotech_startup:hiring_rd",
+          "label_ru": "Найм R&D-специалистов",
+          "label_en": "Hiring R&D Specialists",
+          "direction": "demand",
+          "supply_tags": ["rd_roles", "internships", "mentorship"],
+          "demand_tags": ["rd_talent"]
+        }
+      ],
+      "investor_vc": [
+        {
+          "id": "deal_flow",
+          "key": "investor_vc:deal_flow",
+          "label_ru": "Deal flow (Seed – Series A)",
+          "label_en": "Deal Flow (Seed – Series A)",
+          "direction": "supply",
+          "supply_tags": ["venture_capital", "seed_series_a_capital"],
+          "demand_tags": ["equity_deal_flow", "academic_spinout"]
+        },
+        {
+          "id": "late_stage_deals",
+          "key": "investor_vc:late_stage_deals",
+          "label_ru": "Series B+ / Поздние стадии",
+          "label_en": "Series B+ / Late-Stage Deals",
+          "direction": "supply",
+          "supply_tags": ["venture_capital", "growth_capital"],
+          "demand_tags": ["equity_deal_flow", "therapeutic_asset"]
+        },
+        {
+          "id": "co_investment",
+          "key": "investor_vc:co_investment",
+          "label_ru": "Со-инвестиции и синдикаты",
+          "label_en": "Co-investment & Syndication",
+          "direction": "bidirectional",
+          "supply_tags": ["syndicate_capital"],
+          "demand_tags": ["syndicate_capital"]
+        }
+      ],
+      "academia_talent": [
+        {
+          "id": "ip_spinout",
+          "key": "academia_talent:ip_spinout",
+          "label_ru": "Лицензирование IP / Спинаут (TTO)",
+          "label_en": "IP Licensing / Spinout (TTO)",
+          "direction": "supply",
+          "supply_tags": ["academic_ip", "academic_spinout", "novel_platform"],
+          "demand_tags": ["licensing_capital", "venture_capital", "co_dev_funding"]
+        },
+        {
+          "id": "grants_sponsored_rd",
+          "key": "academia_talent:grants_sponsored_rd",
+          "label_ru": "Гранты и заказное R&D",
+          "label_en": "Grants & Sponsored R&D",
+          "direction": "supply",
+          "supply_tags": ["academic_rd", "preclinical_expertise"],
+          "demand_tags": ["sponsored_research", "co_dev_funding", "grant_funding"]
+        },
+        {
+          "id": "job_mentorship",
+          "key": "academia_talent:job_mentorship",
+          "label_ru": "Работа / Постдок / Стажировка / Менторство",
+          "label_en": "Job / Postdoc / Internship / Mentorship",
+          "direction": "demand",
+          "supply_tags": ["rd_talent"],
+          "demand_tags": ["rd_roles", "internships", "mentorship"]
+        }
+      ],
+      "cro_cdmo": [
+        {
+          "id": "offer_services",
+          "key": "cro_cdmo:offer_services",
+          "label_ru": "Предлагаю R&D / Доклинику / GMP-производство",
+          "label_en": "Offering R&D / Preclinical / GMP Services",
+          "direction": "supply",
+          "supply_tags": ["cro_cdmo_service", "gmp_manufacturing", "preclinical_expertise"],
+          "demand_tags": ["sponsor_contract"]
+        },
+        {
+          "id": "find_sponsors",
+          "key": "cro_cdmo:find_sponsors",
+          "label_ru": "Ищу заказчиков-спонсоров",
+          "label_en": "Seeking Biotech & Pharma Sponsors",
+          "direction": "demand",
+          "supply_tags": ["cro_cdmo_service", "gmp_manufacturing"],
+          "demand_tags": ["sponsor_contract"]
+        },
+        {
+          "id": "hiring_ops",
+          "key": "cro_cdmo:hiring_ops",
+          "label_ru": "Найм технологов и R&D-специалистов",
+          "label_en": "Hiring Process & R&D Specialists",
+          "direction": "demand",
+          "supply_tags": ["rd_roles", "internships"],
+          "demand_tags": ["rd_talent"]
+        }
+      ]
+    },
+    "compatibility_matrix": {
+      "default_score": 0.0,
+      "hard_gate_zeros": [
+        ["academia_talent:job_mentorship", "pharma_bd:in_licensing"],
+        ["academia_talent:job_mentorship", "pharma_bd:outsource_cro_cdmo"],
+        ["academia_talent:job_mentorship", "investor_vc:deal_flow"],
+        ["academia_talent:job_mentorship", "investor_vc:late_stage_deals"],
+        ["academia_talent:job_mentorship", "investor_vc:co_investment"],
+        ["academia_talent:job_mentorship", "biotech_startup:out_licensing"],
+        ["academia_talent:job_mentorship", "biotech_startup:fundraising"],
+        ["academia_talent:job_mentorship", "academia_talent:job_mentorship"],
+        ["biotech_startup:fundraising", "biotech_startup:fundraising"],
+        ["cro_cdmo:offer_services", "cro_cdmo:offer_services"],
+        ["cro_cdmo:find_sponsors", "cro_cdmo:find_sponsors"],
+        ["cro_cdmo:offer_services", "cro_cdmo:find_sponsors"]
+      ],
+      "scores": {
+        "pharma_bd:in_licensing": {
+          "biotech_startup:out_licensing": 1.0,
+          "biotech_startup:fundraising": 0.45,
+          "biotech_startup:hiring_rd": 0.0,
+          "academia_talent:ip_spinout": 0.8,
+          "academia_talent:grants_sponsored_rd": 0.35,
+          "academia_talent:job_mentorship": 0.0,
+          "investor_vc:deal_flow": 0.35,
+          "investor_vc:late_stage_deals": 0.45,
+          "investor_vc:co_investment": 0.3,
+          "pharma_bd:co_development": 0.4,
+          "pharma_bd:in_licensing": 0.1,
+          "cro_cdmo:offer_services": 0.15,
+          "cro_cdmo:find_sponsors": 0.15
+        },
+        "pharma_bd:co_development": {
+          "biotech_startup:out_licensing": 0.9,
+          "biotech_startup:fundraising": 0.55,
+          "academia_talent:ip_spinout": 0.85,
+          "academia_talent:grants_sponsored_rd": 0.85,
+          "academia_talent:job_mentorship": 0.0,
+          "pharma_bd:in_licensing": 0.4,
+          "pharma_bd:co_development": 0.55,
+          "investor_vc:deal_flow": 0.35,
+          "investor_vc:co_investment": 0.4,
+          "cro_cdmo:offer_services": 0.45,
+          "cro_cdmo:find_sponsors": 0.45
+        },
+        "pharma_bd:outsource_cro_cdmo": {
+          "cro_cdmo:offer_services": 0.95,
+          "cro_cdmo:find_sponsors": 0.95,
+          "academia_talent:grants_sponsored_rd": 0.65,
+          "academia_talent:job_mentorship": 0.0,
+          "biotech_startup:out_licensing": 0.1,
+          "investor_vc:deal_flow": 0.0
+        },
+        "pharma_bd:talent_tech_scouting": {
+          "academia_talent:job_mentorship": 0.95,
+          "academia_talent:ip_spinout": 0.9,
+          "academia_talent:grants_sponsored_rd": 0.85,
+          "biotech_startup:out_licensing": 0.65,
+          "biotech_startup:fundraising": 0.35,
+          "investor_vc:deal_flow": 0.3
+        },
+        "biotech_startup:out_licensing": {
+          "pharma_bd:in_licensing": 1.0,
+          "pharma_bd:co_development": 0.9,
+          "pharma_bd:talent_tech_scouting": 0.65,
+          "pharma_bd:outsource_cro_cdmo": 0.1,
+          "investor_vc:deal_flow": 0.55,
+          "investor_vc:late_stage_deals": 0.65,
+          "biotech_startup:out_licensing": 0.2,
+          "academia_talent:ip_spinout": 0.35,
+          "academia_talent:grants_sponsored_rd": 0.45,
+          "academia_talent:job_mentorship": 0.0,
+          "cro_cdmo:offer_services": 0.25
+        },
+        "biotech_startup:fundraising": {
+          "investor_vc:deal_flow": 1.0,
+          "investor_vc:late_stage_deals": 0.95,
+          "investor_vc:co_investment": 0.7,
+          "pharma_bd:in_licensing": 0.45,
+          "pharma_bd:co_development": 0.55,
+          "pharma_bd:talent_tech_scouting": 0.35,
+          "biotech_startup:fundraising": 0.0,
+          "academia_talent:job_mentorship": 0.0,
+          "cro_cdmo:offer_services": 0.1
+        },
+        "biotech_startup:outsource_cro_cdmo": {
+          "cro_cdmo:offer_services": 0.95,
+          "cro_cdmo:find_sponsors": 0.95,
+          "academia_talent:grants_sponsored_rd": 0.75,
+          "academia_talent:job_mentorship": 0.15,
+          "investor_vc:deal_flow": 0.0
+        },
+        "biotech_startup:hiring_rd": {
+          "academia_talent:job_mentorship": 0.9,
+          "academia_talent:grants_sponsored_rd": 0.4,
+          "pharma_bd:in_licensing": 0.0,
+          "investor_vc:deal_flow": 0.0
+        },
+        "investor_vc:deal_flow": {
+          "biotech_startup:fundraising": 1.0,
+          "academia_talent:ip_spinout": 0.85,
+          "biotech_startup:out_licensing": 0.55,
+          "pharma_bd:in_licensing": 0.35,
+          "pharma_bd:co_development": 0.35,
+          "pharma_bd:talent_tech_scouting": 0.3,
+          "pharma_bd:outsource_cro_cdmo": 0.0,
+          "biotech_startup:outsource_cro_cdmo": 0.0,
+          "biotech_startup:hiring_rd": 0.0,
+          "investor_vc:co_investment": 0.6,
+          "investor_vc:deal_flow": 0.2,
+          "academia_talent:job_mentorship": 0.0,
+          "cro_cdmo:offer_services": 0.1
+        },
+        "investor_vc:late_stage_deals": {
+          "biotech_startup:fundraising": 0.95,
+          "biotech_startup:out_licensing": 0.65,
+          "pharma_bd:in_licensing": 0.45,
+          "investor_vc:co_investment": 0.7,
+          "academia_talent:ip_spinout": 0.2,
+          "academia_talent:job_mentorship": 0.0,
+          "cro_cdmo:offer_services": 0.15
+        },
+        "investor_vc:co_investment": {
+          "investor_vc:co_investment": 0.85,
+          "investor_vc:deal_flow": 0.6,
+          "investor_vc:late_stage_deals": 0.7,
+          "biotech_startup:fundraising": 0.7,
+          "pharma_bd:in_licensing": 0.3,
+          "pharma_bd:co_development": 0.4,
+          "academia_talent:job_mentorship": 0.0
+        },
+        "academia_talent:ip_spinout": {
+          "pharma_bd:talent_tech_scouting": 0.9,
+          "pharma_bd:co_development": 0.85,
+          "investor_vc:deal_flow": 0.85,
+          "pharma_bd:in_licensing": 0.8,
+          "biotech_startup:out_licensing": 0.35,
+          "investor_vc:late_stage_deals": 0.2,
+          "cro_cdmo:offer_services": 0.35
+        },
+        "academia_talent:grants_sponsored_rd": {
+          "pharma_bd:co_development": 0.85,
+          "pharma_bd:talent_tech_scouting": 0.85,
+          "biotech_startup:outsource_cro_cdmo": 0.75,
+          "pharma_bd:outsource_cro_cdmo": 0.65,
+          "biotech_startup:out_licensing": 0.45,
+          "biotech_startup:hiring_rd": 0.4,
+          "pharma_bd:in_licensing": 0.35,
+          "academia_talent:grants_sponsored_rd": 0.5
+        },
+        "academia_talent:job_mentorship": {
+          "pharma_bd:talent_tech_scouting": 0.95,
+          "biotech_startup:hiring_rd": 0.9,
+          "cro_cdmo:hiring_ops": 0.85,
+          "biotech_startup:outsource_cro_cdmo": 0.15,
+          "pharma_bd:in_licensing": 0.0,
+          "pharma_bd:co_development": 0.0,
+          "pharma_bd:outsource_cro_cdmo": 0.0,
+          "biotech_startup:out_licensing": 0.0,
+          "biotech_startup:fundraising": 0.0,
+          "investor_vc:deal_flow": 0.0,
+          "investor_vc:late_stage_deals": 0.0,
+          "investor_vc:co_investment": 0.0,
+          "academia_talent:job_mentorship": 0.0
+        },
+        "cro_cdmo:offer_services": {
+          "pharma_bd:outsource_cro_cdmo": 0.95,
+          "biotech_startup:outsource_cro_cdmo": 0.95,
+          "pharma_bd:co_development": 0.45,
+          "academia_talent:ip_spinout": 0.35,
+          "biotech_startup:out_licensing": 0.25,
+          "pharma_bd:in_licensing": 0.15,
+          "investor_vc:late_stage_deals": 0.15,
+          "biotech_startup:fundraising": 0.1,
+          "investor_vc:deal_flow": 0.1,
+          "cro_cdmo:offer_services": 0.0,
+          "cro_cdmo:find_sponsors": 0.0
+        },
+        "cro_cdmo:find_sponsors": {
+          "pharma_bd:outsource_cro_cdmo": 0.95,
+          "biotech_startup:outsource_cro_cdmo": 0.95,
+          "pharma_bd:co_development": 0.45,
+          "pharma_bd:in_licensing": 0.15,
+          "cro_cdmo:find_sponsors": 0.0,
+          "cro_cdmo:offer_services": 0.0
+        },
+        "cro_cdmo:hiring_ops": {
+          "academia_talent:job_mentorship": 0.85
+        }
+      }
+    }
+  },
+  "dev_stages": {
+    "rd_deal": [
+      {
+        "id": "discovery",
+        "group": "rd_deal",
+        "order": 0,
+        "label_ru": "Discovery / Поиск мишени",
+        "label_en": "Discovery / Target ID",
+        "short_ru": "Discovery",
+        "short_en": "Discovery"
+      },
+      {
+        "id": "preclinical_ind",
+        "group": "rd_deal",
+        "order": 1,
+        "label_ru": "Доклиника / IND-enabling",
+        "label_en": "Preclinical / IND-enabling",
+        "short_ru": "Доклиника / IND",
+        "short_en": "Preclinical / IND"
+      },
+      {
+        "id": "phase_1_2",
+        "group": "rd_deal",
+        "order": 2,
+        "label_ru": "КИ Phase I–II",
+        "label_en": "Phase I–II Clinical",
+        "short_ru": "Phase I–II",
+        "short_en": "Phase I–II"
+      },
+      {
+        "id": "phase_3_gmp",
+        "group": "rd_deal",
+        "order": 3,
+        "label_ru": "КИ Phase III+ / Коммерция / GMP",
+        "label_en": "Phase III+ / Commercial / GMP",
+        "short_ru": "Phase III / GMP",
+        "short_en": "Phase III / GMP"
+      }
+    ],
+    "career": [
+      {
+        "id": "student_phd",
+        "group": "career",
+        "order": 0,
+        "label_ru": "Студент / Аспирант (PhD)",
+        "label_en": "Student / PhD Candidate",
+        "short_ru": "Студент / PhD",
+        "short_en": "Student / PhD"
+      },
+      {
+        "id": "postdoc_junior",
+        "group": "career",
+        "order": 1,
+        "label_ru": "Постдок / Младший научный сотрудник",
+        "label_en": "Postdoc / Junior Scientist",
+        "short_ru": "Постдок / Junior",
+        "short_en": "Postdoc / Junior"
+      },
+      {
+        "id": "senior_pi",
+        "group": "career",
+        "order": 2,
+        "label_ru": "Ведущий учёный / Руководитель лаборатории (PI)",
+        "label_en": "Senior Scientist / Principal Investigator (PI)",
+        "short_ru": "Ведущий учёный / PI",
+        "short_en": "Senior / PI"
+      }
+    ],
+    "stage_gate_weights": {
+      "exact_match": 1.0,
+      "adjacent_step": 0.65,
+      "two_steps_apart": 0.2,
+      "three_steps_apart": 0.0
+    }
+  },
+  "modalities": [
+    {
+      "id": "small_molecules",
+      "label_ru": "Малые молекулы",
+      "label_en": "Small Molecules",
+      "synonyms": ["медхимия", "PROTAC", "TPD", "medicinal chemistry", "HTS", "low molecular weight"]
+    },
+    {
+      "id": "biologics_adc",
+      "label_ru": "Биопрепараты (mAbs / ADC)",
+      "label_en": "Biologics (mAbs / ADCs)",
+      "synonyms": ["антитела", "mAb", "ADC", "биспецифики", "bispecifics", "recombinant proteins", "peptides"]
+    },
+    {
+      "id": "cell_gene",
+      "label_ru": "Клеточная и генная терапия",
+      "label_en": "Cell & Gene Therapy",
+      "synonyms": ["CAR-T", "CRISPR", "AAV", "CGT", "генная терапия", "клеточная терапия", "тканевая инженерия"]
+    },
+    {
+      "id": "rna_mrna",
+      "label_ru": "РНК / мРНК и LNP",
+      "label_en": "RNA / mRNA & LNP",
+      "synonyms": ["мРНК", "mRNA", "siRNA", "ASO", "олигонуклеотиды", "LNP", "липидные наночастицы"]
+    },
+    {
+      "id": "diagnostics_ai",
+      "label_ru": "Диагностика / AI-Bio",
+      "label_en": "Diagnostics / AI-Bio",
+      "synonyms": ["IVD", "биомаркеры", "биоинформатика", "QSAR", "in silico", "омикс", "RWE", "LIMS", "AI drug discovery"]
+    },
+    {
+      "id": "gmp_cdmo",
+      "label_ru": "GMP / Контрактное производство",
+      "label_en": "GMP / CDMO Manufacturing",
+      "synonyms": ["cGMP", "CDMO", "CMO", "CRO", "HPAPI", "OEB", "fill-finish", "CMC", "масштабирование", "холодовая цепь"]
+    }
+  ],
+  "therapeutic_areas": [
+    {
+      "id": "oncology",
+      "label_ru": "Онкология",
+      "label_en": "Oncology",
+      "synonyms": ["solid tumors", "immuno-oncology", "IO", "онкогеномика", "опухоли", "онкоантитела"]
+    },
+    {
+      "id": "immunology",
+      "label_ru": "Иммунология и воспаление (I&I)",
+      "label_en": "Immunology & Inflammation (I&I)",
+      "synonyms": ["аутоиммунные", "autoimmune", "аллергия", "allergy", "вакцины", "immunotherapy"]
+    },
+    {
+      "id": "cns_neuro",
+      "label_ru": "ЦНС и нейронауки",
+      "label_en": "CNS & Neuroscience",
+      "synonyms": ["нейродегенерация", "neurology", "Альцгеймер", "Паркинсон", "BBB", "нейробиология"]
+    },
+    {
+      "id": "rare_orphan",
+      "label_ru": "Орфанные и редкие болезни",
+      "label_en": "Rare & Orphan Diseases",
+      "synonyms": ["наследственные болезни", "genetic disorders", "моногенные", "orphan drugs"]
+    },
+    {
+      "id": "metabolic_infectious",
+      "label_ru": "Метаболика и инфекции",
+      "label_en": "Metabolic & Infectious Diseases",
+      "synonyms": ["GLP-1", "диабет", "ожирение", "вирусология", "антибиотики", "антиинфекционные", "cardiovascular"]
+    },
+    {
+      "id": "platform_agnostic",
+      "label_ru": "Платформенный (вне нозологии)",
+      "label_en": "Platform-Agnostic",
+      "synonyms": ["delivery platform", "tool", "технологическая платформа", "кросс-нозологический"]
+    }
+  ],
+  "hide_reasons": [
+    {
+      "id": "already_know",
+      "label_ru": "Уже знакомы",
+      "label_en": "Already know each other",
+      "action": "exclude_pair_only",
+      "penalize_topic": false,
+      "penalize_role_stage": false,
+      "temporal_defer_hours": 0
+    },
+    {
+      "id": "wrong_role_stage",
+      "label_ru": "Не моя роль / стадия",
+      "label_en": "Wrong role or stage",
+      "action": "downweight_role_stage_session",
+      "penalize_topic": false,
+      "penalize_role_stage": true,
+      "temporal_defer_hours": 0
+    },
+    {
+      "id": "no_time_today",
+      "label_ru": "Нет времени сегодня",
+      "label_en": "No time today",
+      "action": "defer_temporal",
+      "penalize_topic": false,
+      "penalize_role_stage": false,
+      "temporal_defer_hours": 18
+    },
+    {
+      "id": "not_my_topic",
+      "label_ru": "Не моя тема",
+      "label_en": "Not my topic",
+      "action": "downweight_topic_session",
+      "penalize_topic": true,
+      "penalize_role_stage": false,
+      "temporal_defer_hours": 0
+    }
+  ],
+  "icebreaker_tones": [
+    {
+      "id": "business",
+      "label_ru": "Деловой",
+      "label_en": "Business",
+      "description_ru": "Структурированный фокус на активе, стадии и цели встречи (non-confidential intro)",
+      "description_en": "Structured BD focus on asset, stage, and partnering goal (non-confidential intro)"
+    },
+    {
+      "id": "brief",
+      "label_ru": "Краткий",
+      "label_en": "Brief",
+      "description_ru": "2 коротких предложения и конкретный 15-минутный слот",
+      "description_en": "Two concise sentences proposing a concrete 15-minute slot"
+    },
+    {
+      "id": "scientific",
+      "label_ru": "Научный",
+      "label_en": "Scientific",
+      "description_ru": "Фокус на модальности, мишени, методологии и общих докладах",
+      "description_en": "Focus on modality, target biology, methodology, and shared talks"
+    }
+  ],
+  "ignored_topics_stoplist": [
+    "шашки",
+    "велопрогулки",
+    "выпечка хлеба",
+    "шахматы",
+    "игра на гитаре",
+    "кошки",
+    "настольные игры",
+    "любительский хор",
+    "путешествия",
+    "спорт",
+    "кулинария",
+    "садоводство",
+    "animals",
+    "music",
+    "cooking",
+    "board_games",
+    "gardening",
+    "sports"
+  ],
+  "limits": {
+    "max_chips_step4": 5,
+    "daily_top_matches": 3,
+    "max_pending_outgoing": 6,
+    "abstention_threshold": 0.35,
+    "endowed_progress_base": 35,
+    "daily_expanded_shortlist": 5,
+    "invite_min_ttl_hours": 12,
+    "anti_ignore_penalty_hours": 5,
+    "qr_checkin_release_minutes": 5,
+    "icebreaker_max_chars": 280
+  }
+}

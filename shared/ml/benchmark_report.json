@@ -1,0 +1,322 @@
+{
+  "pipeline_version": "sbs-2027-hybrid-v1",
+  "run_config": {
+    "device": "cuda",
+    "gpu_name": "NVIDIA A100-SXM4-40GB",
+    "smoke_mode": false,
+    "epochs": 4,
+    "batch_size": 32,
+    "lr": 2e-05,
+    "dim": 128,
+    "seed": 42,
+    "elapsed_total_s": 185.49
+  },
+  "dataset_splits": {
+    "total_real_participants": 120,
+    "train_real": 68,
+    "val_real": 24,
+    "golden_holdout_real": 28,
+    "ood_demo_profiles": 8,
+    "catalog_items": 91,
+    "train_triplets": 655,
+    "zero_leakage_verified": true
+  },
+  "stage2_backbone_benchmark_val": {
+    "winner": "intfloat/multilingual-e5-small",
+    "candidates": {
+      "intfloat/multilingual-e5-small": {
+        "ndcg@5": 0.8084,
+        "recall@5": 1.0,
+        "mrr": 0.8,
+        "hard_neg_win_rate": 0.75,
+        "adversarial_trap_win_rate": 0.0,
+        "excluded_matches_leak_rate": 0.2,
+        "excluded_matches_count": 5,
+        "negative_control_abstain_rate": 1.0,
+        "latency_ms_per_query": 11.081,
+        "hidden_dim": 384,
+        "composite_val_score": 0.6884
+      },
+      "sergeyzh/rubert-mini-frida": {
+        "ndcg@5": 0.6547,
+        "recall@5": 0.8333,
+        "mrr": 0.6777,
+        "hard_neg_win_rate": 0.7917,
+        "adversarial_trap_win_rate": 0.0,
+        "excluded_matches_leak_rate": 0.0,
+        "excluded_matches_count": 5,
+        "negative_control_abstain_rate": 1.0,
+        "latency_ms_per_query": 0.982,
+        "hidden_dim": 312,
+        "composite_val_score": 0.6349
+      },
+      "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2": {
+        "ndcg@5": 0.5063,
+        "recall@5": 0.7083,
+        "mrr": 0.5404,
+        "hard_neg_win_rate": 0.75,
+        "adversarial_trap_win_rate": 0.0,
+        "excluded_matches_leak_rate": 0.0,
+        "excluded_matches_count": 5,
+        "negative_control_abstain_rate": 1.0,
+        "latency_ms_per_query": 1.436,
+        "hidden_dim": 384,
+        "composite_val_score": 0.5356
+      }
+    },
+    "finetune_history": [
+      {
+        "epoch": 1,
+        "train_loss": 2.5307,
+        "val_metrics": {
+          "ndcg@5": 0.8452,
+          "recall@5": 0.9583,
+          "mrr": 0.8948,
+          "hard_neg_win_rate": 0.9167,
+          "adversarial_trap_win_rate": 0.0,
+          "excluded_matches_leak_rate": 0.0,
+          "excluded_matches_count": 5,
+          "negative_control_abstain_rate": 1.0
+        },
+        "val_composite": 0.879,
+        "elapsed_s": 5.27
+      },
+      {
+        "epoch": 2,
+        "train_loss": 1.1874,
+        "val_metrics": {
+          "ndcg@5": 0.81,
+          "recall@5": 1.0,
+          "mrr": 0.8854,
+          "hard_neg_win_rate": 0.9167,
+          "adversarial_trap_win_rate": 0.0,
+          "excluded_matches_leak_rate": 0.0,
+          "excluded_matches_count": 5,
+          "negative_control_abstain_rate": 1.0
+        },
+        "val_composite": 0.8609,
+        "elapsed_s": 4.8
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.7337,
+        "val_metrics": {
+          "ndcg@5": 0.7533,
+          "recall@5": 0.9583,
+          "mrr": 0.809,
+          "hard_neg_win_rate": 0.875,
+          "adversarial_trap_win_rate": 0.0,
+          "excluded_matches_leak_rate": 0.0,
+          "excluded_matches_count": 5,
+          "negative_control_abstain_rate": 1.0
+        },
+        "val_composite": 0.8037,
+        "elapsed_s": 4.76
+      },
+      {
+        "epoch": 4,
+        "train_loss": 0.681,
+        "val_metrics": {
+          "ndcg@5": 0.7873,
+          "recall@5": 1.0,
+          "mrr": 0.8507,
+          "hard_neg_win_rate": 0.875,
+          "adversarial_trap_win_rate": 0.0,
+          "excluded_matches_leak_rate": 0.0,
+          "excluded_matches_count": 5,
+          "negative_control_abstain_rate": 1.0
+        },
+        "val_composite": 0.8295,
+        "elapsed_s": 4.79
+      }
+    ]
+  },
+  "stage3_onnx_quantization": {
+    "backbone_name": "intfloat/multilingual-e5-small",
+    "dim": 128,
+    "opset_version": 17,
+    "max_length": 256,
+    "fp32_size_mb": 448.66,
+    "int8_size_mb": 388.16,
+    "compression_ratio": 1.16,
+    "cosine_parity_pt_vs_fp32": 1.0,
+    "cosine_parity_pt_vs_int8": 0.99171,
+    "cosine_parity_pt_vs_int8_min": 0.98398,
+    "parity_gate_passed": true,
+    "cpu_1thread_latency_p50_ms": 38.83,
+    "cpu_1thread_latency_p95_ms": 46.05,
+    "cpu_1thread_latency_mean_ms": 37.81,
+    "process_peak_rss_mb": 6198.4
+  },
+  "stage4_edge_artifacts": {
+    "model2vec_int8": {
+      "distill_method": "direct_teacher_mrl_token_distill",
+      "vocab_size": 3469,
+      "dim": 128,
+      "size_mb": 0.507,
+      "size_under_15mb": true,
+      "teacher_alignment_cosine": 0.9754,
+      "cpu_latency_p50_ms": 0.1578,
+      "cpu_latency_p95_ms": 0.1898
+    },
+    "sbsv_packs": {
+      "taxonomy_chips_bin_kb": 5.0,
+      "taxonomy_chips_count": 34,
+      "catalog_sbsv_kb": 46.07,
+      "catalog_sbsv_count": 331,
+      "sbsv_roundtrip_cosine_fidelity": 0.999968
+    }
+  },
+  "stage5_ranker_calibration": {
+    "ranker_backend": "lightgbm",
+    "selected_method": "temperature",
+    "platt_a": 3.117319,
+    "platt_b": -3.13512,
+    "temperature": 0.311968,
+    "temperature_bias": 0.986592,
+    "val_ece_platt": 0.01849,
+    "val_ece_temperature": 0.01671,
+    "val_ece_isotonic": 0.0,
+    "val_ece_selected": 0.01671,
+    "abstention_threshold_tau": 0.27,
+    "reciprocal_veto_threshold": 0.1215,
+    "feature_names": [
+      "cos_seek_offer",
+      "cos_offer_seek",
+      "cos_sym",
+      "asym_advantage",
+      "harmonic_proxy",
+      "geometric_proxy",
+      "min_dir_cos",
+      "m2v_cos_seek_offer",
+      "m2v_cos_offer_seek",
+      "persona_compat",
+      "goal_supply_demand_fit",
+      "stage_compat",
+      "modality_jaccard",
+      "ta_jaccard",
+      "chip_jaccard",
+      "lexical_biotech_overlap",
+      "hobby_only_trap",
+      "shared_hobby_count",
+      "slot_overlap_ratio",
+      "congestion_load_v",
+      "same_company",
+      "same_role_homophily",
+      "profile_richness_v",
+      "query_richness_u"
+    ],
+    "top_feature_importances": {
+      "m2v_cos_seek_offer": 0.6666,
+      "m2v_cos_offer_seek": 0.1793,
+      "cos_sym": 0.0335,
+      "persona_compat": 0.0323,
+      "harmonic_proxy": 0.0305,
+      "slot_overlap_ratio": 0.029,
+      "cos_seek_offer": 0.0156,
+      "min_dir_cos": 0.0034,
+      "asym_advantage": 0.0022,
+      "modality_jaccard": 0.0019,
+      "cos_offer_seek": 0.0019,
+      "profile_richness_v": 0.0012
+    }
+  },
+  "golden_holdout_comparison": {
+    "1_ZeroShot (intfloat/multiling)": {
+      "ndcg@5": 0.8596,
+      "recall@5": 1.0,
+      "mrr": 0.9352,
+      "hard_neg_win_rate": 0.963,
+      "adversarial_trap_win_rate": 0.75,
+      "excluded_matches_leak_rate": 0.0,
+      "excluded_matches_count": 5,
+      "negative_control_abstain_rate": 1.0,
+      "cpu_latency_ms": 1.2,
+      "size_mb": 448.66
+    },
+    "2_FineTuned_ONNX_INT8_128D": {
+      "ndcg@5": 0.8818,
+      "recall@5": 1.0,
+      "mrr": 0.963,
+      "hard_neg_win_rate": 0.963,
+      "adversarial_trap_win_rate": 0.9792,
+      "excluded_matches_leak_rate": 0.0,
+      "excluded_matches_count": 5,
+      "negative_control_abstain_rate": 1.0,
+      "size_mb": 388.16,
+      "cpu_latency_ms": 38.83
+    },
+    "3_Biotech_Model2Vec_INT8": {
+      "ndcg@5": 0.6991,
+      "recall@5": 0.9259,
+      "mrr": 0.7982,
+      "hard_neg_win_rate": 1.0,
+      "adversarial_trap_win_rate": 1.0,
+      "excluded_matches_leak_rate": 0.2,
+      "excluded_matches_count": 5,
+      "negative_control_abstain_rate": 1.0,
+      "size_mb": 0.507,
+      "cpu_latency_ms": 0.1578
+    },
+    "4_Full_Hybrid_LGBM_Recip_Lambda": {
+      "ndcg@5": 0.6681,
+      "recall@5": 0.8519,
+      "mrr": 0.7235,
+      "hard_neg_win_rate": 0.8519,
+      "excluded_matches_leak_rate": 0.0,
+      "negative_control_abstain_rate": 1.0,
+      "ece": 0.03332,
+      "adversarial_trap_win_rate": 0.9792,
+      "size_mb": 388.18,
+      "cpu_latency_ms": 40.63
+    }
+  },
+  "ood_and_hygiene": {
+    "ood_profiles_tested": 8,
+    "ood_biotech_leak_rate": 0.0,
+    "nika_layout_recovered": true,
+    "nika_recovered_snippet": "люблю программировать на python и играть на гитаре Занимаюсь програмираванием, делаю учебные приложения для на",
+    "ignored_topics_invariance_delta": 0.0,
+    "ignored_topics_invariance_ok": true
+  },
+  "market_simulation_3day": {
+    "participants": 120,
+    "days": 3,
+    "greedy_one_sided": {
+      "total_invites_sent": 1371,
+      "total_confirmed_meetings": 63,
+      "mutual_acceptance_rate": 0.046,
+      "gini_exposure_index": 0.8801,
+      "zero_match_user_rate": 0.3167,
+      "avg_confirmed_meetings_per_user": 1.05,
+      "top5pct_hub_invite_share": 0.488
+    },
+    "reciprocal_sinkhorn_shadow_pricing": {
+      "total_invites_sent": 173,
+      "total_confirmed_meetings": 68,
+      "mutual_acceptance_rate": 0.3931,
+      "gini_exposure_index": 0.693,
+      "zero_match_user_rate": 0.375,
+      "avg_confirmed_meetings_per_user": 1.13,
+      "top5pct_hub_invite_share": 0.2312
+    },
+    "delta": {
+      "gini_reduction": 0.1871,
+      "zero_match_rate_reduction": -0.0583,
+      "mutual_acceptance_lift": 0.3471,
+      "top5pct_hub_share_reduction": 0.2568
+    }
+  },
+  "artifacts": {
+    "server_model_fp32": "/tmp/verdant_stage/sbs_ml_out/server/model_fp32.onnx",
+    "server_model_int8": "/tmp/verdant_stage/sbs_ml_out/server/model_int8.onnx",
+    "server_tokenizer_json": "/tmp/verdant_stage/sbs_ml_out/server/tokenizer.json",
+    "server_lgbm_ranker": "/tmp/verdant_stage/sbs_ml_out/server/lgbm_ranker.txt",
+    "server_calibration": "/tmp/verdant_stage/sbs_ml_out/server/calibration.json",
+    "client_m2v_int8": "/tmp/verdant_stage/sbs_ml_out/client/biotech_m2v_int8.bin",
+    "client_taxonomy_chips": "/tmp/verdant_stage/sbs_ml_out/client/taxonomy_chips_128d.bin",
+    "client_catalog_sbsv": "/tmp/verdant_stage/sbs_ml_out/client/catalog_vectors.sbsv",
+    "client_golden_vectors": "/tmp/verdant_stage/sbs_ml_out/client/golden_vectors.json",
+    "eval_benchmark_report": "/tmp/verdant_stage/sbs_ml_out/eval/benchmark_report.json"
+  }
+}

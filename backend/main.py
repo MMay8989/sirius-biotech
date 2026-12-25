@@ -4,22 +4,24 @@ import hashlib
 import hmac
 import json
 import os
-import queue as queue_module
 import re
 import secrets
 import smtplib
 import sqlite3
 import ssl
+import sys
 import threading
 import time
+import types
 import unicodedata
 from email.message import EmailMessage
 import warnings
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote as url_quote
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, Query
@@ -30,11 +32,15 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 import mail_service as mail
 
-ROOT = Path(__file__).parent
-SPEAKER_PHOTOS = json.loads((ROOT/'fixtures/speaker-photos.json').read_text()) if (ROOT/'fixtures/speaker-photos.json').is_file() else {}
+SPEAKER_PHOTOS = json.loads((ROOT/'fixtures/speaker-photos.json').read_text(encoding='utf-8')) if (ROOT/'fixtures/speaker-photos.json').is_file() else {}
 DB = os.getenv('DATABASE_PATH', '/data/sbs.sqlite3')
+DB_PATH = DB
 TOKEN_TTL = 12 * 3600
 COOKIE = 'sbs_admin'
 CREDENTIAL_SECRET = None
@@ -45,6 +51,123 @@ CHAT_IMAGE_DIR = Path(os.getenv('CHAT_IMAGE_DIR', str(AVATAR_DIR.parent / 'chat-
 CHAT_FILE_DIR = Path(os.getenv('CHAT_FILE_DIR', str(AVATAR_DIR.parent / 'chat-files')))
 CHAT_FILE_LIMIT = 10 * 1024 * 1024
 AVATAR_NAME = re.compile(r'[0-9a-f]{64}\.(?:png|webp)', re.ASCII)
+CHAT_ID_PATTERN = r'(?:[0-9a-f]{32}|grp_[0-9a-f]{16,48})'
+GROUP_ID_PATTERN = r'grp_[0-9a-f]{16,48}'
+
+BLOCKED_FILE_EXTENSIONS = frozenset({
+    '.html', '.htm', '.xhtml', '.shtml', '.mhtml', '.svg', '.svgz',
+    '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx',
+    '.xml', '.xsl', '.xslt', '.dtd', '.swf',
+    '.exe', '.dll', '.bat', '.cmd', '.com', '.msi', '.scr', '.pif',
+    '.sh', '.bash', '.zsh', '.ps1', '.vbs', '.jar', '.apk',
+    '.php', '.phtml', '.jsp', '.asp', '.aspx', '.cgi',
+})
+BLOCKED_FILE_MIMES = frozenset({
+    'text/html', 'application/xhtml+xml', 'image/svg+xml',
+    'text/javascript', 'application/javascript', 'application/x-javascript',
+    'application/ecmascript', 'text/ecmascript',
+    'text/xml', 'application/xml', 'text/xsl', 'application/xslt+xml',
+    'application/x-shockwave-flash', 'application/x-msdownload',
+    'application/x-sh', 'application/x-csh', 'text/x-script.sh',
+})
+ALLOWED_CHAT_FILE_EXTENSIONS: dict[str, set[str]] = {
+    '.pdf': {'application/pdf', 'application/octet-stream'},
+    '.txt': {'text/plain', 'application/octet-stream'},
+    '.csv': {'text/csv', 'text/plain', 'application/vnd.ms-excel', 'application/octet-stream'},
+    '.md': {'text/markdown', 'text/plain', 'application/octet-stream'},
+    '.rtf': {'application/rtf', 'text/rtf', 'application/octet-stream'},
+    '.doc': {'application/msword', 'application/octet-stream'},
+    '.docx': {'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip', 'application/octet-stream'},
+    '.xls': {'application/vnd.ms-excel', 'application/octet-stream'},
+    '.xlsx': {'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip', 'application/octet-stream'},
+    '.ppt': {'application/vnd.ms-powerpoint', 'application/octet-stream'},
+    '.pptx': {'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip', 'application/octet-stream'},
+    '.odt': {'application/vnd.oasis.opendocument.text', 'application/octet-stream'},
+    '.ods': {'application/vnd.oasis.opendocument.spreadsheet', 'application/octet-stream'},
+    '.odp': {'application/vnd.oasis.opendocument.presentation', 'application/octet-stream'},
+    '.json': {'application/json', 'text/plain', 'application/octet-stream'},
+    '.zip': {'application/zip', 'application/x-zip-compressed', 'application/octet-stream'},
+    '.7z': {'application/x-7z-compressed', 'application/octet-stream'},
+    '.gz': {'application/gzip', 'application/x-gzip', 'application/octet-stream'},
+    '.jpg': {'image/jpeg', 'application/octet-stream'},
+    '.jpeg': {'image/jpeg', 'application/octet-stream'},
+    '.png': {'image/png', 'application/octet-stream'},
+    '.webp': {'image/webp', 'application/octet-stream'},
+    '.gif': {'image/gif', 'application/octet-stream'},
+    '.mp3': {'audio/mpeg', 'application/octet-stream'},
+    '.m4a': {'audio/mp4', 'audio/x-m4a', 'application/octet-stream'},
+    '.ogg': {'audio/ogg', 'application/ogg', 'application/octet-stream'},
+    '.wav': {'audio/wav', 'audio/x-wav', 'audio/wave', 'application/octet-stream'},
+    '.mp4': {'video/mp4', 'application/octet-stream'},
+    '.webm': {'video/webm', 'audio/webm', 'application/octet-stream'},
+}
+CANONICAL_MIME_BY_EXT: dict[str, str] = {
+    '.pdf': 'application/pdf',
+    '.txt': 'text/plain',
+    '.csv': 'text/csv',
+    '.md': 'text/markdown',
+    '.rtf': 'application/rtf',
+    '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xls': 'application/vnd.ms-excel',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.ppt': 'application/vnd.ms-powerpoint',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    '.odt': 'application/vnd.oasis.opendocument.text',
+    '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+    '.odp': 'application/vnd.oasis.opendocument.presentation',
+    '.json': 'application/json',
+    '.zip': 'application/zip',
+    '.7z': 'application/x-7z-compressed',
+    '.gz': 'application/gzip',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.mp3': 'audio/mpeg',
+    '.m4a': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+    '.wav': 'audio/wav',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+}
+SAFE_INLINE_RASTER_MIMES = frozenset({'image/jpeg', 'image/png', 'image/webp', 'image/gif'})
+SAFE_SERVED_FILE_MIMES = frozenset(CANONICAL_MIME_BY_EXT.values()) | {'application/octet-stream'}
+
+
+def validate_chat_file_upload(filename: str, content_type: str, raw: bytes) -> tuple[str, str]:
+    clean_name = (filename or 'file').replace('\\', '/').split('/')[-1]
+    clean_name = ''.join(ch for ch in clean_name if ch.isprintable() and ch not in ('\r', '\n', '\x00')).strip()[:160] or 'file'
+    ext = Path(clean_name).suffix.lower()
+    raw_mime = (content_type or 'application/octet-stream').split(';', 1)[0].strip().lower()[:120] or 'application/octet-stream'
+    if ext in BLOCKED_FILE_EXTENSIONS or raw_mime in BLOCKED_FILE_MIMES:
+        fail(415, 'Unsupported or unsafe file type')
+    if not ext or ext not in ALLOWED_CHAT_FILE_EXTENSIONS:
+        fail(415, 'Unsupported file extension')
+    if raw_mime not in ALLOWED_CHAT_FILE_EXTENSIONS[ext]:
+        fail(415, 'File MIME type does not match extension')
+    # Verify magic bytes for binary formats susceptible to content-type spoofing.
+    if ext == '.pdf' and not raw.startswith(b'%PDF-'):
+        fail(415, 'Invalid PDF file')
+    elif ext in ('.jpg', '.jpeg') and not raw.startswith(b'\xff\xd8\xff'):
+        fail(415, 'Invalid JPEG file')
+    elif ext == '.png' and not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        fail(415, 'Invalid PNG file')
+    elif ext == '.webp' and not (len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP'):
+        fail(415, 'Invalid WebP file')
+    elif ext == '.gif' and not (raw.startswith(b'GIF87a') or raw.startswith(b'GIF89a')):
+        fail(415, 'Invalid GIF file')
+    served_mime = CANONICAL_MIME_BY_EXT[ext] if raw_mime == 'application/octet-stream' else raw_mime
+    return clean_name, served_mime
+
+
+def safe_content_disposition(filename: str, inline: bool = False) -> str:
+    clean = ''.join(ch for ch in (filename or 'file') if ch.isprintable() and ch not in ('\r', '\n', '\x00', '/', '\\', '"')).strip()[:160] or 'file'
+    ascii_fallback = ''.join(ch if 32 <= ord(ch) < 127 and ch not in ('"', ';', '\\') else '_' for ch in clean).strip() or 'file'
+    encoded = url_quote(clean, safe='')
+    kind = 'inline' if inline else 'attachment'
+    return f'{kind}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def avatar_path(url):
@@ -289,9 +412,27 @@ def own_profile(row):
     return result
 
 
-@asynccontextmanager
-async def lifespan(app):
-    global CREDENTIAL_SECRET
+OPTIONAL_ROUTERS = ("polls_router", "partners_router", "qr_router", "recsys_router")
+_mounted_router_modules: list = []
+
+DEFAULT_EVENT_COMPONENTS: list[tuple[str, int, dict]] = [
+    ('schedule', 1, {'title': 'Программа', 'order': 1}),
+    ('people', 1, {'title': 'Участники', 'order': 2}),
+    ('chats', 1, {'title': 'Чаты', 'order': 3}),
+    ('meetings', 1, {'title': 'Встречи', 'order': 4}),
+    ('map', 1, {'title': 'Карта площадки', 'order': 5}),
+    ('partners', 1, {'title': 'Партнёры и стенды', 'order': 6}),
+    ('polls', 1, {'title': 'Опросы', 'order': 7}),
+    ('qr', 1, {'title': 'QR-бейдж', 'order': 8}),
+    ('recsys', 1, {'title': 'Рекомендации', 'order': 9}),
+    ('materials', 1, {'title': 'Материалы и FAQ', 'order': 10}),
+    ('availability', 1, {'title': 'Моё время встреч', 'order': 11}),
+]
+
+
+def init_db():
+    global CREDENTIAL_SECRET, DB_PATH
+    DB_PATH = DB
     code = os.environ.get('ADMIN_CODE', '')
     if len(code) < 16:
         raise RuntimeError('ADMIN_CODE must be set to a cryptographically random value of at least 16 characters')
@@ -305,13 +446,16 @@ async def lifespan(app):
         CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,a TEXT REFERENCES people(id),b TEXT REFERENCES people(id),UNIQUE(a,b));
         CREATE TABLE IF NOT EXISTS chat_states(chat_id TEXT REFERENCES chats(id),person_id TEXT REFERENCES people(id),hidden INTEGER NOT NULL DEFAULT 0,muted INTEGER NOT NULL DEFAULT 0,last_read INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(chat_id,person_id));
         CREATE TABLE IF NOT EXISTS meeting_availability(person_id TEXT PRIMARY KEY REFERENCES people(id),data TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS meeting_tables(table_id TEXT PRIMARY KEY,label TEXT NOT NULL,zone TEXT NOT NULL DEFAULT 'partnering',capacity INTEGER NOT NULL DEFAULT 4,is_active INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS user_availability_slots(user_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,slot_date TEXT NOT NULL,slot_time TEXT NOT NULL,is_available INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,slot_date,slot_time));
+        CREATE TABLE IF NOT EXISTS event_components(key TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,config_json TEXT NOT NULL DEFAULT '{}');
         CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT REFERENCES chats(id),sender_id TEXT REFERENCES people(id),text TEXT,created_at TEXT);
         CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',owner_id TEXT REFERENCES people(id),avatar_url TEXT NOT NULL DEFAULT '',permissions TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS group_members(group_id TEXT REFERENCES groups(id) ON DELETE CASCADE,person_id TEXT REFERENCES people(id),role TEXT NOT NULL DEFAULT 'member',joined_at TEXT NOT NULL,last_read INTEGER NOT NULL DEFAULT 0,cleared_before INTEGER NOT NULL DEFAULT 0,hidden INTEGER NOT NULL DEFAULT 0,muted INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(group_id,person_id));
         CREATE TABLE IF NOT EXISTS group_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,group_id TEXT REFERENCES groups(id) ON DELETE CASCADE,sender_id TEXT REFERENCES people(id),text TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,client_message_id TEXT,attachments TEXT NOT NULL DEFAULT '[]',reply_to_id INTEGER,reply_preview TEXT NOT NULL DEFAULT '',reply_sender TEXT NOT NULL DEFAULT '',forwarded_from TEXT NOT NULL DEFAULT '',kind TEXT NOT NULL DEFAULT 'message');
         CREATE TABLE IF NOT EXISTS chat_images(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, uploader_id TEXT NOT NULL, created REAL NOT NULL, message_id INTEGER);
         CREATE TABLE IF NOT EXISTS chat_files(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, uploader_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, created REAL NOT NULL, message_id INTEGER);
-        CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY,owner_id TEXT REFERENCES people(id),person_id TEXT REFERENCES people(id),starts_at TEXT,location TEXT,title TEXT,status TEXT,reason TEXT NOT NULL DEFAULT '',message TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY,owner_id TEXT REFERENCES people(id),person_id TEXT REFERENCES people(id),starts_at TEXT,location TEXT,title TEXT,status TEXT,reason TEXT NOT NULL DEFAULT '',message TEXT NOT NULL DEFAULT '',table_id TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS favorites(person_id TEXT REFERENCES people(id),kind TEXT,item_id TEXT,PRIMARY KEY(person_id,kind,item_id));
         CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY,person_id TEXT REFERENCES people(id),session_id TEXT,text TEXT);
         CREATE TABLE IF NOT EXISTS ratings(person_id TEXT REFERENCES people(id),session_id TEXT,value INTEGER,PRIMARY KEY(person_id,session_id));
@@ -335,6 +479,7 @@ async def lifespan(app):
         CREATE INDEX IF NOT EXISTS notifications_person_time ON notifications(person_id,created_at DESC);
         CREATE INDEX IF NOT EXISTS auth_selections_expiry ON auth_selections(expires);
         CREATE INDEX IF NOT EXISTS auth_challenges_expiry ON auth_challenges(expires);
+        CREATE INDEX IF NOT EXISTS user_availability_slots_lookup ON user_availability_slots(user_id,slot_date,slot_time);
         ''')
         mail.initialize(c)
         # Serialize additive migrations when upgrading an existing database.
@@ -350,7 +495,7 @@ async def lifespan(app):
                 'updated_at': "TEXT NOT NULL DEFAULT ''",
             },
             'ratings': {'updated_at': "TEXT NOT NULL DEFAULT ''"},
-            'meetings': {'reason': "TEXT NOT NULL DEFAULT ''", 'message': "TEXT NOT NULL DEFAULT ''"},
+            'meetings': {'reason': "TEXT NOT NULL DEFAULT ''", 'message': "TEXT NOT NULL DEFAULT ''", 'table_id': "TEXT NOT NULL DEFAULT ''"},
             'groups': {'permissions': "TEXT NOT NULL DEFAULT '{}'"},
             'group_messages': {'kind': "TEXT NOT NULL DEFAULT 'message'"},
             'notifications': {'actor_id': "TEXT NOT NULL DEFAULT ''"},
@@ -363,8 +508,20 @@ async def lifespan(app):
         c.execute('CREATE UNIQUE INDEX IF NOT EXISTS people_registration_key ON people(registration_key) WHERE registration_key IS NOT NULL')
         c.execute('CREATE UNIQUE INDEX IF NOT EXISTS messages_client_id ON messages(chat_id,sender_id,client_message_id) WHERE client_message_id IS NOT NULL')
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS people_recovery_email_unique ON people(lower(recovery_email)) WHERE recovery_email!='' AND deleted=0")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_meetings_active_table ON meetings(starts_at, table_id) WHERE table_id!='' AND status IN ('pending','accepted')")
         c.execute('CREATE INDEX IF NOT EXISTS questions_inbox ON questions(status,session_id,id)')
         c.execute('CREATE INDEX IF NOT EXISTS ratings_session ON ratings(session_id,person_id)')
+        # Seed default partnering tables (1..20) and event components cleanly.
+        for num in range(1, 21):
+            c.execute(
+                'INSERT OR IGNORE INTO meeting_tables(table_id,label,zone,capacity,is_active) VALUES(?,?,?,?,1)',
+                (f'table-{num}', f'Стол {num}', 'Зона партнёринга', 4),
+            )
+        for comp_key, comp_enabled, comp_cfg in DEFAULT_EVENT_COMPONENTS:
+            c.execute(
+                'INSERT OR IGNORE INTO event_components(key,enabled,config_json) VALUES(?,?,?)',
+                (comp_key, comp_enabled, json.dumps(comp_cfg, ensure_ascii=False)),
+            )
         # Collapse legacy duplicate sessions from the same device, keeping the newest.
         legacy_tokens = c.execute(
             "SELECT hash,person_id,kind,device,device_key,created,last_seen FROM tokens "
@@ -380,15 +537,17 @@ async def lifespan(app):
                 c.execute('DELETE FROM tokens WHERE hash=?', (token_row['hash'],))
             else:
                 seen_devices.add(marker)
-        CREDENTIAL_SECRET = os.environ.get('PIN_LOOKUP_SECRET', code)
+        CREDENTIAL_SECRET = os.environ.get('PIN_LOOKUP_SECRET') or code
         if len(CREDENTIAL_SECRET) < 16:
             raise RuntimeError('PIN_LOOKUP_SECRET must be at least 16 random characters')
         existing = c.execute("SELECT * FROM people WHERE id='admin'").fetchone()
         if not existing:
             c.execute('INSERT INTO people(id,name,role,code_hash,code_key) VALUES(?,?,?,?,?)', ('admin','Organizer','admin',password_hash(code),credential_key(code)))
-        elif not verify(code, existing['code_hash']):
-            c.execute("UPDATE people SET code_hash=?,code_key=? WHERE id='admin'", (password_hash(code),credential_key(code)))
+        elif not existing['code_hash'] or not verify(code, existing['code_hash']):
+            c.execute("UPDATE people SET code_hash=?,code_key=?,active=1,deleted=0 WHERE id='admin'", (password_hash(code),credential_key(code)))
             c.execute("DELETE FROM tokens WHERE person_id='admin'")
+        elif not existing['active'] or existing['deleted']:
+            c.execute("UPDATE people SET active=1,deleted=0 WHERE id='admin'")
         viewer_code = os.environ.get('ADMIN_VIEWER_CODE', '')
         if viewer_code:
             if len(viewer_code) < 16:
@@ -399,17 +558,19 @@ async def lifespan(app):
             elif not viewer['code_hash'] or not verify(viewer_code, viewer['code_hash']):
                 c.execute('UPDATE people SET name=?,role=?,code_hash=?,code_key=?,active=1,deleted=0 WHERE id=?', ('Админ — просмотр', 'viewer', password_hash(viewer_code), credential_key(viewer_code), VIEWER_ID))
                 c.execute('DELETE FROM tokens WHERE person_id=?', (VIEWER_ID,))
+            elif not viewer['active'] or viewer['deleted'] or viewer['role'] != 'viewer':
+                c.execute('UPDATE people SET name=?,role=?,active=1,deleted=0 WHERE id=?', ('Админ — просмотр', 'viewer', VIEWER_ID))
         else:
             c.execute('DELETE FROM tokens WHERE person_id=?', (VIEWER_ID,))
             c.execute('UPDATE people SET active=0 WHERE id=?', (VIEWER_ID,))
         if not c.execute("SELECT 1 FROM metadata WHERE key='archive_seeded'").fetchone():
-            fixture = json.loads((ROOT / 'fixtures/programme-2026.json').read_text())
+            fixture = json.loads((ROOT / 'fixtures/programme-2026.json').read_text(encoding='utf-8'))
             for item in fixture['sessions']:
                 c.execute('INSERT OR IGNORE INTO content VALUES(?,?,?)', ('sessions',item['id'],json.dumps(item,ensure_ascii=False)))
             c.execute("INSERT INTO metadata VALUES('archive_seeded','2026')")
         public_fixture=ROOT/'fixtures/official-2026-content.json'
         if public_fixture.exists() and not c.execute("SELECT 1 FROM metadata WHERE key='public_archive_seeded'").fetchone():
-            public=json.loads(public_fixture.read_text())
+            public=json.loads(public_fixture.read_text(encoding='utf-8'))
             for kind,records in (('speakers',public['speakers']),('partners',public['partners']),('posts',public['news'])):
                 for source in records:
                     record={'id':source['id'],'title':source.get('title',source.get('name','')),'name':source.get('name',''),'description':source.get('bio',source.get('summary',source.get('category',''))),'label':'ARCHIVE2026','year':2026,'source_url':source['sourceURL'],'avatar_url':source.get('photoURL',''),'image_url':source.get('imageURL',''),'url':source.get('websiteURL',source['sourceURL'])}
@@ -417,15 +578,24 @@ async def lifespan(app):
             c.execute("INSERT INTO metadata VALUES('public_archive_seeded','2026')")
         adapted_path=ROOT/'fixtures/programme-adapted-2027.json'
         if adapted_path.exists() and not c.execute("SELECT 1 FROM metadata WHERE key='adapted_programme_2027'").fetchone():
-            adapted=json.loads(adapted_path.read_text())
+            adapted=json.loads(adapted_path.read_text(encoding='utf-8'))
             for source in adapted['sessions']:
                 record={**source,'label':'ADAPTED2027','year':2027,'source_year':adapted['source_year'],'room':source.get('room') or '', 'speaker':', '.join(p['name'] for p in source.get('speakers',[])), 'source_sha256':adapted['source_sha256']}
                 c.execute('INSERT OR IGNORE INTO content VALUES(?,?,?)',('sessions',record['id'],json.dumps(record,ensure_ascii=False)))
             c.execute("INSERT INTO metadata VALUES('adapted_programme_2027','imported')")
         c.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES('admin_revision','0')")
-        for table in ('content','people','questions','ratings','recovery_requests','mail_outbox'):
+        for table in ('content','people','questions','ratings','recovery_requests','mail_outbox','event_components','meeting_tables'):
             for operation in ('INSERT','UPDATE','DELETE'):
                 c.execute(f"CREATE TRIGGER IF NOT EXISTS admin_revision_{table}_{operation.lower()} AFTER {operation} ON {table} BEGIN UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='admin_revision'; END")
+    # Initialize optional sibling router tables after core schema commits so test DBs always get all tables.
+    for _mod in list(_mounted_router_modules):
+        if hasattr(_mod, 'init_tables'):
+            _mod.init_tables(db)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
     yield
 
 
@@ -481,20 +651,54 @@ def typing_person_ids(conversation_id, exclude_id='', now=None):
 
 
 _sse_lock = threading.Lock()
-_sse_clients: dict[str, set] = {}
+_sse_clients: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue]]] = {}
 _sse_counts: dict[str, int] = {}
+SSE_HEARTBEAT_SECONDS = float(os.getenv('SBS_SSE_HEARTBEAT', '15'))
+DEFAULT_FORUM_START = '2027-05-20'
+DEFAULT_FORUM_END = '2027-05-22'
+
+
+def _put_queue_nowait(q: asyncio.Queue, item):
+    try:
+        q.put_nowait(item)
+    except asyncio.QueueFull:
+        try:
+            q.get_nowait()
+            q.put_nowait(item)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _enqueue_sse(entry: tuple[asyncio.AbstractEventLoop, asyncio.Queue], item):
+    loop, q = entry
+    try:
+        if loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            _put_queue_nowait(q, item)
+        else:
+            loop.call_soon_threadsafe(_put_queue_nowait, q, item)
+    except RuntimeError:
+        pass
 
 
 def publish_user(person_id, event, payload):
     if not person_id:
         return
     with _sse_lock:
-        queues = list(_sse_clients.get(person_id, ()))
-    for q in queues:
-        try:
-            q.put_nowait((event, payload))
-        except Exception:
-            pass
+        entries = list(_sse_clients.get(person_id, ()))
+    item = (event, payload)
+    for entry in entries:
+        _enqueue_sse(entry, item)
+
+
+notify_user_event = publish_user
 
 
 def publish_users(person_ids, event, payload):
@@ -504,32 +708,29 @@ def publish_users(person_ids, event, payload):
 
 def publish_presence(person_id, online):
     with _sse_lock:
-        queues = []
-        for qs in _sse_clients.values():
-            queues.extend(qs)
-    payload = {'id': person_id, 'online': bool(online), 'last_seen': datetime.now(timezone.utc).isoformat() if online else ''}
-    for q in queues:
-        try:
-            q.put_nowait(('presence', payload))
-        except Exception:
-            pass
+        entries = []
+        for client_set in _sse_clients.values():
+            entries.extend(client_set)
+    item = ('presence', {'id': person_id, 'online': bool(online), 'last_seen': datetime.now(timezone.utc).isoformat() if online else ''})
+    for entry in entries:
+        _enqueue_sse(entry, item)
 
 
-def sse_register(person_id, q):
+def sse_register(person_id, entry):
     with _sse_lock:
-        _sse_clients.setdefault(person_id, set()).add(q)
+        _sse_clients.setdefault(person_id, set()).add(entry)
         first = _sse_counts.get(person_id, 0) == 0
         _sse_counts[person_id] = _sse_counts.get(person_id, 0) + 1
     if first:
         publish_presence(person_id, True)
 
 
-def sse_unregister(person_id, q):
+def sse_unregister(person_id, entry):
     removed = False
     with _sse_lock:
-        qs = _sse_clients.get(person_id)
-        if qs and q in qs:
-            qs.discard(q)
+        entries = _sse_clients.get(person_id)
+        if entries and entry in entries:
+            entries.discard(entry)
             removed = True
             count = max(0, _sse_counts.get(person_id, 1) - 1)
             if count == 0:
@@ -541,13 +742,33 @@ def sse_unregister(person_id, q):
         publish_presence(person_id, False)
 
 
-def forum_closed():
-    flag = os.getenv('SBS_FORUM_CLOSED', '').lower() in ('1', 'true', 'yes', 'on')
+def forum_dates() -> tuple[str, str]:
+    start_str = (os.getenv('SBS_FORUM_START', DEFAULT_FORUM_START) or DEFAULT_FORUM_START).strip()
+    end_str = (os.getenv('SBS_FORUM_END', DEFAULT_FORUM_END) or DEFAULT_FORUM_END).strip()
     try:
-        after_summit = datetime.now(MSK) > datetime(2027, 5, 21, 23, 59, 59, tzinfo=MSK)
+        date.fromisoformat(start_str)
+    except ValueError:
+        start_str = DEFAULT_FORUM_START
+    try:
+        date.fromisoformat(end_str)
+    except ValueError:
+        end_str = DEFAULT_FORUM_END
+    return start_str, end_str
+
+
+def forum_closed(now: datetime | None = None) -> bool:
+    flag = os.getenv('SBS_FORUM_CLOSED', '').lower() in ('1', 'true', 'yes', 'on')
+    if flag:
+        return True
+    try:
+        _, end_str = forum_dates()
+        end_date = date.fromisoformat(end_str)
+        # All 3 forum days (default May 20–22, 2027) remain open through 23:59:59.999999 MSK of the end date.
+        end_cutoff = datetime(end_date.year, end_date.month, end_date.day, 23, 59, 59, 999999, tzinfo=MSK)
+        current_dt = (now or datetime.now(MSK)).astimezone(MSK)
+        return current_dt > end_cutoff
     except Exception:
-        after_summit = False
-    return flag or after_summit
+        return False
 
 
 def maintenance_mode():
@@ -557,7 +778,7 @@ def maintenance_mode():
 @app.middleware('http')
 async def system_mode_guard(request: Request, call_next):
     path = request.url.path
-    if path.startswith('/api/v1/') and path != '/api/v1/config':
+    if path.startswith('/api/v1/') and path not in ('/api/v1/config', '/api/v1/config/components'):
         if maintenance_mode():
             return JSONResponse({'detail': 'Сервис на техническом обслуживании. Попробуйте позже.'}, status_code=503)
         if forum_closed() and request.method not in ('GET', 'HEAD', 'OPTIONS'):
@@ -569,7 +790,17 @@ app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
 @app.middleware('http')
 async def security_headers(request, call_next):
     if request.method in ('POST','PUT','PATCH'):
-        limit = CHAT_FILE_LIMIT + 65536 if re.fullmatch(r'/api/v1/chats/[0-9a-f]{32}/files', request.url.path) else AVATAR_LIMIT + 65536 if (request.url.path in ('/api/v1/profile/avatar','/admin/api/participant-avatar') or re.fullmatch(r'/api/v1/chats/[0-9a-f]{32}/attachments', request.url.path)) else 262144
+        path = request.url.path
+        if re.fullmatch(rf'/api/v1/chats/{CHAT_ID_PATTERN}/files', path):
+            limit = CHAT_FILE_LIMIT + 65536
+        elif (
+            path in ('/api/v1/profile/avatar', '/admin/api/participant-avatar')
+            or re.fullmatch(rf'/api/v1/chats/{CHAT_ID_PATTERN}/attachments', path)
+            or re.fullmatch(rf'/api/v1/groups/{GROUP_ID_PATTERN}/avatar', path)
+        ):
+            limit = AVATAR_LIMIT + 65536
+        else:
+            limit = 262144
         length = request.headers.get('content-length')
         if length and (not length.isdigit() or int(length) > limit):
             return JSONResponse({'detail':'Request body too large'}, status_code=413)
@@ -584,8 +815,16 @@ async def security_headers(request, call_next):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'DENY'
     response.headers['Referrer-Policy'] = 'no-referrer'
-    response.headers['Cache-Control'] = ('public, max-age=31536000, immutable' if request.method=='GET' and response.status_code==200 and re.fullmatch(r'/media/avatars/[0-9a-f]{64}\.(?:png|webp)',request.url.path) else 'no-store')
-    response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    default_cache = (
+        'public, max-age=31536000, immutable'
+        if request.method == 'GET' and response.status_code == 200 and re.fullmatch(r'/media/avatars/[0-9a-f]{64}\.(?:png|webp)', request.url.path)
+        else 'no-store'
+    )
+    response.headers.setdefault('Cache-Control', default_cache)
+    response.headers.setdefault(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    )
     return response
 
 
@@ -623,14 +862,19 @@ def rate_limit_key(key, maximum, window=900):
             c.execute('INSERT INTO rate_limits VALUES(?,?,1)', (key,now))
 
 
-def authenticate(code):
+def _authenticate_code_row(code):
+    key = credential_key(code)
     with db() as c:
-        row = c.execute('SELECT * FROM people WHERE code_key=? AND active=1', (credential_key(code),)).fetchone()
+        row = c.execute('SELECT * FROM people WHERE code_key=? AND active=1 AND deleted=0', (key,)).fetchone()
     # Spend the same expensive hash work for unknown credentials.
-    valid = verify(code, row['code_hash'] if row else DUMMY_HASH)
-    if not row or not valid:
+    valid = verify(code, row['code_hash'] if row and row['code_hash'] else DUMMY_HASH)
+    if not row or not row['code_hash'] or not valid:
         fail(401, 'Invalid credentials')
-    return profile(row)
+    return profile(row), row['code_hash'], key
+
+
+def authenticate(code):
+    return _authenticate_code_row(code)[0]
 
 
 DUMMY_HASH = password_hash('not-a-real-credential')
@@ -648,11 +892,23 @@ def request_device_key(request):
     return digest('device:' + clean) if clean else ''
 
 
-def issue(person_id, kind, device='', device_key=''):
+def issue(person_id, kind, device='', device_key='', *, expected_code_hash=None, expected_code_key=None, expected_password_hash=None):
     token = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)
+    now = time.time()
     with db() as c:
-        c.execute('DELETE FROM tokens WHERE expires < ?', (time.time(),))
+        c.execute('BEGIN IMMEDIATE')
+        # Re-verify active status and credential hash atomically to prevent TOCTOU session re-issue on rotation/deactivation.
+        row = c.execute('SELECT active, deleted, code_hash, code_key, password_hash FROM people WHERE id=?', (person_id,)).fetchone()
+        if not row or not row['active'] or row['deleted']:
+            fail(401, 'Invalid credentials')
+        if expected_code_hash is not None and not hmac.compare_digest(row['code_hash'] or '', expected_code_hash):
+            fail(401, 'Invalid credentials')
+        if expected_code_key is not None and not hmac.compare_digest(row['code_key'] or '', expected_code_key):
+            fail(401, 'Invalid credentials')
+        if expected_password_hash is not None and not hmac.compare_digest(row['password_hash'] or '', expected_password_hash):
+            fail(401, 'Invalid email or password')
+        c.execute('DELETE FROM tokens WHERE expires < ?', (now,))
         if kind == 'api' and device_key:
             c.execute(
                 "DELETE FROM tokens WHERE person_id=? AND kind='api' AND (device_key=? OR (device_key='' AND device=?))",
@@ -660,7 +916,7 @@ def issue(person_id, kind, device='', device_key=''):
             )
         c.execute('DELETE FROM tokens WHERE hash IN (SELECT hash FROM tokens WHERE person_id=? AND kind=? ORDER BY expires DESC LIMIT -1 OFFSET 19)', (person_id,kind))
         c.execute('INSERT INTO tokens(hash,person_id,expires,kind,csrf,id,created,last_seen,device,device_key) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                  (digest(token), person_id, time.time()+TOKEN_TTL, kind, digest(csrf), secrets.token_hex(8), time.time(), time.time(), device[:80], device_key[:200]))
+                  (digest(token), person_id, now+TOKEN_TTL, kind, digest(csrf), secrets.token_hex(8), now, now, device[:80], device_key[:200]))
     return token, csrf
 
 
@@ -671,9 +927,19 @@ def current(request: Request):
     return token_user(auth[7:], 'api')[0]
 
 
+get_current_user = current
+
+
+def get_optional_user(request: Request):
+    auth = request.headers.get('authorization', '')
+    if not auth.startswith('Bearer '):
+        return None
+    return token_user(auth[7:], 'api')[0]
+
+
 def token_user(token, kind):
     with db() as c:
-        row = c.execute('SELECT p.*,t.csrf FROM tokens t JOIN people p ON p.id=t.person_id WHERE t.hash=? AND t.kind=? AND t.expires>? AND p.active=1', (digest(token),kind,time.time())).fetchone()
+        row = c.execute('SELECT p.*,t.csrf FROM tokens t JOIN people p ON p.id=t.person_id WHERE t.hash=? AND t.kind=? AND t.expires>? AND p.active=1 AND p.deleted=0', (digest(token),kind,time.time())).fetchone()
     if not row:
         fail(401, 'Session expired or invalid')
     return profile(row), row['csrf']
@@ -690,6 +956,28 @@ def admin(request: Request):
     return user
 
 
+def require_admin(request: Request):
+    """Admin/organizer/viewer dependency for unified /api/v1/admin/* and sibling routers."""
+    cookie = request.cookies.get(COOKIE, '')
+    if cookie:
+        return admin(request)
+    auth = request.headers.get('authorization', '')
+    if auth.startswith('Bearer ') and not request.url.path.startswith('/admin/'):
+        user = token_user(auth[7:], 'api')[0]
+        if user['role'] not in ('admin', 'organizer'):
+            fail(403, 'Organizer access required')
+        return user
+    fail(401, 'Session expired or invalid')
+
+
+def require_admin_write(request: Request):
+    """Strict write-capable admin dependency: always denies read-only viewer role."""
+    user = require_admin(request)
+    if user['role'] == 'viewer':
+        fail(403, 'Read-only access')
+    return user
+
+
 @app.get('/health')
 def health():
     with db() as c:
@@ -700,6 +988,90 @@ def health():
 @app.get('/api/v1/config')
 def public_config():
     return {'forum_closed': forum_closed(), 'maintenance': maintenance_mode()}
+
+
+class EventComponentUpdate(Model):
+    enabled: bool
+    config: dict | None = None
+    config_json: str | None = Field(default=None, max_length=16000)
+
+
+def _component_row_view(row):
+    raw_json = row['config_json'] or '{}'
+    try:
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, dict):
+            parsed = {}
+    except Exception:
+        parsed = {}
+    return {
+        'key': row['key'],
+        'enabled': bool(row['enabled']),
+        'config': parsed,
+        'config_json': raw_json,
+    }
+
+
+@app.get('/api/v1/config/components')
+def get_event_components():
+    forum_start, forum_end = forum_dates()
+    with db() as c:
+        rows = c.execute('SELECT key, enabled, config_json FROM event_components ORDER BY key').fetchall()
+    return {
+        'forum_start': forum_start,
+        'forum_end': forum_end,
+        'forum_closed': forum_closed(),
+        'maintenance': maintenance_mode(),
+        'components': [_component_row_view(r) for r in rows],
+    }
+
+
+def _upsert_event_component(key: str, data: EventComponentUpdate):
+    clean_key = key.strip()
+    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', clean_key):
+        fail(422, 'Invalid component key')
+    if data.config is not None:
+        config_str = json.dumps(data.config, ensure_ascii=False)
+    elif data.config_json is not None:
+        try:
+            parsed = json.loads(data.config_json)
+        except ValueError:
+            fail(422, 'config_json must be valid JSON')
+        if not isinstance(parsed, dict):
+            fail(422, 'config_json must encode a JSON object')
+        config_str = json.dumps(parsed, ensure_ascii=False)
+    else:
+        config_str = None
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        existing = c.execute('SELECT config_json FROM event_components WHERE key=?', (clean_key,)).fetchone()
+        if config_str is None:
+            config_str = existing['config_json'] if existing else '{}'
+        c.execute(
+            'INSERT INTO event_components(key,enabled,config_json) VALUES(?,?,?) '
+            'ON CONFLICT(key) DO UPDATE SET enabled=excluded.enabled, config_json=excluded.config_json',
+            (clean_key, int(data.enabled), config_str),
+        )
+        row = c.execute('SELECT key, enabled, config_json FROM event_components WHERE key=?', (clean_key,)).fetchone()
+    return _component_row_view(row)
+
+
+@app.put('/api/v1/admin/components/{key}')
+def update_event_component(key: str, data: EventComponentUpdate, user=Depends(require_admin_write)):
+    return _upsert_event_component(key, data)
+
+
+@app.get('/admin/api/components')
+def admin_list_components(user=Depends(admin)):
+    with db() as c:
+        c.execute('BEGIN')
+        rows = c.execute('SELECT key, enabled, config_json FROM event_components ORDER BY key').fetchall()
+        return admin_response(c, [_component_row_view(r) for r in rows])
+
+
+@app.put('/admin/api/components/{key}')
+def admin_update_component(key: str, data: EventComponentUpdate, user=Depends(admin)):
+    return _upsert_event_component(key, data)
 
 
 @app.post('/api/v1/presence/heartbeat')
@@ -734,20 +1106,29 @@ def get_presence(ids: str = Query(default='', max_length=4000), user=Depends(cur
 
 @app.get('/api/v1/events')
 async def event_stream(request: Request, user=Depends(current)):
-    q = queue_module.Queue(maxsize=200)
-    sse_register(user['id'], q)
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue = asyncio.Queue(maxsize=200)
+    entry = (loop, q)
+    sse_register(user['id'], entry)
 
     async def generator():
         try:
             yield 'event: ready\ndata: {}\n\n'
-            while not await request.is_disconnected():
+            heartbeat_interval = max(1.0, min(60.0, SSE_HEARTBEAT_SECONDS))
+            while True:
+                if await request.is_disconnected():
+                    break
                 try:
-                    event, payload = await asyncio.to_thread(q.get, True, 1.0)
+                    event, payload = await asyncio.wait_for(q.get(), timeout=heartbeat_interval)
                     yield f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                except queue_module.Empty:
+                except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        break
                     yield ': ping\n\n'
+        except asyncio.CancelledError:
+            raise
         finally:
-            sse_unregister(user['id'], q)
+            sse_unregister(user['id'], entry)
 
     return StreamingResponse(generator(), media_type='text/event-stream', headers={
         'Cache-Control': 'no-cache, no-store',
@@ -868,10 +1249,13 @@ def public_bootstrap():
 @app.post('/api/v1/auth/login')
 def login(data: Login, request: Request):
     rate_limit(request)
-    user = authenticate(data.code)
+    user, stored_hash, stored_key = _authenticate_code_row(data.code)
     if user['role'] == 'viewer':
         fail(403, 'Panel-only account')
-    token, _ = issue(user['id'],'api', request_device(request), request_device_key(request))
+    token, _ = issue(
+        user['id'], 'api', request_device(request), request_device_key(request),
+        expected_code_hash=stored_hash, expected_code_key=stored_key,
+    )
     return {'access_token':token,'token_type':'bearer','expires_in':TOKEN_TTL,'profile':user}
 
 
@@ -1090,19 +1474,44 @@ def password_login(data: PasswordLogin, request: Request):
     valid = verify(data.password, row['password_hash'] if row and row['password_hash'] else DUMMY_HASH)
     if not row or not row['password_hash'] or not valid or row['role'] == 'viewer':
         fail(401, 'Invalid email or password')
-    token, _ = issue(row['id'], 'api', request_device(request), request_device_key(request))
+    token, _ = issue(
+        row['id'], 'api', request_device(request), request_device_key(request),
+        expected_password_hash=row['password_hash'],
+    )
     return {'access_token': token, 'token_type': 'bearer', 'expires_in': TOKEN_TTL, 'profile': profile(row)}
 
 
 class PasswordSet(Model):
     password: str = Field(min_length=12, max_length=128)
+    current_password: str | None = Field(default=None, max_length=128)
 
 
 @app.post('/api/v1/auth/password')
-def set_password(data: PasswordSet, user=Depends(current)):
-    now = datetime.now(timezone.utc).isoformat()
+def set_password(data: PasswordSet, request: Request, user=Depends(current)):
     with db() as c:
-        c.execute('UPDATE people SET password_hash=?, password_changed_at=? WHERE id=?', (password_hash(data.password), now, user['id']))
+        existing = c.execute('SELECT password_hash FROM people WHERE id=? AND active=1 AND deleted=0', (user['id'],)).fetchone()
+    if not existing:
+        fail(404, 'Participant not found')
+    existing_hash = existing['password_hash'] or ''
+    if existing_hash:
+        rate_limit(request, 'password-change:' + user['id'], 10, 600)
+        if not data.current_password:
+            fail(403, 'Current password is required to change an existing password')
+        if not verify(data.current_password, existing_hash):
+            fail(401, 'Current password is incorrect')
+    now = datetime.now(timezone.utc).isoformat()
+    new_hash = password_hash(data.password)
+    current_hash = request_api_hash(request)
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        fresh = c.execute('SELECT password_hash FROM people WHERE id=? AND active=1 AND deleted=0', (user['id'],)).fetchone()
+        if not fresh:
+            fail(404, 'Participant not found')
+        if (fresh['password_hash'] or '') != existing_hash:
+            fail(409, 'Password was changed concurrently; please retry')
+        c.execute('UPDATE people SET password_hash=?, password_changed_at=? WHERE id=?', (new_hash, now, user['id']))
+        if existing_hash and current_hash:
+            c.execute("DELETE FROM tokens WHERE person_id=? AND kind='api' AND hash!=?", (user['id'], current_hash))
         row = c.execute('SELECT * FROM people WHERE id=?', (user['id'],)).fetchone()
     return own_profile(row)
 
@@ -1181,25 +1590,32 @@ class PasswordResetConfirm(Model):
 def confirm_password_reset(data: PasswordResetConfirm, request: Request):
     rate_limit(request, 'password-reset-confirm', 20, 600)
     email = data.email.strip().lower()
+    error = None
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         row = c.execute("SELECT * FROM people WHERE lower(recovery_email)=? AND active=1 AND deleted=0 AND role!='viewer'", (email,)).fetchone()
         if not row:
-            fail(401, 'Неверный или просроченный код')
-        code_row = c.execute('SELECT * FROM password_reset_codes WHERE person_id=?', (row['id'],)).fetchone()
-        if not code_row or code_row['expires'] <= time.time():
-            fail(401, 'Неверный или просроченный код')
-        if code_row['attempts'] >= 5:
-            fail(429, 'Слишком много попыток. Запросите новый код')
-        c.execute('UPDATE password_reset_codes SET attempts=attempts+1 WHERE person_id=?', (row['id'],))
-        if not hmac.compare_digest(code_row['code_hash'], credential_key(row['id'] + ':' + data.code)):
-            fail(401, 'Неверный или просроченный код')
-        c.execute(
-            'UPDATE people SET password_hash=?, password_changed_at=? WHERE id=?',
-            (password_hash(data.password), datetime.now(timezone.utc).isoformat(), row['id']),
-        )
-        c.execute('DELETE FROM password_reset_codes WHERE person_id=?', (row['id'],))
-        c.execute('DELETE FROM tokens WHERE person_id=?', (row['id'],))
+            error = (401, 'Неверный или просроченный код')
+        else:
+            code_row = c.execute('SELECT * FROM password_reset_codes WHERE person_id=?', (row['id'],)).fetchone()
+            if not code_row or code_row['expires'] <= time.time():
+                error = (401, 'Неверный или просроченный код')
+            elif code_row['attempts'] >= 5:
+                error = (429, 'Слишком много попыток. Запросите новый код')
+            else:
+                c.execute('UPDATE password_reset_codes SET attempts=attempts+1 WHERE person_id=?', (row['id'],))
+                if not hmac.compare_digest(code_row['code_hash'], credential_key(row['id'] + ':' + data.code)):
+                    error = (401, 'Неверный или просроченный код')
+                else:
+                    c.execute(
+                        'UPDATE people SET password_hash=?, password_changed_at=? WHERE id=?',
+                        (password_hash(data.password), datetime.now(timezone.utc).isoformat(), row['id']),
+                    )
+                    c.execute('DELETE FROM password_reset_codes WHERE person_id=?', (row['id'],))
+                    c.execute('DELETE FROM tokens WHERE person_id=?', (row['id'],))
+    # Raise after commit so incremented attempts counter is never rolled back.
+    if error is not None:
+        fail(*error)
     return {'ok': True}
 
 
@@ -1240,25 +1656,32 @@ class PasswordChangeConfirm(Model):
 @app.post('/api/v1/me/password/change')
 def change_password_with_code(data: PasswordChangeConfirm, request: Request, user=Depends(current)):
     rate_limit(request, 'password-change-confirm:' + user['id'], 20, 600)
+    error = None
+    updated_row = None
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         code_row = c.execute('SELECT * FROM password_reset_codes WHERE person_id=?', (user['id'],)).fetchone()
         if not code_row or code_row['expires'] <= time.time():
-            fail(401, 'Неверный или просроченный код')
-        if code_row['attempts'] >= 5:
-            fail(429, 'Слишком много попыток. Запросите новый код')
-        c.execute('UPDATE password_reset_codes SET attempts=attempts+1 WHERE person_id=?', (user['id'],))
-        if not hmac.compare_digest(code_row['code_hash'], credential_key(user['id'] + ':' + data.code)):
-            fail(401, 'Неверный или просроченный код')
-        c.execute(
-            'UPDATE people SET password_hash=?, password_changed_at=? WHERE id=?',
-            (password_hash(data.password), datetime.now(timezone.utc).isoformat(), user['id']),
-        )
-        c.execute('DELETE FROM password_reset_codes WHERE person_id=?', (user['id'],))
-        current_hash = request_api_hash(request)
-        c.execute("DELETE FROM tokens WHERE person_id=? AND kind='api' AND hash!=?", (user['id'], current_hash))
-        row = c.execute('SELECT * FROM people WHERE id=?', (user['id'],)).fetchone()
-    return own_profile(row)
+            error = (401, 'Неверный или просроченный код')
+        elif code_row['attempts'] >= 5:
+            error = (429, 'Слишком много попыток. Запросите новый код')
+        else:
+            c.execute('UPDATE password_reset_codes SET attempts=attempts+1 WHERE person_id=?', (user['id'],))
+            if not hmac.compare_digest(code_row['code_hash'], credential_key(user['id'] + ':' + data.code)):
+                error = (401, 'Неверный или просроченный код')
+            else:
+                c.execute(
+                    'UPDATE people SET password_hash=?, password_changed_at=? WHERE id=?',
+                    (password_hash(data.password), datetime.now(timezone.utc).isoformat(), user['id']),
+                )
+                c.execute('DELETE FROM password_reset_codes WHERE person_id=?', (user['id'],))
+                current_hash = request_api_hash(request)
+                c.execute("DELETE FROM tokens WHERE person_id=? AND kind='api' AND hash!=?", (user['id'], current_hash))
+                updated_row = c.execute('SELECT * FROM people WHERE id=?', (user['id'],)).fetchone()
+    # Raise after commit so incremented attempts counter is never rolled back.
+    if error is not None:
+        fail(*error)
+    return own_profile(updated_row)
 
 
 class RecoveryRequest(Model):
@@ -1650,28 +2073,35 @@ class DeleteConfirm(Model):
 @app.post('/api/v1/me/delete-confirm')
 def confirm_delete_account(data: DeleteConfirm, user=Depends(current)):
     uid = user['id']
+    error = None
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         row = c.execute('SELECT * FROM delete_codes WHERE person_id=?', (uid,)).fetchone()
         if not row or row['expires'] <= time.time():
-            fail(401, 'Invalid or expired code')
-        if row['attempts'] >= 5:
-            fail(429, 'Too many attempts')
-        c.execute('UPDATE delete_codes SET attempts=attempts+1 WHERE person_id=?', (uid,))
-        if not hmac.compare_digest(row['code_hash'], credential_key(uid + ':' + data.code)):
-            fail(401, 'Invalid or expired code')
-        c.execute(
-            "UPDATE people SET active=0,deleted=1,code_hash=NULL,code_key=NULL,access_code_cipher='' WHERE id=?",
-            (uid,),
-        )
-        c.execute("UPDATE mail_outbox SET status='cancelled',payload='' WHERE person_id=? AND status='queued'", (uid,))
-        c.execute('DELETE FROM tokens WHERE person_id=?', (uid,))
-        c.execute('DELETE FROM auth_selections WHERE person_id=?', (uid,))
-        c.execute('DELETE FROM auth_challenges WHERE person_id=?', (uid,))
-        c.execute('DELETE FROM delete_codes WHERE person_id=?', (uid,))
-        c.execute('DELETE FROM blocks WHERE blocker_id=? OR blocked_id=?', (uid, uid))
-        c.execute('DELETE FROM hidden_recommendations WHERE person_id=? OR target_id=?', (uid, uid))
-        c.execute('DELETE FROM schedule_overrides WHERE person_id=?', (uid,))
+            error = (401, 'Invalid or expired code')
+        elif row['attempts'] >= 5:
+            error = (429, 'Too many attempts')
+        else:
+            c.execute('UPDATE delete_codes SET attempts=attempts+1 WHERE person_id=?', (uid,))
+            if not hmac.compare_digest(row['code_hash'], credential_key(uid + ':' + data.code)):
+                error = (401, 'Invalid or expired code')
+            else:
+                c.execute(
+                    "UPDATE people SET active=0,deleted=1,code_hash=NULL,code_key=NULL,access_code_cipher='' WHERE id=?",
+                    (uid,),
+                )
+                c.execute("UPDATE mail_outbox SET status='cancelled',payload='' WHERE person_id=? AND status='queued'", (uid,))
+                c.execute('DELETE FROM tokens WHERE person_id=?', (uid,))
+                c.execute('DELETE FROM auth_selections WHERE person_id=?', (uid,))
+                c.execute('DELETE FROM auth_challenges WHERE person_id=?', (uid,))
+                c.execute('DELETE FROM delete_codes WHERE person_id=?', (uid,))
+                c.execute('DELETE FROM blocks WHERE blocker_id=? OR blocked_id=?', (uid, uid))
+                c.execute('DELETE FROM hidden_recommendations WHERE person_id=? OR target_id=?', (uid, uid))
+                c.execute('DELETE FROM schedule_overrides WHERE person_id=?', (uid,))
+                c.execute('DELETE FROM user_availability_slots WHERE user_id=?', (uid,))
+    # Raise after commit so incremented attempts counter is never rolled back.
+    if error is not None:
+        fail(*error)
     return {'ok': True}
 
 
@@ -2599,7 +3029,11 @@ def get_chat_image(chat_id: str,image_id: str,user=Depends(current)):
     path=CHAT_IMAGE_DIR / (image_id+'.jpg')
     if path.is_symlink() or not path.is_file():
         fail()
-    return FileResponse(path,media_type='image/jpeg',headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
+    return FileResponse(path,media_type='image/jpeg',headers={
+        'Cache-Control':'private, no-store',
+        'X-Content-Type-Options':'nosniff',
+        'Content-Security-Policy':"default-src 'none'; sandbox",
+    })
 
 
 @app.delete('/api/v1/chats/{chat_id}/messages/{message_id}')
@@ -2632,6 +3066,17 @@ async def upload_chat_file(chat_id: str, request: Request, user=Depends(current)
     rate_limit(request, 'chat-file:' + user['id'], 30, 60)
     with db() as c:
         require_conversation(c, chat_id, user)
+        expired = [
+            r['id'] for r in c.execute(
+                'SELECT id FROM chat_files WHERE uploader_id=? AND message_id IS NULL AND created<?',
+                (user['id'], time.time() - 86400),
+            )
+        ]
+        c.executemany('DELETE FROM chat_files WHERE id=?', [(i,) for i in expired])
+        if c.execute('SELECT COUNT(*) FROM chat_files WHERE uploader_id=? AND message_id IS NULL', (user['id'],)).fetchone()[0] >= 30:
+            fail(429, 'Too many pending files')
+    for old_file_id in expired:
+        (CHAT_FILE_DIR / old_file_id).unlink(missing_ok=True)
     async with request.form(max_files=1, max_fields=0) as form:
         file = form.get('file')
         if len(form.multi_items()) != 1 or not isinstance(file, UploadFile):
@@ -2639,8 +3084,7 @@ async def upload_chat_file(chat_id: str, request: Request, user=Depends(current)
         raw = await file.read(CHAT_FILE_LIMIT + 1)
         if len(raw) > CHAT_FILE_LIMIT:
             fail(413, 'File must not exceed 10 MiB')
-        name = (file.filename or 'file').replace('\\', '/').split('/')[-1].strip()[:160] or 'file'
-        mime = (file.content_type or 'application/octet-stream')[:120]
+        name, mime = validate_chat_file_upload(file.filename or 'file', file.content_type or 'application/octet-stream', raw)
     CHAT_FILE_DIR.mkdir(parents=True, exist_ok=True)
     file_id = secrets.token_hex(32)
     path = CHAT_FILE_DIR / file_id
@@ -2672,7 +3116,17 @@ def get_chat_file(chat_id: str, file_id: str, user=Depends(current)):
     path = CHAT_FILE_DIR / file_id
     if path.is_symlink() or not path.is_file():
         fail()
-    return FileResponse(path, media_type=row['mime'], headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+    stored_mime = (row['mime'] or 'application/octet-stream').split(';', 1)[0].strip().lower()
+    if stored_mime not in SAFE_SERVED_FILE_MIMES or stored_mime in BLOCKED_FILE_MIMES:
+        stored_mime = 'application/octet-stream'
+    is_raster = stored_mime in SAFE_INLINE_RASTER_MIMES
+    headers = {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Content-Disposition': safe_content_disposition(row['name'], inline=is_raster),
+    }
+    return FileResponse(path, media_type=stored_mime, headers=headers)
 
 
 @app.delete('/api/v1/chats/{chat_id}/messages')
@@ -2705,6 +3159,7 @@ class Meeting(Model):
     location: str = Field(min_length=1,max_length=300)
     title: str = Field(min_length=1,max_length=200)
     message: str = Field(default='',max_length=2000)
+    table_id: str = Field(default='',max_length=64)
 
     @field_validator('starts_at')
     @classmethod
@@ -2719,6 +3174,7 @@ class MeetingCounter(Model):
     location: str = Field(min_length=1,max_length=300)
     title: str = Field(min_length=1,max_length=200)
     message: str = Field(default='',max_length=2000)
+    table_id: str = Field(default='',max_length=64)
 
     @field_validator('starts_at')
     @classmethod
@@ -2731,6 +3187,17 @@ class MeetingCounter(Model):
 class MeetingPatch(Model):
     status: Literal['accepted','declined','cancelled']
     reason: str | None = Field(default=None, max_length=500)
+
+
+class MeetingCancelBody(Model):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class MeetingTableUpdate(Model):
+    label: str = Field(min_length=1, max_length=120)
+    zone: str = Field(default='Зона партнёринга', max_length=120)
+    capacity: int = Field(default=4, ge=1, le=50)
+    is_active: bool = True
 
 
 class AvailabilityInterval(Model):
@@ -2756,17 +3223,146 @@ class Availability(Model):
     items: list[AvailabilityInterval] = Field(max_length=100)
 
 
+class AvailabilitySlotItem(Model):
+    slot_date: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    slot_time: str = Field(pattern=r'^\d{2}:\d{2}$')
+    is_available: bool = True
+
+    @field_validator('slot_date')
+    @classmethod
+    def valid_date(cls, value):
+        date.fromisoformat(value)
+        return value
+
+    @field_validator('slot_time')
+    @classmethod
+    def valid_time(cls, value):
+        hour, minute = int(value[:2]), int(value[3:])
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError('Invalid slot_time')
+        return value
+
+
+class AvailabilitySlotsUpdate(Model):
+    slots: list[AvailabilitySlotItem] = Field(default_factory=list, max_length=300)
+
+
 def available_intervals(c,person_id):
     row = c.execute('SELECT data FROM meeting_availability WHERE person_id=?',(person_id,)).fetchone()
     return json.loads(row['data']) if row else []
 
 
-def validate_meeting_slot(c,owner_id,person_id,start,exclude_id=None):
+def validate_meeting_slot(c,owner_id,person_id,start,exclude_id=None,table_id=''):
     end=start+timedelta(minutes=30)
     for row in c.execute("SELECT id,starts_at FROM meetings WHERE status IN ('pending','accepted') AND (owner_id IN (?,?) OR person_id IN (?,?))",(owner_id,person_id,owner_id,person_id)):
         previous=datetime.fromisoformat(row['starts_at'])
         if row['id']!=exclude_id and start<previous+timedelta(minutes=30) and end>previous:
             fail(409,'Selected time is already booked')
+    clean_table = (table_id or '').strip()
+    if clean_table:
+        table_row = c.execute('SELECT is_active FROM meeting_tables WHERE table_id=?', (clean_table,)).fetchone()
+        if not table_row or not table_row['is_active']:
+            fail(422, 'Unknown or inactive meeting table')
+        for row in c.execute("SELECT id,starts_at FROM meetings WHERE status IN ('pending','accepted') AND table_id=?", (clean_table,)):
+            previous = datetime.fromisoformat(row['starts_at'])
+            if row['id'] != exclude_id and start < previous + timedelta(minutes=30) and end > previous:
+                fail(409, 'Selected table is already booked for this time slot')
+
+
+@app.get('/api/v1/meeting-tables')
+def list_meeting_tables(starts_at: datetime | None = Query(default=None), user=Depends(current)):
+    with db() as c:
+        tables = c.execute('SELECT table_id, label, zone, capacity, is_active FROM meeting_tables WHERE is_active=1 ORDER BY table_id').fetchall()
+        booked: set[str] = set()
+        if starts_at is not None:
+            if starts_at.tzinfo is None:
+                fail(422, 'Timezone is required')
+            end = starts_at + timedelta(minutes=30)
+            for row in c.execute("SELECT table_id, starts_at FROM meetings WHERE status IN ('pending','accepted') AND table_id!=''"):
+                prev = datetime.fromisoformat(row['starts_at'])
+                if starts_at < prev + timedelta(minutes=30) and end > prev:
+                    booked.add(row['table_id'])
+    items = []
+    for t in tables:
+        item = {
+            'table_id': t['table_id'],
+            'label': t['label'],
+            'zone': t['zone'],
+            'capacity': t['capacity'],
+            'is_active': bool(t['is_active']),
+        }
+        if starts_at is not None:
+            item['available'] = t['table_id'] not in booked
+        items.append(item)
+    return {'items': items}
+
+
+@app.put('/api/v1/admin/meeting-tables/{table_id}')
+def upsert_meeting_table(table_id: str, data: MeetingTableUpdate, user=Depends(require_admin_write)):
+    return _upsert_meeting_table(table_id, data)
+
+
+@app.put('/admin/api/meeting-tables/{table_id}')
+def admin_upsert_meeting_table(table_id: str, data: MeetingTableUpdate, user=Depends(admin)):
+    return _upsert_meeting_table(table_id, data)
+
+
+def _upsert_meeting_table(table_id: str, data: MeetingTableUpdate):
+    clean_id = table_id.strip()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', clean_id):
+        fail(422, 'Invalid table_id')
+    with db() as c:
+        c.execute(
+            'INSERT INTO meeting_tables(table_id,label,zone,capacity,is_active) VALUES(?,?,?,?,?) '
+            'ON CONFLICT(table_id) DO UPDATE SET label=excluded.label, zone=excluded.zone, capacity=excluded.capacity, is_active=excluded.is_active',
+            (clean_id, data.label, data.zone, data.capacity, int(data.is_active)),
+        )
+        row = c.execute('SELECT table_id, label, zone, capacity, is_active FROM meeting_tables WHERE table_id=?', (clean_id,)).fetchone()
+    return {
+        'table_id': row['table_id'],
+        'label': row['label'],
+        'zone': row['zone'],
+        'capacity': row['capacity'],
+        'is_active': bool(row['is_active']),
+    }
+
+
+def _availability_slots_list(c, user_id: str):
+    rows = c.execute(
+        'SELECT slot_date, slot_time, is_available FROM user_availability_slots WHERE user_id=? ORDER BY slot_date, slot_time',
+        (user_id,),
+    ).fetchall()
+    return [{'slot_date': r['slot_date'], 'slot_time': r['slot_time'], 'is_available': bool(r['is_available'])} for r in rows]
+
+
+@app.get('/api/v1/availability/me')
+def get_my_availability_slots(user=Depends(current)):
+    with db() as c:
+        return {'user_id': user['id'], 'slots': _availability_slots_list(c, user['id'])}
+
+
+@app.put('/api/v1/availability/me')
+def set_my_availability_slots(data: AvailabilitySlotsUpdate, user=Depends(current)):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        c.execute('DELETE FROM user_availability_slots WHERE user_id=?', (user['id'],))
+        for item in data.slots:
+            c.execute(
+                'INSERT INTO user_availability_slots(user_id,slot_date,slot_time,is_available) VALUES(?,?,?,?) '
+                'ON CONFLICT(user_id,slot_date,slot_time) DO UPDATE SET is_available=excluded.is_available',
+                (user['id'], item.slot_date, item.slot_time, int(item.is_available)),
+            )
+        return {'user_id': user['id'], 'slots': _availability_slots_list(c, user['id'])}
+
+
+@app.get('/api/v1/availability/{user_id}')
+def get_user_availability_slots(user_id: str, user=Depends(current)):
+    with db() as c:
+        if not c.execute('SELECT 1 FROM people WHERE id=? AND active=1 AND deleted=0', (user_id,)).fetchone():
+            fail(404, 'Participant not found')
+        if user_id != user['id'] and blocked_pair(c, user['id'], user_id):
+            fail(403, 'User is blocked')
+        return {'user_id': user_id, 'slots': _availability_slots_list(c, user_id)}
 
 
 @app.get('/api/v1/meeting-availability')
@@ -2807,13 +3403,20 @@ def meetings(user=Depends(current)):
 def create_meeting(data: Meeting,user=Depends(current)):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        if data.person_id==user['id'] or not c.execute('SELECT 1 FROM people WHERE id=? AND active=1',(data.person_id,)).fetchone():
+        if data.person_id==user['id'] or not c.execute('SELECT 1 FROM people WHERE id=? AND active=1 AND deleted=0',(data.person_id,)).fetchone():
             fail(422,'Invalid participant')
         if blocked_pair(c, user['id'], data.person_id):
             fail(403, 'User is blocked')
-        validate_meeting_slot(c,user['id'],data.person_id,data.starts_at)
+        clean_table = (data.table_id or '').strip()
+        validate_meeting_slot(c,user['id'],data.person_id,data.starts_at,table_id=clean_table)
         mid = secrets.token_hex(16)
-        c.execute('INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message) VALUES(?,?,?,?,?,?,?,?)',(mid,user['id'],data.person_id,data.starts_at.isoformat(),data.location,data.title,'pending',data.message))
+        try:
+            c.execute(
+                'INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message,table_id) VALUES(?,?,?,?,?,?,?,?,?)',
+                (mid,user['id'],data.person_id,data.starts_at.isoformat(),data.location,data.title,'pending',data.message,clean_table),
+            )
+        except sqlite3.IntegrityError:
+            fail(409, 'Selected table is already booked for this time slot')
         add_notification(c, data.person_id, 'meeting', f"Новая встреча от {user['name']}", data.title, 'meeting', mid, actor_id=user['id'])
         return dict(c.execute('SELECT * FROM meetings WHERE id=?',(mid,)).fetchone())
 
@@ -2830,17 +3433,56 @@ def counter_meeting(meeting_id: str,data: MeetingCounter,user=Depends(current)):
         other = row['person_id'] if row['owner_id'] == user['id'] else row['owner_id']
         if blocked_pair(c, user['id'], other):
             fail(403, 'User is blocked')
-        validate_meeting_slot(c,user['id'],other,data.starts_at,meeting_id)
+        clean_table = (data.table_id or '').strip()
+        validate_meeting_slot(c,user['id'],other,data.starts_at,meeting_id,table_id=clean_table)
         reason = 'Предложено другое время'
         closed_status = 'cancelled' if row['owner_id'] == user['id'] else 'declined'
         c.execute('UPDATE meetings SET status=?, reason=? WHERE id=?',(closed_status,reason,meeting_id))
         mid = secrets.token_hex(16)
-        c.execute(
-            'INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message) VALUES(?,?,?,?,?,?,?,?)',
-            (mid,user['id'],other,data.starts_at.isoformat(),data.location,data.title,'pending',data.message),
-        )
+        try:
+            c.execute(
+                'INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message,table_id) VALUES(?,?,?,?,?,?,?,?,?)',
+                (mid,user['id'],other,data.starts_at.isoformat(),data.location,data.title,'pending',data.message,clean_table),
+            )
+        except sqlite3.IntegrityError:
+            fail(409, 'Selected table is already booked for this time slot')
         add_notification(c, other, 'meeting', f"{user['name']} предлагает другое время", data.title, 'meeting', mid, actor_id=user['id'])
         return dict(c.execute('SELECT * FROM meetings WHERE id=?',(mid,)).fetchone())
+
+
+def _cancel_meeting_clean(meeting_id: str, reason: str | None, user: dict):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row = c.execute('SELECT * FROM meetings WHERE id=? AND (owner_id=? OR person_id=?)', (meeting_id, user['id'], user['id'])).fetchone()
+        if not row:
+            fail()
+        # Idempotent for already closed meetings to avoid 409 mismatches between PWA and KMP retries.
+        if row['status'] in ('cancelled', 'declined'):
+            return dict(row)
+        is_owner = user['id'] == row['owner_id']
+        clean_reason = (reason or '').strip()[:500]
+        if row['status'] == 'pending':
+            desired = 'cancelled' if is_owner else 'declined'
+            final_reason = clean_reason
+        else:
+            desired = 'cancelled'
+            final_reason = clean_reason or 'Отменено участником'
+        c.execute('UPDATE meetings SET status=?, reason=? WHERE id=?', (desired, final_reason, meeting_id))
+        other = row['person_id'] if is_owner else row['owner_id']
+        title = f"{user['name']} отклонил(а) встречу" if desired == 'declined' else f"{user['name']} отменил(а) встречу"
+        add_notification(c, other, 'meeting', title, row['title'], 'meeting', meeting_id, actor_id=user['id'])
+        return dict(c.execute('SELECT * FROM meetings WHERE id=?', (meeting_id,)).fetchone())
+
+
+@app.post('/api/v1/meetings/{meeting_id}/cancel')
+def cancel_meeting_post(meeting_id: str, data: MeetingCancelBody | None = None, reason: str | None = Query(default=None, max_length=500), user=Depends(current)):
+    effective_reason = (data.reason if data and data.reason else None) or reason
+    return _cancel_meeting_clean(meeting_id, effective_reason, user)
+
+
+@app.delete('/api/v1/meetings/{meeting_id}')
+def cancel_meeting_delete(meeting_id: str, reason: str | None = Query(default=None, max_length=500), user=Depends(current)):
+    return _cancel_meeting_clean(meeting_id, reason, user)
 
 
 @app.patch('/api/v1/meetings/{meeting_id}')
@@ -2869,11 +3511,14 @@ def patch_meeting(meeting_id: str,data: MeetingPatch,user=Depends(current)):
         elif reason:
             fail(422,'Reason is only allowed when declining or cancelling')
         if desired == 'accepted':
-            validate_meeting_slot(c,row['owner_id'],row['person_id'],datetime.fromisoformat(row['starts_at']),row['id'])
-        c.execute(
-            'UPDATE meetings SET status=?, reason=? WHERE id=?',
-            (desired, reason if desired in ('declined','cancelled') else '', meeting_id),
-        )
+            validate_meeting_slot(c,row['owner_id'],row['person_id'],datetime.fromisoformat(row['starts_at']),row['id'],table_id=row['table_id'] or '')
+        try:
+            c.execute(
+                'UPDATE meetings SET status=?, reason=? WHERE id=?',
+                (desired, reason if desired in ('declined','cancelled') else '', meeting_id),
+            )
+        except sqlite3.IntegrityError:
+            fail(409, 'Selected table is already booked for this time slot')
         other = row['person_id'] if row['owner_id'] == user['id'] else row['owner_id']
         titles = {
             'accepted': f"{user['name']} подтвердил(а) встречу",
@@ -2986,10 +3631,10 @@ def admin_login(data: Login,request: Request,response: Response):
     if request.headers.get('origin') and request.headers['origin'] != str(request.base_url).rstrip('/'):
         fail(403,'Cross-origin login denied')
     rate_limit(request,'admin-login')
-    user = authenticate(data.code)
+    user, stored_hash, stored_key = _authenticate_code_row(data.code)
     if user['role'] not in ('admin','organizer','viewer'):
         fail(403,'Organizer access required')
-    token,csrf = issue(user['id'],'web')
+    token,csrf = issue(user['id'],'web',expected_code_hash=stored_hash,expected_code_key=stored_key)
     response.set_cookie(COOKIE,token,httponly=True,secure=os.getenv('COOKIE_SECURE','true').lower()=='true',samesite='strict',max_age=TOKEN_TTL,path='/admin')
     return {'csrf_token':csrf,'profile':user}
 
@@ -3146,6 +3791,7 @@ def delete_participant(pid: str,user=Depends(admin)):
         c.execute('DELETE FROM auth_selections WHERE person_id=?',(pid,))
         c.execute('DELETE FROM auth_challenges WHERE person_id=?',(pid,))
         c.execute('DELETE FROM schedule_overrides WHERE person_id=?',(pid,))
+        c.execute('DELETE FROM user_availability_slots WHERE user_id=?',(pid,))
     return {'ok':True}
 
 
@@ -3308,3 +3954,41 @@ def delete_content(kind: str,item_id: str,user=Depends(admin)):
             fail()
         c.execute('DELETE FROM favorites WHERE kind=? AND item_id=?',(kind,item_id))
     return {'ok':True}
+
+
+class _MainModuleProxy(types.ModuleType):
+    """Forwards attribute lookups to the live module globals when loaded via exec_module."""
+    def __init__(self, name: str, namespace: dict):
+        super().__init__(name)
+        object.__setattr__(self, '_ns', namespace)
+
+    def __getattr__(self, item: str):
+        ns = object.__getattribute__(self, '_ns')
+        if item in ns:
+            return ns[item]
+        raise AttributeError(f"module {self.__name__!r} has no attribute {item!r}")
+
+    def __setattr__(self, item: str, value):
+        object.__getattribute__(self, '_ns')[item] = value
+
+
+def mount_optional_routers():
+    if 'main' not in sys.modules:
+        sys.modules['main'] = sys.modules.get(__name__) or _MainModuleProxy('main', globals())
+    for _mod_name in OPTIONAL_ROUTERS:
+        try:
+            _mod = __import__(_mod_name)
+        except ImportError:
+            continue
+        if _mod not in _mounted_router_modules:
+            _mounted_router_modules.append(_mod)
+            if hasattr(_mod, 'init_tables') and Path(DB).is_file():
+                try:
+                    _mod.init_tables(db)
+                except sqlite3.OperationalError:
+                    pass
+            if hasattr(_mod, 'router'):
+                app.include_router(_mod.router)
+
+
+mount_optional_routers()

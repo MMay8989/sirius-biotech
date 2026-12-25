@@ -1,0 +1,17 @@
+{
+  "backbone_name": "intfloat/multilingual-e5-small",
+  "dim": 128,
+  "opset_version": 17,
+  "max_length": 256,
+  "fp32_size_mb": 448.66,
+  "int8_size_mb": 388.16,
+  "compression_ratio": 1.16,
+  "cosine_parity_pt_vs_fp32": 1.0,
+  "cosine_parity_pt_vs_int8": 0.99171,
+  "cosine_parity_pt_vs_int8_min": 0.98398,
+  "parity_gate_passed": true,
+  "cpu_1thread_latency_p50_ms": 38.83,
+  "cpu_1thread_latency_p95_ms": 46.05,
+  "cpu_1thread_latency_mean_ms": 37.81,
+  "process_peak_rss_mb": 6198.4
+}

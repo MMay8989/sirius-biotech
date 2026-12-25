@@ -1,6 +1,7 @@
 package ru.siriusbiotech.app.data
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -25,20 +26,35 @@ import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import ru.siriusbiotech.app.ChatCache
 import ru.siriusbiotech.app.NotificationPollWorker
+import ru.siriusbiotech.app.SecureSessionStore
+import ru.siriusbiotech.app.StoredSession
 
 /**
- * Android-first data layer over the local FastAPI demo backend.
- * Uses only platform APIs so the first KMP scaffold builds with the cached toolchain.
+ * Android-first data layer over the Sirius.Biotech FastAPI backend.
+ * Uses AndroidKeyStore-backed session storage ([SecureSessionStore]),
+ * account-scoped 7-day SQLite offline caching ([ChatCache]), and HTTPS-enforced
+ * release transport without external HTTP client dependencies.
  */
 class AndroidAppRepository(context: Context) : AppRepository {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val candidates = listOf("http://10.0.2.2:8080", "http://127.0.0.1:8080")
+    private val sessionStore = SecureSessionStore(appContext)
+    private val chatCache = ChatCache.getInstance(appContext)
+    private val isDebugBuild: Boolean =
+        (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    private val defaultBaseUrl: String = resolveDefaultBaseUrl()
+    private val candidates: List<String> = if (isDebugBuild) {
+        listOf(defaultBaseUrl, DEBUG_EMULATOR_BASE_URL, DEBUG_LOCALHOST_BASE_URL).distinct()
+    } else {
+        listOf(defaultBaseUrl)
+    }
     private var cacheFallbackListener: (() -> Unit)? = null
     private var unauthorizedListener: (() -> Unit)? = null
     @Volatile
@@ -49,7 +65,15 @@ class AndroidAppRepository(context: Context) : AppRepository {
     private var cacheFallbackUsed = false
     private val cacheDir: File get() = File(appContext.filesDir, "sirius_cache")
 
-    override fun getSuggestedBaseUrls(): List<String> = (listOf(configuredBaseUrl()) + candidates).distinct()
+    init {
+        sessionStore.migrateFromLegacyPrefs(legacyPrefsName = PREFS, legacyTokenKey = KEY_TOKEN)
+        chatCache.pruneExpired()
+    }
+
+    override fun isDemoBuild(): Boolean = isDebugBuild
+
+    override fun getSuggestedBaseUrls(): List<String> =
+        (listOf(configuredBaseUrl()) + candidates).filter(::isAllowedBaseUrl).distinct()
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -154,6 +178,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override fun clearLocalCache() {
         runCatching { cacheDir.deleteRecursively() }
+        chatCache.clearAll()
         prefs.edit().remove(KEY_LAST_SYNC).apply()
         cacheFallbackUsed = false
     }
@@ -213,17 +238,91 @@ class AndroidAppRepository(context: Context) : AppRepository {
     override fun getBaseUrl(): String = configuredBaseUrl()
 
     override fun setBaseUrl(url: String) {
-        val normalized = url.trim().trimEnd('/')
-        if (normalized.isNotEmpty()) prefs.edit().putString(KEY_BASE_URL, normalized).apply()
+        val normalized = normalizeBaseUrl(url) ?: return
+        if (!isAllowedBaseUrl(normalized)) return
+        prefs.edit().putString(KEY_BASE_URL, normalized).apply()
     }
 
-    private fun configuredBaseUrl(): String = prefs.getString(KEY_BASE_URL, null) ?: candidates.first()
+    private fun resolveDefaultBaseUrl(): String {
+        val metaUrl = runCatching {
+            val appInfo = if (Build.VERSION.SDK_INT >= 33) {
+                appContext.packageManager.getApplicationInfo(
+                    appContext.packageName,
+                    PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.packageManager.getApplicationInfo(appContext.packageName, PackageManager.GET_META_DATA)
+            }
+            appInfo.metaData?.getString(META_API_BASE_URL)
+        }.getOrNull()?.let(::normalizeBaseUrl)
+        if (metaUrl != null && isAllowedBaseUrl(metaUrl)) return metaUrl
+        return DEFAULT_PRODUCTION_BASE_URL
+    }
 
-    private fun token(): String? = prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }
+    private fun normalizeBaseUrl(raw: String): String? {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return null
+        val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return null
+        if (parsed.host.isNullOrBlank()) return null
+        return trimmed
+    }
+
+    private fun isAllowedBaseUrl(url: String): Boolean {
+        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
+        if (parsed.host.isNullOrBlank()) return false
+        return when (parsed.protocol.lowercase()) {
+            "https" -> true
+            "http" -> isDebugBuild
+            else -> false
+        }
+    }
+
+    private fun ensureAllowedBaseUrl(base: String) {
+        if (!isAllowedBaseUrl(base)) {
+            throw ApiException("Для защищённой сборки требуется HTTPS-адрес сервера")
+        }
+    }
+
+    private fun configuredBaseUrl(): String {
+        val saved = prefs.getString(KEY_BASE_URL, null)?.let(::normalizeBaseUrl)
+        return if (saved != null && isAllowedBaseUrl(saved)) saved else defaultBaseUrl
+    }
+
+    private fun candidateBaseUrls(): List<String> =
+        (listOf(configuredBaseUrl()) + candidates).filter(::isAllowedBaseUrl).distinct()
+
+    private fun token(): String? = sessionStore.getAccessToken()?.takeIf { it.isNotBlank() }
+
+    private fun currentAccountId(): String =
+        sessionStore.getUserId()?.takeIf { it.isNotBlank() } ?: ChatCache.ANONYMOUS_ACCOUNT_ID
+
+    private fun persistAuthSession(response: JSONObject): UserProfile {
+        val accessToken = response.str("access_token")
+        if (accessToken.isBlank()) throw ApiException("Сервер не вернул токен входа")
+        val profileObj = response.obj("profile") ?: throw ApiException("Сервер не вернул профиль")
+        val user = parseProfile(profileObj)
+        sessionStore.saveSession(
+            StoredSession(
+                accessToken = accessToken,
+                refreshToken = response.str("refresh_token"),
+                userId = user.id,
+                sessionJson = profileObj.toString(),
+            ),
+        )
+        chatCache.saveSnapshot(user.id, ChatCache.SNAPSHOT_PROFILE, profileObj.toString())
+        return user
+    }
 
     override fun logout() {
+        val accountId = currentAccountId()
         stopBackgroundNotifications()
+        runCatching { activeEventStream?.disconnect() }
+        sessionStore.clear()
         prefs.edit().remove(KEY_TOKEN).apply()
+        runCatching { File(cacheDir, "http").deleteRecursively() }
+        chatCache.clearForAccount(accountId)
+        chatCache.clearAll()
     }
 
     fun hasStoredSession(): Boolean = token() != null
@@ -296,10 +395,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
     override suspend fun loginByCode(code: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("code", code.trim())
         val response = JSONObject(request("POST", "/api/v1/auth/login", body = body, token = null))
-        val accessToken = response.str("access_token")
-        if (accessToken.isBlank()) throw ApiException("Сервер не вернул токен входа")
-        prefs.edit().putString(KEY_TOKEN, accessToken).apply()
-        parseProfile(response.obj("profile") ?: throw ApiException("Сервер не вернул профиль"))
+        persistAuthSession(response)
     }
 
     override suspend fun searchSurname(surname: String): List<AuthCandidate> = withContext(Dispatchers.IO) {
@@ -339,24 +435,19 @@ class AndroidAppRepository(context: Context) : AppRepository {
     override suspend fun verifyPin(challengeId: String, code: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("challenge_id", challengeId).put("code", code.trim())
         val response = JSONObject(request("POST", "/api/v1/auth/verify-pin", body = body, token = null))
-        val accessToken = response.str("access_token")
-        if (accessToken.isBlank()) throw ApiException("Сервер не вернул токен входа")
-        prefs.edit().putString(KEY_TOKEN, accessToken).apply()
-        parseProfile(response.obj("profile") ?: throw ApiException("Сервер не вернул профиль"))
+        persistAuthSession(response)
     }
 
     override suspend fun passwordLogin(email: String, password: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("email", email.trim()).put("password", password)
         val response = JSONObject(request("POST", "/api/v1/auth/password-login", body = body, token = null))
-        val accessToken = response.str("access_token")
-        if (accessToken.isBlank()) throw ApiException("Сервер не вернул токен входа")
-        prefs.edit().putString(KEY_TOKEN, accessToken).apply()
-        parseProfile(response.obj("profile") ?: throw ApiException("Сервер не вернул профиль"))
+        persistAuthSession(response)
     }
 
     override suspend fun setPassword(password: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("password", password)
-        parseProfile(JSONObject(request("POST", "/api/v1/auth/password", body = body)))
+        val raw = request("POST", "/api/v1/auth/password", body = body)
+        parseAndCacheProfile(raw)
     }
 
     override suspend fun submitRecovery(surname: String, contact: String): String = withContext(Dispatchers.IO) {
@@ -390,11 +481,34 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override suspend fun changePasswordWithCode(code: String, password: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("code", code.trim()).put("password", password)
-        parseProfile(JSONObject(request("POST", "/api/v1/me/password/change", body = body)))
+        parseAndCacheProfile(request("POST", "/api/v1/me/password/change", body = body))
     }
 
     override suspend fun getProfile(): UserProfile = withContext(Dispatchers.IO) {
-        parseProfile(JSONObject(request("GET", "/api/v1/me/profile")))
+        try {
+            parseAndCacheProfile(request("GET", "/api/v1/me/profile"))
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(currentAccountId(), ChatCache.SNAPSHOT_PROFILE)
+                    ?: sessionStore.getSessionJson()
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseProfile(JSONObject(cached))
+                }
+            }
+            throw e
+        }
+    }
+
+    private fun parseAndCacheProfile(raw: String): UserProfile {
+        val obj = JSONObject(raw)
+        val user = parseProfile(obj)
+        if (user.id.isNotBlank()) {
+            sessionStore.saveUserId(user.id)
+            sessionStore.saveSessionJson(raw)
+            chatCache.saveSnapshot(user.id, ChatCache.SNAPSHOT_PROFILE, raw)
+        }
+        return user
     }
 
     override suspend fun patchOwnProfile(patch: OwnProfilePatch): UserProfile = withContext(Dispatchers.IO) {
@@ -414,17 +528,17 @@ class AndroidAppRepository(context: Context) : AppRepository {
         }
         patch.emailVisibility?.let { body.put("emailVisibility", it) }
         patch.phoneVisibility?.let { body.put("phoneVisibility", it) }
-        parseProfile(JSONObject(request("PATCH", "/api/v1/me/profile", body = body)))
+        parseAndCacheProfile(request("PATCH", "/api/v1/me/profile", body = body))
     }
 
     override suspend fun uploadAvatar(bytes: ByteArray, mimeType: String): UserProfile = withContext(Dispatchers.IO) {
-        val bases = (listOf(configuredBaseUrl()) + candidates).distinct()
+        val bases = candidateBaseUrls()
         var lastError: Exception? = null
         for (base in bases) {
             try {
                 val text = requestMultipart(base, "/api/v1/profile/avatar", bytes, mimeType)
-                if (base != configuredBaseUrl()) prefs.edit().putString(KEY_BASE_URL, base).apply()
-                return@withContext parseProfile(JSONObject(text))
+                if (base != configuredBaseUrl()) setBaseUrl(base)
+                return@withContext parseAndCacheProfile(text)
             } catch (e: ApiException) {
                 throw e
             } catch (e: Exception) {
@@ -534,11 +648,38 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }.getOrDefault(1L)
 
     override suspend fun loadBootstrap(): BootstrapData = withContext(Dispatchers.IO) {
-        parseBootstrap(JSONObject(request("GET", "/api/v1/bootstrap")))
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/bootstrap")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_BOOTSTRAP, raw)
+            parseBootstrap(JSONObject(raw))
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_BOOTSTRAP)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseBootstrap(JSONObject(cached))
+                }
+            }
+            throw e
+        }
     }
 
     override suspend fun loadPublicBootstrap(): BootstrapData = withContext(Dispatchers.IO) {
-        parseBootstrap(JSONObject(request("GET", "/api/v1/public/bootstrap", token = null)))
+        try {
+            val raw = request("GET", "/api/v1/public/bootstrap", token = null)
+            chatCache.saveSnapshot(ChatCache.ANONYMOUS_ACCOUNT_ID, ChatCache.SNAPSHOT_PUBLIC_BOOTSTRAP, raw)
+            parseBootstrap(JSONObject(raw))
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(ChatCache.ANONYMOUS_ACCOUNT_ID, ChatCache.SNAPSHOT_PUBLIC_BOOTSTRAP)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseBootstrap(JSONObject(cached))
+                }
+            }
+            throw e
+        }
     }
 
     private fun parseBootstrap(root: JSONObject): BootstrapData {
@@ -554,7 +695,9 @@ class AndroidAppRepository(context: Context) : AppRepository {
             .filter { it.str("role") != "speaker_archive2026" && !it.optBoolean("archive", false) }
             .map(::parsePerson)
 
-        return BootstrapData(sessions = sessions, posts = posts, people = people)
+        val partners = root.optJSONArray("partners")?.objects()?.map(::parsePartnerBooth).orEmpty()
+
+        return BootstrapData(sessions = sessions, posts = posts, people = people, partners = partners)
     }
 
     override suspend fun getAppConfig(): AppConfig = withContext(Dispatchers.IO) {
@@ -664,7 +807,9 @@ class AndroidAppRepository(context: Context) : AppRepository {
     override suspend fun streamEvents(onEvent: (RealtimeEvent) -> Unit) = withContext(Dispatchers.IO) {
         if (!foregroundActive) return@withContext
         val authToken = token() ?: throw ApiException("Требуется вход", 401)
-        val connection = (URL(configuredBaseUrl() + "/api/v1/events").openConnection() as HttpURLConnection).apply {
+        val base = configuredBaseUrl()
+        ensureAllowedBaseUrl(base)
+        val connection = (URL(base + "/api/v1/events").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 7000
             readTimeout = 0
@@ -810,12 +955,39 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     override suspend fun getChats(): List<ChatSummary> = withContext(Dispatchers.IO) {
-        JSONArray(request("GET", "/api/v1/chats")).objects().map(::parseChat)
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/chats")
+            chatCache.saveChats(accountId, raw)
+            JSONArray(raw).objects().map(::parseChat)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadChatsJson(accountId)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext JSONArray(cached).objects().map(::parseChat)
+                }
+            }
+            throw e
+        }
     }
 
     override suspend fun getMessages(chatId: String): List<ChatMessage> = withContext(Dispatchers.IO) {
-        val array = JSONArray(request("GET", "/api/v1/chats/$chatId/messages?limit=100&offset=0"))
-        array.objects().map(::parseMessage)
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/chats/$chatId/messages?limit=100&offset=0")
+            chatCache.saveMessages(accountId, chatId, raw, replaceExisting = true)
+            JSONArray(raw).objects().map(::parseMessage)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadMessagesJson(accountId, chatId)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext JSONArray(cached).objects().map(::parseMessage)
+                }
+            }
+            throw e
+        }
     }
 
     override suspend fun sendMessage(chatId: String, text: String, replyToId: Long?, forwardedFrom: String?, clientMessageId: String?): ChatMessage = withContext(Dispatchers.IO) {
@@ -823,11 +995,16 @@ class AndroidAppRepository(context: Context) : AppRepository {
         if (replyToId != null) body.put("reply_to_id", replyToId)
         if (!forwardedFrom.isNullOrBlank()) body.put("forwarded_from", forwardedFrom.trim())
         if (!clientMessageId.isNullOrBlank()) body.put("client_message_id", clientMessageId)
-        parseMessage(JSONObject(request("POST", "/api/v1/chats/$chatId/messages", body = body)))
+        val raw = request("POST", "/api/v1/chats/$chatId/messages", body = body)
+        val obj = JSONObject(raw)
+        val msg = parseMessage(obj)
+        chatCache.upsertMessage(currentAccountId(), chatId, msg.id, msg.createdAt, raw)
+        msg
     }
 
     override suspend fun deleteMessage(chatId: String, messageId: Long) = withContext(Dispatchers.IO) {
         request("DELETE", "/api/v1/chats/$chatId/messages/$messageId")
+        chatCache.deleteMessage(currentAccountId(), chatId, messageId)
         Unit
     }
 
@@ -852,7 +1029,11 @@ class AndroidAppRepository(context: Context) : AppRepository {
         if (replyToId != null) body.put("reply_to_id", replyToId)
         if (!forwardedFrom.isNullOrBlank()) body.put("forwarded_from", forwardedFrom.trim())
         if (!clientMessageId.isNullOrBlank()) body.put("client_message_id", clientMessageId)
-        parseMessage(JSONObject(request("POST", "/api/v1/chats/$chatId/messages", body = body)))
+        val raw = request("POST", "/api/v1/chats/$chatId/messages", body = body)
+        val obj = JSONObject(raw)
+        val msg = parseMessage(obj)
+        chatCache.upsertMessage(currentAccountId(), chatId, msg.id, msg.createdAt, raw)
+        msg
     }
 
     override suspend fun downloadChatAttachment(chatId: String, attachmentId: String, isImage: Boolean): ByteArray = withContext(Dispatchers.IO) {
@@ -862,6 +1043,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override suspend fun clearChat(chatId: String) = withContext(Dispatchers.IO) {
         request("DELETE", "/api/v1/chats/$chatId/messages")
+        chatCache.clearChatMessages(currentAccountId(), chatId)
         Unit
     }
 
@@ -904,12 +1086,12 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     override suspend fun uploadGroupAvatar(groupId: String, bytes: ByteArray, mimeType: String): GroupInfo = withContext(Dispatchers.IO) {
-        val bases = (listOf(configuredBaseUrl()) + candidates).distinct()
+        val bases = candidateBaseUrls()
         var lastError: Exception? = null
         for (base in bases) {
             try {
                 val text = requestMultipart(base, "/api/v1/groups/$groupId/avatar", bytes, mimeType)
-                if (base != configuredBaseUrl()) prefs.edit().putString(KEY_BASE_URL, base).apply()
+                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return@withContext parseGroupInfo(JSONObject(text))
             } catch (e: ApiException) {
                 throw e
@@ -995,6 +1177,530 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     // ---------------------------------------------------------------------
+    // Recommendations, Interest Profiling & Hybrid Vector Pack
+    // ---------------------------------------------------------------------
+
+    override suspend fun getInterestProfile(): InterestProfile = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/recsys/profile")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_INTEREST_PROFILE, raw)
+            parseInterestProfile(JSONObject(raw))
+        } catch (e: ApiException) {
+            if (e.code == 404) {
+                val profile = runCatching { getProfile() }.getOrNull()
+                return@withContext InterestProfile(
+                    personaRole = profile?.category.orEmpty(),
+                    interests = profile?.interests.orEmpty(),
+                    inferredFromMetadata = true,
+                )
+            }
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_INTEREST_PROFILE)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseInterestProfile(JSONObject(cached))
+                }
+            }
+            throw e
+        }
+    }
+
+    override suspend fun updateInterestProfile(profile: InterestProfile): InterestProfile = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        val normalizedPersona = normalizeRecsysPersona(profile.personaRole)
+        if (normalizedPersona != null) body.put("persona", normalizedPersona)
+        body.put("seeking_intents", JSONArray(profile.seekingIntents.ifEmpty { profile.goals }.take(10)))
+        body.put("offering_intents", JSONArray(profile.offeringIntents.take(10)))
+        val validStages = profile.stageFocus.mapNotNull(::normalizeRecsysStage).distinct().take(4)
+        body.put("dev_stages", JSONArray(validStages))
+        body.put("modalities", JSONArray(profile.modalities.ifEmpty { profile.interests }.distinct().take(5)))
+        body.put("therapeutic_areas", JSONArray(profile.therapeuticAreas.distinct().take(5)))
+        body.put("skip_onboarding", profile.onboardingSkipped)
+        val raw = try {
+            request("PUT", "/api/v1/recsys/profile", body = body)
+        } catch (e: ApiException) {
+            if (e.code == 404) {
+                if (profile.interests.isNotEmpty()) {
+                    runCatching { patchOwnProfile(OwnProfilePatch(interests = profile.interests)) }
+                }
+                chatCache.saveSnapshot(currentAccountId(), ChatCache.SNAPSHOT_INTEREST_PROFILE, body.toString())
+                return@withContext profile
+            }
+            throw e
+        }
+        chatCache.saveSnapshot(currentAccountId(), ChatCache.SNAPSHOT_INTEREST_PROFILE, raw)
+        parseInterestProfile(JSONObject(raw))
+    }
+
+    override suspend fun getRecommendedPeople(limit: Int): RecPeopleResponse = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        val safeLimit = limit.coerceIn(1, 5)
+        try {
+            val raw = request("GET", "/api/v1/recsys/people?limit=$safeLimit")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_REC_PEOPLE, raw)
+            parseRecPeopleResponse(raw)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_REC_PEOPLE)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseRecPeopleResponse(cached)
+                }
+            }
+            throw e
+        }
+    }
+
+    override suspend fun getRecommendedSessions(limit: Int): List<RecSessionCard> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        val safeLimit = limit.coerceIn(1, 50)
+        try {
+            val raw = request("GET", "/api/v1/recsys/sessions?limit=$safeLimit")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_REC_SESSIONS, raw)
+            parseJsonItems(raw).map(::parseRecSessionCard)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_REC_SESSIONS)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseJsonItems(cached).map(::parseRecSessionCard)
+                }
+            }
+            throw e
+        }
+    }
+
+    override suspend fun getRecommendedPartners(limit: Int): List<RecPartnerCard> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        val safeLimit = limit.coerceIn(1, 30)
+        try {
+            val raw = request("GET", "/api/v1/recsys/partners?limit=$safeLimit")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_REC_PARTNERS, raw)
+            parseJsonItems(raw).map(::parseRecPartnerCard)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_REC_PARTNERS)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseJsonItems(cached).map(::parseRecPartnerCard)
+                }
+            }
+            throw e
+        }
+    }
+
+    override suspend fun sendRecFeedback(request: RecFeedbackRequest) = withContext(Dispatchers.IO) {
+        val normalizedAction = when (request.action.trim().lowercase()) {
+            "hide", "save", "like", "view", "skip", "meeting_pulse" -> request.action.trim().lowercase()
+            "click", "impression" -> "view"
+            "book", "intro" -> "like"
+            else -> "hide"
+        }
+        val normalizedReason = when ((request.hideReason?.code ?: request.reasonCode).trim().lowercase()) {
+            "already_know" -> "already_know"
+            "wrong_role_stage" -> "wrong_role_stage"
+            "no_time_today" -> "no_time_today"
+            "not_my_topic", "wrong_topic" -> "not_my_topic"
+            else -> ""
+        }
+        val normalizedKind = when (request.entityKind.trim().lowercase()) {
+            "person", "session", "partner", "news" -> request.entityKind.trim().lowercase()
+            else -> "person"
+        }
+        val meta = JSONObject()
+        if (request.surface.isNotBlank()) meta.put("surface", request.surface.trim())
+        if (request.comment.isNotBlank()) meta.put("comment", request.comment.trim())
+        request.score?.let { meta.put("score", it) }
+
+        val body = JSONObject()
+            .put("target_id", request.targetId.trim())
+            .put("action", normalizedAction)
+            .put("reason", normalizedReason)
+            .put("target_kind", normalizedKind)
+            .put("meta", meta)
+        request.dwellMs?.let { body.put("dwell_ms", it.coerceIn(0L, 3_600_000L)) }
+        try {
+            request("POST", "/api/v1/recsys/feedback", body = body)
+        } catch (e: ApiException) {
+            if (e.code == 404 && normalizedAction == "hide" && normalizedKind == "person") {
+                hideRecommendation(request.targetId)
+            } else {
+                throw e
+            }
+        }
+        Unit
+    }
+
+    override suspend fun getIcebreakers(targetId: String): List<IcebreakerDraft> = withContext(Dispatchers.IO) {
+        val raw = request("GET", "/api/v1/recsys/icebreakers/${encodePathSegment(targetId)}")
+        parseIcebreakersPayload(raw)
+    }
+
+    override suspend fun downloadVectorPack(): ByteArray = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        val cached = chatCache.loadVectorPack(accountId)
+        if (!hasNetwork()) {
+            if (cached != null) {
+                markCacheFallback()
+                return@withContext cached.bytes
+            }
+            throw ApiException("Нет подключения к интернету. Проверьте соединение и попробуйте снова.", 0)
+        }
+        val authToken = token() ?: throw ApiException("Требуется вход", 401)
+        val path = "/api/v1/recsys/vector-pack"
+        val bases = candidateBaseUrls()
+        var lastError: Exception? = null
+        for (base in bases) {
+            var connection: HttpURLConnection? = null
+            try {
+                ensureAllowedBaseUrl(base)
+                connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 7000
+                    readTimeout = 30000
+                    useCaches = false
+                    instanceFollowRedirects = false
+                    setRequestProperty("Accept", "application/octet-stream")
+                    setRequestProperty("Authorization", "Bearer $authToken")
+                    setRequestProperty("X-Device-Name", deviceLabel())
+                    setRequestProperty("X-Device-Id", deviceId())
+                    if (!cached?.etag.isNullOrBlank()) {
+                        setRequestProperty("If-None-Match", cached!!.etag)
+                    }
+                }
+                val code = connection.responseCode
+                if (code == 304 && cached != null) {
+                    return@withContext cached.bytes
+                }
+                if (code !in 200..299) {
+                    val text = connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    if (code == 401) unauthorizedListener?.invoke()
+                    throw apiException(code, text)
+                }
+                val bytes = connection.inputStream.use { it.readBytes() }
+                val etag = connection.getHeaderField("ETag").orEmpty()
+                val revision = connection.getHeaderField("X-SBSV-Count").orEmpty()
+                val modelRevision = connection.getHeaderField("X-SBSV-Dim").orEmpty()
+                if (bytes.isNotEmpty()) {
+                    chatCache.saveVectorPack(
+                        userId = accountId,
+                        bytes = bytes,
+                        revision = revision,
+                        modelRevision = modelRevision,
+                        etag = etag,
+                    )
+                }
+                if (base != configuredBaseUrl()) setBaseUrl(base)
+                return@withContext bytes
+            } catch (e: ApiException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            } finally {
+                connection?.disconnect()
+            }
+        }
+        if (cached != null) {
+            markCacheFallback()
+            return@withContext cached.bytes
+        }
+        throw ApiException("Не удалось скачать пакет рекомендаций: ${lastError?.message ?: "ошибка сети"}")
+    }
+
+    // ---------------------------------------------------------------------
+    // Polls, Session Q&A & Session Ratings
+    // ---------------------------------------------------------------------
+
+    override suspend fun getPolls(): List<PollItem> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/polls")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_POLLS, raw)
+            parseJsonItems(raw).map(::parsePoll)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_POLLS)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseJsonItems(cached).map(::parsePoll)
+                }
+            }
+            throw e
+        }
+    }
+
+    override suspend fun votePoll(pollId: String, optionId: String): PollItem = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("option_id", optionId.trim())
+        val root = JSONObject(request("POST", "/api/v1/polls/${encodePathSegment(pollId)}/vote", body = body))
+        parsePoll(root.obj("poll") ?: root)
+    }
+
+    override suspend fun getSessionQa(sessionId: String): List<SessionQaItem> = withContext(Dispatchers.IO) {
+        val encoded = encodePathSegment(sessionId)
+        val raw = try {
+            request("GET", "/api/v1/sessions/$encoded/qa")
+        } catch (e: ApiException) {
+            if (e.code == 404) {
+                request("GET", "/api/v1/sessions/$encoded/questions")
+            } else {
+                throw e
+            }
+        }
+        parseJsonItems(raw).map { parseSessionQa(it, fallbackSessionId = sessionId) }
+    }
+
+    override suspend fun postSessionQa(sessionId: String, text: String, anonymous: Boolean): SessionQaItem = withContext(Dispatchers.IO) {
+        val encoded = encodePathSegment(sessionId)
+        val cleanText = text.trim()
+        val body = JSONObject().put("text", cleanText).put("anonymous", anonymous)
+        val raw = try {
+            request("POST", "/api/v1/sessions/$encoded/qa", body = body)
+        } catch (e: ApiException) {
+            if (e.code == 404) {
+                request("POST", "/api/v1/sessions/$encoded/questions", body = JSONObject().put("text", cleanText))
+            } else {
+                throw e
+            }
+        }
+        parseSessionQa(JSONObject(raw), fallbackSessionId = sessionId)
+    }
+
+    override suspend fun upvoteSessionQa(sessionId: String, qaId: String): SessionQaItem = withContext(Dispatchers.IO) {
+        val raw = request(
+            "POST",
+            "/api/v1/sessions/${encodePathSegment(sessionId)}/qa/${encodePathSegment(qaId)}/upvote",
+            body = JSONObject(),
+        )
+        parseSessionQa(JSONObject(raw), fallbackSessionId = sessionId)
+    }
+
+    override suspend fun getSessionRating(sessionId: String): SessionRatingSummary = withContext(Dispatchers.IO) {
+        val raw = request("GET", "/api/v1/sessions/${encodePathSegment(sessionId)}/rating")
+        parseSessionRating(JSONObject(raw), fallbackSessionId = sessionId)
+    }
+
+    override suspend fun rateSession(sessionId: String, stars: Int, comment: String): SessionRatingSummary = withContext(Dispatchers.IO) {
+        val path = "/api/v1/sessions/${encodePathSegment(sessionId)}/rating"
+        val boundedStars = stars.coerceIn(1, 5)
+        val cleanComment = comment.trim()
+        val postBody = JSONObject().put("stars", boundedStars).put("comment", cleanComment)
+        val raw = try {
+            request("POST", path, body = postBody)
+        } catch (e: ApiException) {
+            if (e.code == 404 || e.code == 405) {
+                request("PUT", path, body = JSONObject().put("value", boundedStars))
+            } else {
+                throw e
+            }
+        }
+        val parsed = parseSessionRating(JSONObject(raw), fallbackSessionId = sessionId)
+        if (parsed.myComment.isBlank() && cleanComment.isNotEmpty()) {
+            parsed.copy(myComment = cleanComment)
+        } else {
+            parsed
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Partners & Exhibitor Booths
+    // ---------------------------------------------------------------------
+
+    override suspend fun getPartners(query: String, category: String): List<PartnerBoothItem> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        val cleanQuery = query.trim()
+        val cleanCategory = category.trim()
+        val params = mutableListOf<String>()
+        if (cleanQuery.isNotEmpty()) params += "q=${encodeQuery(cleanQuery)}"
+        if (cleanCategory.isNotEmpty()) params += "category=${encodeQuery(cleanCategory)}"
+        val path = if (params.isEmpty()) "/api/v1/partners" else "/api/v1/partners?${params.joinToString("&")}"
+        try {
+            val raw = request("GET", path)
+            if (params.isEmpty()) chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_PARTNERS, raw)
+            parseJsonItems(raw).map(::parsePartnerBooth)
+        } catch (e: ApiException) {
+            if (e.code == 404) {
+                val fallback = runCatching {
+                    if (token() != null) loadBootstrap().partners else loadPublicBootstrap().partners
+                }.getOrDefault(emptyList())
+                return@withContext filterPartnersLocally(fallback, cleanQuery, cleanCategory)
+            }
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_PARTNERS)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    val all = parseJsonItems(cached).map(::parsePartnerBooth)
+                    return@withContext filterPartnersLocally(all, cleanQuery, cleanCategory)
+                }
+            }
+            throw e
+        }
+    }
+
+    private fun filterPartnersLocally(
+        items: List<PartnerBoothItem>,
+        query: String,
+        category: String,
+    ): List<PartnerBoothItem> {
+        return items.filter { item ->
+            val matchesCat = category.isBlank() ||
+                item.category.equals(category, ignoreCase = true) ||
+                item.orgType.equals(category, ignoreCase = true)
+            val matchesQuery = query.isBlank() ||
+                item.name.contains(query, ignoreCase = true) ||
+                item.description.contains(query, ignoreCase = true) ||
+                item.boothNumber.contains(query, ignoreCase = true) ||
+                item.tags.any { it.contains(query, ignoreCase = true) }
+            matchesCat && matchesQuery
+        }
+    }
+
+    override suspend fun togglePartnerBookmark(partnerId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val root = JSONObject(
+                request("POST", "/api/v1/partners/${encodePathSegment(partnerId)}/bookmark", body = JSONObject()),
+            )
+            root.optBoolean("bookmarked", true)
+        } catch (e: ApiException) {
+            if (e.code == 404) {
+                val current = getFavorites()
+                val ref = FavoriteRef(kind = "partners", itemId = partnerId)
+                val exists = current.any { it.kind == ref.kind && it.itemId == ref.itemId }
+                val updated = if (exists) current.filterNot { it.kind == ref.kind && it.itemId == ref.itemId } else current + ref
+                saveFavorites(updated)
+                return@withContext !exists
+            }
+            throw e
+        }
+    }
+
+    override suspend fun bookPartnerSlot(
+        partnerId: String,
+        date: String,
+        time: String,
+        topic: String,
+    ): Meeting = withContext(Dispatchers.IO) {
+        val cleanDate = date.trim()
+        val cleanTime = time.trim()
+        val slotStart = when {
+            cleanTime.contains("T") -> cleanTime
+            cleanTime.length == 5 -> "${cleanDate}T${cleanTime}:00+03:00"
+            cleanTime.length >= 8 -> "${cleanDate}T${cleanTime}+03:00"
+            else -> "${cleanDate}T10:00:00+03:00"
+        }
+        val body = JSONObject()
+            .put("slot_start", slotStart)
+            .put("topic", topic.trim().ifBlank { "BD" })
+            .put("notes", "")
+        val root = JSONObject(request("POST", "/api/v1/partners/${encodePathSegment(partnerId)}/book-slot", body = body))
+        parsePartnerBookingAsMeeting(root, partnerId)
+    }
+
+    // ---------------------------------------------------------------------
+    // Digital QR Badge, Scanner & Contacts
+    // ---------------------------------------------------------------------
+
+    override suspend fun getMyQrBadge(): QrBadgePayload = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/qr/my-badge")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_QR_BADGE, raw)
+            parseQrBadge(JSONObject(raw))
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_QR_BADGE)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseQrBadge(JSONObject(cached))
+                }
+            }
+            throw e
+        }
+    }
+
+    override suspend fun scanQrToken(token: String, context: String, meetingId: String?): QrScanResult = withContext(Dispatchers.IO) {
+        val normalizedContext = when (context.trim().lowercase()) {
+            "booth" -> "booth"
+            "meeting_checkin", "meeting" -> "meeting_checkin"
+            else -> "contact"
+        }
+        val body = JSONObject()
+            .put("token", token.trim())
+            .put("context", normalizedContext)
+        if (!meetingId.isNullOrBlank()) body.put("meeting_id", meetingId.trim())
+        val root = JSONObject(request("POST", "/api/v1/qr/scan", body = body))
+        parseQrScanResult(root)
+    }
+
+    override suspend fun getQrContacts(): List<QrContactItem> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/qr/contacts")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_QR_CONTACTS, raw)
+            parseJsonItems(raw).map(::parseQrContact)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_QR_CONTACTS)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseJsonItems(cached).map(::parseQrContact)
+                }
+            }
+            throw e
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Meeting Availability & Dynamic Event Components
+    // ---------------------------------------------------------------------
+
+    override suspend fun getMyAvailability(): List<AvailabilitySlot> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/meeting-availability")
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_AVAILABILITY, raw)
+            parseJsonItems(raw).mapNotNull(::parseAvailabilitySlot)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_AVAILABILITY)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseJsonItems(cached).mapNotNull(::parseAvailabilitySlot)
+                }
+            }
+            throw e
+        }
+    }
+
+    override suspend fun updateMyAvailability(slots: List<AvailabilitySlot>): List<AvailabilitySlot> = withContext(Dispatchers.IO) {
+        val items = JSONArray()
+        slots.filter { it.available && it.start.isNotBlank() && it.end.isNotBlank() }.forEach { slot ->
+            items.put(JSONObject().put("start", slot.start.trim()).put("end", slot.end.trim()))
+        }
+        val raw = request("PUT", "/api/v1/meeting-availability", body = JSONObject().put("items", items))
+        chatCache.saveSnapshot(currentAccountId(), ChatCache.SNAPSHOT_AVAILABILITY, raw)
+        parseJsonItems(raw).mapNotNull(::parseAvailabilitySlot)
+    }
+
+    override suspend fun getEventComponents(): List<EventComponentFlag> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/config/components", token = null)
+            chatCache.saveSnapshot(accountId, ChatCache.SNAPSHOT_COMPONENTS, raw)
+            parseJsonItems(raw).map(::parseEventComponent)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = chatCache.loadSnapshot(accountId, ChatCache.SNAPSHOT_COMPONENTS)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseJsonItems(cached).map(::parseEventComponent)
+                }
+            }
+            throw e
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // HTTP
     // ---------------------------------------------------------------------
 
@@ -1004,12 +1710,12 @@ class AndroidAppRepository(context: Context) : AppRepository {
         body: JSONObject? = null,
         token: String? = token(),
     ): String {
-        val bases = (listOf(configuredBaseUrl()) + candidates).distinct()
+        val bases = candidateBaseUrls()
         var lastConnectionError: Exception? = null
         for (base in bases) {
             try {
                 val result = requestOnce(base, method, path, body, token)
-                if (base != configuredBaseUrl()) prefs.edit().putString(KEY_BASE_URL, base).apply()
+                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return result
             } catch (e: ApiException) {
                 if (e.code == 0 && method == "GET" && cacheableGet(path)) {
@@ -1051,6 +1757,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
         token: String?,
     ): String {
         requireNetwork()
+        ensureAllowedBaseUrl(base)
         val url = URL(base + path)
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -1120,6 +1827,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     private fun requestMultipart(base: String, path: String, bytes: ByteArray, mimeType: String, fileName: String = "avatar.jpg"): String {
         requireNetwork()
+        ensureAllowedBaseUrl(base)
         val token = token() ?: throw ApiException("Требуется вход", 401)
         val boundary = "----SbsBoundary" + UUID.randomUUID().toString().replace("-", "")
         val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
@@ -1161,12 +1869,12 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     private fun multipartJson(path: String, bytes: ByteArray, fileName: String, mimeType: String): JSONObject {
-        val bases = (listOf(configuredBaseUrl()) + candidates).distinct()
+        val bases = candidateBaseUrls()
         var lastError: Exception? = null
         for (base in bases) {
             try {
                 val text = requestMultipart(base, path, bytes, mimeType, fileName)
-                if (base != configuredBaseUrl()) prefs.edit().putString(KEY_BASE_URL, base).apply()
+                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return JSONObject(text)
             } catch (e: ApiException) {
                 throw e
@@ -1187,11 +1895,12 @@ class AndroidAppRepository(context: Context) : AppRepository {
             throw ApiException("Нет подключения к интернету. Проверьте соединение и попробуйте снова.", 0)
         }
         val token = token() ?: throw ApiException("Требуется вход", 401)
-        val bases = (listOf(configuredBaseUrl()) + candidates).distinct()
+        val bases = candidateBaseUrls()
         var lastError: Exception? = null
         for (base in bases) {
             var connection: HttpURLConnection? = null
             try {
+                ensureAllowedBaseUrl(base)
                 connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 7000
@@ -1209,7 +1918,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 }
                 val result = connection.inputStream.use { it.readBytes() }
                 if (!path.contains("/media/")) runCatching { writeAtomic(fileCacheFile(path), result) }
-                if (base != configuredBaseUrl()) prefs.edit().putString(KEY_BASE_URL, base).apply()
+                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return result
             } catch (e: ApiException) {
                 throw e
@@ -1458,6 +2167,508 @@ class AndroidAppRepository(context: Context) : AppRepository {
         message = obj.str("message"),
     )
 
+    private fun encodePathSegment(value: String): String =
+        URLEncoder.encode(value.trim(), "UTF-8").replace("+", "%20")
+
+    private fun encodeQuery(value: String): String =
+        URLEncoder.encode(value.trim(), "UTF-8")
+
+    private fun JSONObject.strList(vararg keys: String): List<String> {
+        for (key in keys) {
+            val array = optJSONArray(key) ?: continue
+            return (0 until array.length())
+                .mapNotNull { idx -> array.optString(idx, "").trim().takeIf { it.isNotEmpty() } }
+        }
+        return emptyList()
+    }
+
+    private fun JSONObject.firstStr(vararg keys: String): String {
+        for (key in keys) {
+            val value = str(key)
+            if (value.isNotBlank()) return value
+        }
+        return ""
+    }
+
+    private fun normalizeRecsysPersona(raw: String): String? = when (raw.trim().lowercase()) {
+        "pharma_bd", "pharma" -> "pharma_bd"
+        "biotech_startup", "startup" -> "biotech_startup"
+        "investor_vc", "investor", "vc" -> "investor_vc"
+        "academia_talent", "academia", "early_career", "student" -> "academia_talent"
+        "cro_cdmo", "cro", "cdmo" -> "cro_cdmo"
+        else -> null
+    }
+
+    private fun normalizeRecsysStage(raw: String): String? = when (raw.trim().lowercase()) {
+        "discovery" -> "discovery"
+        "preclinical_ind", "preclinical" -> "preclinical_ind"
+        "phase_1_2", "clinical_early" -> "phase_1_2"
+        "phase_3_gmp", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
+        else -> null
+    }
+
+    private fun parseJsonItems(raw: String): List<JSONObject> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return if (trimmed.startsWith("[")) {
+            JSONArray(trimmed).objects()
+        } else {
+            val root = JSONObject(trimmed)
+            (root.optJSONArray("items")
+                ?: root.optJSONArray("polls")
+                ?: root.optJSONArray("partners")
+                ?: root.optJSONArray("contacts")
+                ?: root.optJSONArray("components")
+                ?: root.optJSONArray("results")
+                ?: root.optJSONArray("data")
+                ?: JSONArray()).objects()
+        }
+    }
+
+    private fun parseInterestProfile(obj: JSONObject): InterestProfile = InterestProfile(
+        personaRole = obj.firstStr("persona", "persona_role", "personaRole", "inferred_role", "role"),
+        goals = obj.strList("goals", "directional_intents"),
+        seekingIntents = obj.strList("seeking_intents", "seekingIntents"),
+        offeringIntents = obj.strList("offering_intents", "offeringIntents"),
+        stageFocus = obj.strList("dev_stages", "stage_focus", "stageFocus"),
+        modalities = obj.strList("modalities"),
+        therapeuticAreas = obj.strList("therapeutic_areas", "therapeuticAreas"),
+        interests = obj.strList("interests").ifEmpty {
+            (obj.strList("modalities") + obj.strList("therapeutic_areas")).distinct()
+        },
+        customTags = obj.strList("custom_tags", "customTags"),
+        lookingForText = obj.firstStr("looking_for_text", "lookingForText", "goal_text"),
+        onboardingCompleted = obj.optBoolean(
+            "onboarding_completed",
+            !obj.optBoolean("skip_onboarding", false) && !obj.optBoolean("auto_inferred", true),
+        ),
+        onboardingSkipped = obj.optBoolean("skip_onboarding", obj.optBoolean("onboarding_skipped", false)),
+        completionPercent = obj.optInt("endowed_progress_pct", obj.optInt("completion_percent", 0)),
+        inferredFromMetadata = obj.optBoolean("auto_inferred", obj.optBoolean("inferred_from_metadata", false)),
+        updatedAt = obj.firstStr("updated_at", "updatedAt"),
+    )
+
+    private fun parseIcebreaker(obj: JSONObject): IcebreakerDraft = IcebreakerDraft(
+        id = obj.str("id"),
+        tone = obj.firstStr("tone", "style").ifBlank { "business" },
+        toneLabel = obj.firstStr("tone_label", "toneLabel"),
+        text = obj.firstStr("text", "message", "body"),
+        groundedFacts = obj.strList("grounded_facts", "groundedFacts", "shared_facts", "facts"),
+        nonConfidentialFrame = obj.optBoolean("non_confidential_frame", obj.optBoolean("nonConfidentialFrame", true)),
+    )
+
+    private fun parseIcebreakersFromObject(root: JSONObject): List<IcebreakerDraft> {
+        val sharedFacts = root.strList("shared_facts", "grounded_facts", "facts")
+        val nonConf = root.optBoolean("non_confidential_frame", true)
+        val draftsArray = root.optJSONArray("drafts") ?: root.optJSONArray("items")
+        if (draftsArray != null) {
+            return draftsArray.objects().map(::parseIcebreaker)
+        }
+        val draftsObj = root.optJSONObject("drafts") ?: return emptyList()
+        val toneOrder = listOf(
+            "business" to "Деловой",
+            "brief" to "Краткий",
+            "scientific" to "Научный",
+        )
+        val result = mutableListOf<IcebreakerDraft>()
+        for ((key, label) in toneOrder) {
+            val text = draftsObj.str(key)
+            if (text.isNotBlank()) {
+                result += IcebreakerDraft(
+                    id = key,
+                    tone = key,
+                    toneLabel = label,
+                    text = text,
+                    groundedFacts = sharedFacts,
+                    nonConfidentialFrame = nonConf,
+                )
+            }
+        }
+        return result
+    }
+
+    private fun parseIcebreakersPayload(raw: String): List<IcebreakerDraft> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return if (trimmed.startsWith("[")) {
+            JSONArray(trimmed).objects().map(::parseIcebreaker)
+        } else {
+            parseIcebreakersFromObject(JSONObject(trimmed))
+        }
+    }
+
+    private fun parseRecMatchCard(obj: JSONObject): RecMatchCard {
+        val personObj = obj.obj("person") ?: obj.obj("payload")
+        val parsedPerson = personObj?.takeIf { it.firstStr("id", "person_id").isNotBlank() }?.let(::parsePerson)
+        val reasonObj = obj.obj("reason")
+        val personId = obj.firstStr("person_id", "candidate_id", "id").ifBlank { parsedPerson?.id.orEmpty() }
+        val xaiBadges = obj.strList("xai_badges", "reason_bullets", "reasonBullets", "reasons")
+        val matchedTags = obj.strList("matched_tags", "matchedTags").ifEmpty {
+            (obj.strList("matched_modalities") + obj.strList("matched_tas") + obj.strList("matched_stages")).distinct()
+        }
+        val icebreakersList = when {
+            obj.optJSONArray("icebreakers") != null -> obj.optJSONArray("icebreakers")!!.objects().map(::parseIcebreaker)
+            obj.optJSONObject("icebreakers") != null -> parseIcebreakersFromObject(obj.optJSONObject("icebreakers")!!)
+            else -> emptyList()
+        }
+        val scrutableTag = obj.firstStr("scrutability_tag", "scrutabilityTag")
+            .ifBlank { obj.strList("scrutable_tags").firstOrNull().orEmpty() }
+        return RecMatchCard(
+            personId = personId,
+            name = obj.str("name").ifBlank { parsedPerson?.name.orEmpty() },
+            company = obj.str("company").ifBlank { parsedPerson?.company.orEmpty() },
+            position = obj.str("position").ifBlank { parsedPerson?.position.orEmpty() },
+            category = obj.firstStr("category", "persona_label").ifBlank { parsedPerson?.category.orEmpty() },
+            avatarUrl = absoluteMedia(obj.str("avatar_url")).ifBlank { parsedPerson?.avatarUrl.orEmpty() },
+            personaRole = obj.firstStr("persona", "persona_role", "personaRole", "audience_type"),
+            score = obj.optDouble("score", 0.0),
+            mutualProbability = obj.optDouble(
+                "harmonic_score",
+                obj.optDouble("mutual_probability", obj.optDouble("mutual_score", obj.optDouble("score", 0.0))),
+            ),
+            reasonCode = reasonObj?.str("code").orEmpty().ifBlank { obj.firstStr("reason_code", "reasonCode") },
+            reasonHeadline = reasonObj?.str("headline").orEmpty()
+                .ifBlank { obj.firstStr("reason_headline", "reasonHeadline", "headline") }
+                .ifBlank { xaiBadges.firstOrNull().orEmpty() },
+            reasonBullets = reasonObj?.strList("bullets").orEmpty().ifEmpty { xaiBadges },
+            matchedTags = matchedTags,
+            sharedSessionTitles = obj.strList("shared_session_titles", "shared_sessions", "sharedSessionTitles"),
+            slotCompatible = obj.optBoolean("slot_compatible", obj.optBoolean("slotCompatible", true)),
+            freeSlotsCount = obj.optInt("free_slots_count", obj.optInt("freeSlotsCount", 0)),
+            nextCommonSlot = obj.firstStr("next_common_slot", "nextCommonSlot"),
+            isExploratory = obj.optBoolean("is_exploratory", obj.optBoolean("exploratory", obj.str("kind") == "explore")),
+            scrutabilityTag = scrutableTag,
+            icebreakers = icebreakersList,
+            person = parsedPerson,
+        )
+    }
+
+    private fun parseRecPeopleResponse(raw: String): RecPeopleResponse {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[")) {
+            return RecPeopleResponse(items = JSONArray(trimmed).objects().map(::parseRecMatchCard))
+        }
+        val root = JSONObject(trimmed)
+        return RecPeopleResponse(
+            items = (root.optJSONArray("items") ?: JSONArray()).objects().map(::parseRecMatchCard),
+            reserveItems = (root.optJSONArray("reserve_items") ?: root.optJSONArray("reserveItems") ?: JSONArray())
+                .objects().map(::parseRecMatchCard),
+            revision = root.firstStr("revision"),
+            modelRevision = root.firstStr("model_revision", "modelRevision"),
+            degraded = root.optBoolean("degraded", false),
+            abstained = root.optBoolean("abstained", false),
+            abstentionMessage = root.firstStr("abstention_reason", "abstention_message", "abstentionMessage"),
+            dailyLimit = root.optInt("limit", root.optInt("daily_limit", root.optInt("dailyLimit", 3))),
+            generatedAt = root.firstStr("generated_at", "generatedAt"),
+            sourceLabel = root.firstStr("source_label", "sourceLabel"),
+        )
+    }
+
+    private fun parseRecSessionCard(obj: JSONObject): RecSessionCard {
+        val sessionObj = obj.obj("session") ?: obj.obj("payload")
+        val parsedSession = sessionObj?.takeIf { it.str("id").isNotBlank() }?.let(::parseSession)
+        val reasonObj = obj.obj("reason")
+        val bullets = reasonObj?.strList("bullets").orEmpty().ifEmpty { obj.strList("reason_bullets", "reasons") }
+        val conflict = obj.optBoolean("has_time_conflict", false) ||
+            obj.optBoolean("has_meeting_conflict", false) ||
+            obj.optBoolean("has_schedule_conflict", false)
+        return RecSessionCard(
+            sessionId = obj.firstStr("session_id", "id").ifBlank { parsedSession?.id.orEmpty() },
+            title = obj.str("title").ifBlank { parsedSession?.title.orEmpty() },
+            date = obj.str("date").ifBlank { parsedSession?.date.orEmpty() },
+            startTime = obj.str("start_time").take(5).ifBlank { parsedSession?.startTime.orEmpty() },
+            endTime = obj.str("end_time").take(5).ifBlank { parsedSession?.endTime.orEmpty() },
+            room = obj.str("room").ifBlank { parsedSession?.room.orEmpty() },
+            track = obj.firstStr("track", "track_id", "category").ifBlank { parsedSession?.category.orEmpty() },
+            score = obj.optDouble("score", 0.0),
+            reasonCode = reasonObj?.str("code").orEmpty().ifBlank { obj.firstStr("reason_code", "reasonCode").ifBlank { "session_match" } },
+            reasonHeadline = reasonObj?.str("headline").orEmpty()
+                .ifBlank { obj.firstStr("reason_headline", "reasonHeadline") }
+                .ifBlank { bullets.firstOrNull().orEmpty() },
+            reasonBullets = bullets,
+            matchedTags = obj.strList("matched_tags", "matchedTags"),
+            hasTimeConflict = conflict,
+            conflictTitle = obj.firstStr("conflict_title", "conflictTitle"),
+            walkingMinutes = if (obj.has("walking_minutes") && !obj.isNull("walking_minutes")) {
+                kotlin.math.round(obj.optDouble("walking_minutes", 0.0)).toInt()
+            } else {
+                null
+            },
+            crowdLevel = obj.firstStr("crowd_level", "crowdLevel", "fatigue_level"),
+            socialProofCount = obj.optInt("social_proof_count", obj.optInt("socialProofCount", 0)),
+            isSerendipity = obj.optBoolean("is_serendipity", obj.optBoolean("isSerendipity", false)),
+            session = parsedSession,
+        )
+    }
+
+    private fun parseRecPartnerCard(obj: JSONObject): RecPartnerCard {
+        val partnerObj = obj.obj("partner") ?: obj.obj("payload")
+        val parsedPartner = partnerObj?.takeIf { it.str("id").isNotBlank() }?.let(::parsePartnerBooth)
+        val reasonObj = obj.obj("reason")
+        val bullets = reasonObj?.strList("bullets").orEmpty().ifEmpty { obj.strList("reason_bullets", "reasons") }
+        val boothNum = obj.opt("booth_number")?.takeIf { it != JSONObject.NULL }?.toString().orEmpty()
+            .ifBlank { obj.str("booth") }
+            .ifBlank { parsedPartner?.boothNumber.orEmpty() }
+        return RecPartnerCard(
+            partnerId = obj.firstStr("partner_id", "id").ifBlank { parsedPartner?.id.orEmpty() },
+            name = obj.str("name").ifBlank { parsedPartner?.name.orEmpty() },
+            category = obj.str("category").ifBlank { parsedPartner?.category.orEmpty() },
+            orgType = obj.firstStr("org_type", "orgType").ifBlank { parsedPartner?.orgType.orEmpty() },
+            booth = boothNum,
+            mapZoneId = obj.firstStr("map_zone_id", "stand_id", "mapZoneId").ifBlank { parsedPartner?.mapZoneId.orEmpty() },
+            logoUrl = absoluteMedia(obj.firstStr("logo_url", "imageURL")).ifBlank { parsedPartner?.logoUrl.orEmpty() },
+            score = obj.optDouble("score", 0.0),
+            reasonCode = reasonObj?.str("code").orEmpty().ifBlank { obj.firstStr("reason_code", "reasonCode").ifBlank { "partner_match" } },
+            reasonHeadline = reasonObj?.str("headline").orEmpty()
+                .ifBlank { obj.firstStr("reason_headline", "reasonHeadline") }
+                .ifBlank { bullets.firstOrNull().orEmpty() },
+            reasonBullets = bullets,
+            matchedTags = obj.strList("matched_tags", "matchedTags").ifEmpty {
+                (obj.strList("modalities") + obj.strList("therapeutic_areas")).distinct()
+            },
+            topRepId = obj.firstStr("top_rep_id", "topRepId"),
+            topRepName = obj.firstStr("top_rep_name", "topRepName"),
+            hasFreeBoothSlot = obj.optBoolean("has_free_booth_slot", obj.optBoolean("hasFreeBoothSlot", false)),
+            partner = parsedPartner,
+        )
+    }
+
+    private fun parsePoll(obj: JSONObject): PollItem {
+        val myOptionId = obj.firstStr("user_vote_option_id", "my_option_id", "myOptionId").takeIf { it.isNotBlank() }
+        val myOptionIds = obj.strList("my_option_ids", "myOptionIds")
+        val options = (obj.optJSONArray("options") ?: JSONArray()).objects().map { opt ->
+            val optId = opt.str("id")
+            val rawPct = if (opt.has("percentage") && !opt.isNull("percentage")) {
+                kotlin.math.round(opt.optDouble("percentage", 0.0)).toInt()
+            } else {
+                opt.optInt("percent", 0)
+            }
+            PollOption(
+                id = optId,
+                text = opt.firstStr("text", "label", "title"),
+                imageUrl = absoluteMedia(opt.firstStr("image_url", "imageUrl")),
+                votes = opt.optInt("votes", opt.optInt("count", 0)),
+                percent = rawPct,
+                selected = opt.optBoolean("selected", optId == myOptionId || optId in myOptionIds),
+            )
+        }
+        val rawStatus = obj.str("status")
+        val effectiveStatus = when {
+            rawStatus == "closed" -> "closed"
+            myOptionId != null || myOptionIds.isNotEmpty() -> "completed"
+            rawStatus.isNotBlank() -> rawStatus
+            else -> "available"
+        }
+        return PollItem(
+            id = obj.str("id"),
+            title = obj.firstStr("question", "title"),
+            description = obj.str("description"),
+            sessionId = obj.firstStr("session_id", "sessionId"),
+            status = effectiveStatus,
+            kind = obj.str("kind").ifBlank { "single" },
+            options = options,
+            totalVotes = obj.optInt("total_votes", obj.optInt("totalVotes", options.sumOf { it.votes })),
+            myOptionId = myOptionId,
+            myOptionIds = myOptionIds,
+            allowsMultiple = obj.optBoolean("allows_multiple", obj.optBoolean("allowsMultiple", false)),
+            showResults = obj.optBoolean("show_results", obj.optBoolean("showResults", true)),
+            expiresAt = obj.firstStr("expires_at", "expiresAt"),
+            createdAt = obj.firstStr("created_at", "createdAt"),
+        )
+    }
+
+    private fun parseSessionQa(obj: JSONObject, fallbackSessionId: String): SessionQaItem = SessionQaItem(
+        id = obj.str("id"),
+        sessionId = obj.firstStr("session_id", "sessionId").ifBlank { fallbackSessionId },
+        personId = obj.firstStr("person_id", "personId"),
+        authorName = obj.firstStr("author_name", "authorName", "sender_name"),
+        authorAvatarUrl = absoluteMedia(obj.firstStr("author_avatar_url", "authorAvatarUrl")),
+        text = obj.str("text"),
+        anonymous = obj.optBoolean("anonymous", false),
+        upvotes = obj.optInt("upvotes", obj.optInt("likes", 0)),
+        upvoted = obj.optBoolean("user_upvoted", obj.optBoolean("upvoted", obj.optBoolean("liked", false))),
+        status = obj.str("status").ifBlank { "published" },
+        answer = obj.str("answer"),
+        answeredBy = obj.firstStr("answered_by", "answeredBy"),
+        createdAt = obj.firstStr("created_at", "createdAt"),
+        updatedAt = obj.firstStr("updated_at", "updatedAt"),
+    )
+
+    private fun parseSessionRating(obj: JSONObject, fallbackSessionId: String): SessionRatingSummary {
+        val rawValue = when {
+            obj.has("user_rating") && !obj.isNull("user_rating") -> obj.optInt("user_rating")
+            obj.has("my_stars") && !obj.isNull("my_stars") -> obj.optInt("my_stars")
+            obj.has("stars") && !obj.isNull("stars") -> obj.optInt("stars")
+            obj.has("value") && !obj.isNull("value") -> obj.optInt("value")
+            else -> null
+        }
+        return SessionRatingSummary(
+            sessionId = obj.firstStr("session_id", "sessionId").ifBlank { fallbackSessionId },
+            myStars = rawValue?.takeIf { it in 1..5 },
+            myComment = obj.firstStr("user_comment", "my_comment", "comment"),
+            averageStars = obj.optDouble("average", obj.optDouble("avg", obj.optDouble("average_stars", rawValue?.toDouble() ?: 0.0))),
+            totalRatings = obj.optInt("count", obj.optInt("total_ratings", if (rawValue != null) 1 else 0)),
+            updatedAt = obj.firstStr("updated_at", "updatedAt"),
+        )
+    }
+
+    private fun parsePartnerRep(obj: JSONObject): PartnerRep = PartnerRep(
+        personId = obj.firstStr("person_id", "id"),
+        name = obj.str("name"),
+        position = obj.firstStr("position", "title"),
+        avatarUrl = absoluteMedia(obj.firstStr("avatar_url", "avatarUrl")),
+        specialty = obj.firstStr("specialty", "role", "track"),
+        availableNow = obj.optBoolean("available_now", obj.optBoolean("availableNow", true)),
+    )
+
+    private fun parsePartnerBooth(obj: JSONObject): PartnerBoothItem {
+        val rawBooth = obj.opt("booth_number")?.takeIf { it != JSONObject.NULL }?.toString().orEmpty()
+            .ifBlank { obj.firstStr("boothNumber", "booth") }
+        val reps = (obj.optJSONArray("reps") ?: obj.optJSONArray("representatives") ?: JSONArray())
+            .objects().map(::parsePartnerRep)
+        val tags = obj.strList("tags", "domain_tags").ifEmpty {
+            (obj.strList("modalities") + obj.strList("therapeutic_areas")).distinct()
+        }
+        return PartnerBoothItem(
+            id = obj.str("id"),
+            name = obj.firstStr("name", "title", "canonical_name"),
+            category = obj.str("category"),
+            orgType = obj.firstStr("org_type", "orgType", "tier"),
+            description = obj.firstStr("description", "summary"),
+            logoUrl = absoluteMedia(obj.firstStr("logo_url", "logoUrl", "imageURL", "image_url")),
+            coverUrl = absoluteMedia(obj.firstStr("cover_url", "coverUrl")),
+            websiteUrl = obj.firstStr("website", "website_url", "websiteUrl", "websiteURL", "sourceURL"),
+            boothNumber = rawBooth,
+            mapZoneId = obj.firstStr("map_zone_id", "mapZoneId", "stand_id", "floor2_place_id"),
+            tags = tags,
+            seekingTags = obj.strList("seeking_tags", "seekingTags"),
+            offeringTags = obj.strList("offering_tags", "offeringTags"),
+            representatives = reps,
+            sessionIds = obj.strList("session_ids", "sessionIds"),
+            bookmarked = obj.optBoolean("bookmarked", false),
+            bookingEnabled = obj.optBoolean("booking_enabled", obj.optBoolean("bookingEnabled", reps.isNotEmpty())),
+            availableSlots = obj.strList("available_slots", "availableSlots"),
+        )
+    }
+
+    private fun parsePartnerBookingAsMeeting(root: JSONObject, fallbackPartnerId: String): Meeting {
+        val direct = root.obj("meeting")
+        if (direct != null) return parseMeeting(direct)
+        val rep = root.obj("assigned_rep")
+        val boothNum = root.opt("booth_number")?.takeIf { it != JSONObject.NULL }?.toString().orEmpty()
+        val partnerName = root.str("partner_name")
+        val location = buildString {
+            if (partnerName.isNotBlank()) append(partnerName)
+            if (boothNum.isNotBlank()) {
+                if (isNotEmpty()) append(", ")
+                append("стенд $boothNum")
+            }
+        }.ifBlank { root.str("location") }
+        val repNote = rep?.str("name").orEmpty().takeIf { it.isNotBlank() }?.let { "Представитель: $it" }.orEmpty()
+        return Meeting(
+            id = root.str("id"),
+            ownerId = root.firstStr("person_id", "owner_id"),
+            personId = rep?.str("id").orEmpty().ifBlank { root.firstStr("partner_id").ifBlank { fallbackPartnerId } },
+            startsAt = root.firstStr("slot_start", "starts_at"),
+            location = location,
+            title = root.firstStr("topic", "title"),
+            status = when (val st = root.str("status")) {
+                "confirmed" -> "accepted"
+                "" -> "accepted"
+                else -> st
+            },
+            message = root.str("notes").ifBlank { repNote },
+        )
+    }
+
+    private fun parseQrBadge(obj: JSONObject): QrBadgePayload {
+        val userObj = obj.obj("user")
+        return QrBadgePayload(
+            token = obj.firstStr("token", "qr_payload", "qr_token", "code"),
+            personId = obj.firstStr("person_id", "personId").ifBlank { userObj?.str("id").orEmpty() },
+            fullName = obj.firstStr("full_name", "fullName", "name").ifBlank { userObj?.str("name").orEmpty() },
+            company = obj.str("company").ifBlank { userObj?.str("company").orEmpty() },
+            position = obj.str("position").ifBlank { userObj?.str("position").orEmpty() },
+            category = obj.str("category").ifBlank { userObj?.str("role").orEmpty() },
+            vcard = obj.firstStr("vcard", "vCard"),
+            deepLinkUrl = obj.firstStr("deep_link_url", "deepLinkUrl", "url"),
+            expiresAt = obj.firstStr("expires_at", "expiresAt"),
+            refreshedAt = obj.firstStr("issued_at", "refreshed_at", "refreshedAt"),
+        )
+    }
+
+    private fun parseQrScanResult(obj: JSONObject): QrScanResult {
+        val contactObj = obj.obj("contact") ?: obj.obj("person")
+        val parsedPerson = contactObj?.takeIf { it.str("id").isNotBlank() }?.let(::parsePerson)
+        val contextKind = obj.firstStr("context", "kind").ifBlank { "contact" }
+        val derivedStatus = obj.str("status").ifBlank {
+            when {
+                obj.optBoolean("checked_in", false) -> "checked_in"
+                obj.optBoolean("mutual", false) -> "contact_saved"
+                obj.optBoolean("ok", false) -> "ok"
+                else -> "invalid"
+            }
+        }
+        return QrScanResult(
+            status = derivedStatus,
+            kind = contextKind,
+            title = obj.str("title").ifBlank { parsedPerson?.name.orEmpty() },
+            message = obj.firstStr("message", "detail"),
+            personId = obj.firstStr("checked_in_person_id", "person_id", "personId").ifBlank { parsedPerson?.id.orEmpty() },
+            person = parsedPerson,
+            meetingId = obj.firstStr("meeting_id", "meetingId"),
+            sessionId = obj.firstStr("session_id", "sessionId"),
+            partnerId = obj.firstStr("booth_id", "partner_id", "partnerId"),
+            scoreDelta = obj.optInt("score_delta", obj.optInt("score", 0)),
+            scannedAt = obj.firstStr("exchanged_at", "checked_in_at", "scanned_at", "scannedAt"),
+        )
+    }
+
+    private fun parseQrContact(obj: JSONObject): QrContactItem = QrContactItem(
+        id = obj.str("id").ifBlank { obj.firstStr("person_id", "personId") },
+        personId = obj.firstStr("person_id", "personId", "id"),
+        name = obj.firstStr("name", "full_name"),
+        company = obj.str("company"),
+        position = obj.str("position"),
+        category = obj.firstStr("category", "role"),
+        avatarUrl = absoluteMedia(obj.firstStr("avatar_url", "avatarUrl")),
+        email = obj.str("email"),
+        phone = obj.str("phone"),
+        context = obj.str("context").ifBlank { "contact" },
+        note = obj.firstStr("note", "booth_id", "direction"),
+        scannedAt = obj.firstStr("exchanged_at", "scanned_at", "scannedAt", "created_at"),
+    )
+
+    private fun parseAvailabilitySlot(obj: JSONObject): AvailabilitySlot? {
+        val start = obj.str("start")
+        val end = obj.str("end")
+        if (start.isBlank() || end.isBlank()) return null
+        return AvailabilitySlot(
+            start = start,
+            end = end,
+            date = obj.str("date").ifBlank { start.take(10) },
+            available = obj.optBoolean("available", true),
+            label = obj.str("label"),
+        )
+    }
+
+    private fun parseEventComponent(obj: JSONObject): EventComponentFlag {
+        val cfg = obj.obj("config")
+        val key = obj.firstStr("key", "id")
+        return EventComponentFlag(
+            id = key,
+            title = obj.firstStr("title", "label", "labelRu")
+                .ifBlank { cfg?.firstStr("title", "label", "labelRu").orEmpty() }
+                .ifBlank { key },
+            subtitle = obj.str("subtitle").ifBlank { cfg?.str("subtitle").orEmpty() },
+            icon = obj.firstStr("icon", "drawable").ifBlank { cfg?.firstStr("icon", "drawable").orEmpty() },
+            enabled = obj.optBoolean("enabled", true),
+            badgeCount = obj.optInt("badge_count", obj.optInt("badgeCount", cfg?.optInt("badge_count", 0) ?: 0)),
+            order = obj.optInt("order", obj.optInt("sort_order", cfg?.optInt("order", 0) ?: 0)),
+            expiresAt = obj.firstStr("expires_at", "expiresAt").ifBlank { cfg?.firstStr("expires_at", "expiresAt").orEmpty() },
+        )
+    }
+
     companion object {
         private const val PREFS = "sirius_demo_session"
         private const val KEY_TOKEN = "api_token"
@@ -1465,6 +2676,10 @@ class AndroidAppRepository(context: Context) : AppRepository {
         private const val KEY_LAST_SYNC = "last_sync_at"
         private const val KEY_DEVICE_ID = "install_device_id"
         private const val KEY_APP_FOREGROUND = "app_foreground_active"
+        private const val META_API_BASE_URL = "ru.siriusbiotech.app.API_BASE_URL"
+        private const val DEFAULT_PRODUCTION_BASE_URL = "https://158.160.205.107"
+        private const val DEBUG_EMULATOR_BASE_URL = "http://10.0.2.2:8080"
+        private const val DEBUG_LOCALHOST_BASE_URL = "http://127.0.0.1:8080"
         private const val WORK_NAME_PERIODIC = "sirius_notification_poll_periodic"
         private const val WORK_NAME_IMMEDIATE = "sirius_notification_poll_immediate"
         private const val KEY_READ_NOTIFICATIONS_PREFIX = "read_notifications_"

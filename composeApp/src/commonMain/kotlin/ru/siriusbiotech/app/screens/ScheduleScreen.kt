@@ -770,6 +770,25 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
     val session = state.sessions.firstOrNull { it.id == sessionId }
     val favorite = sessionId in state.favoriteSessionIds
     val scheduled = session?.scheduled == true
+    LaunchedEffect(sessionId, state.isGuest) {
+        state.loadSessionEngagement(sessionId)
+    }
+    val ratingSummary = state.sessionRatingsMap[sessionId]
+    val qaItems = state.sessionQaMap[sessionId].orEmpty()
+    val mappedQuestions = remember(qaItems) {
+        qaItems.map { item ->
+            SessionQuestionUi(
+                id = item.id,
+                authorName = item.displayAuthor,
+                text = item.text,
+                createdAtLabel = item.createdAt.substringAfter('T', "").take(5).ifBlank { "Сегодня" },
+                upvotes = item.upvotes,
+                upvotedByMe = item.upvoted,
+                isAnonymous = item.anonymous,
+                answered = item.answer.isNotBlank() || item.status == "answered",
+            )
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -902,6 +921,18 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                     }
                 }
             }
+            Spacer(Modifier.height(20.dp))
+            SessionQaAndRatingSection(
+                sessionId = session.id,
+                initialRating = ratingSummary?.myStars ?: 0,
+                averageRating = ratingSummary?.takeIf { it.totalRatings > 0 }?.averageStars?.toFloat(),
+                ratingsCount = ratingSummary?.totalRatings ?: 0,
+                initialQuestions = mappedQuestions,
+                currentUserName = state.userName().ifBlank { "Вы" },
+                onSubmitRating = { sid, stars, comment -> state.rateSession(sid, stars, comment) },
+                onSubmitQuestion = { sid, text, anonymous -> state.postSessionQuestion(sid, text, anonymous) },
+                onToggleUpvote = { sid, questionId -> state.upvoteSessionQuestion(sid, questionId) },
+            )
             Spacer(Modifier.height(28.dp))
         }
     }

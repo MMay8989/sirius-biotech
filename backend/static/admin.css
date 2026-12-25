@@ -10,3 +10,111 @@ select{appearance:none;-webkit-appearance:none;padding-right:46px;background-ima
 
 /* Search inputs do not contain a leading icon. */
 input[type="search"],#search{padding-left:16px}
+
+/* Extended Biotech 2027 sections: Polls, Exhibitors (booths 9-31), and Feature Flags */
+.nav-divider{display:block;height:1px;background:var(--line);margin:8px 14px}
+.nav-icon{width:22px;height:22px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.is-locked{pointer-events:none;opacity:.6}
+
+.summary-strip{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 16px}
+.summary-chip{display:inline-flex;align-items:baseline;gap:8px;padding:9px 14px;border-radius:11px;background:var(--white);border:1px solid #e7e9f0;font-size:13px;color:var(--muted)}
+.summary-chip strong{font-size:15px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+
+.panel-card{background:var(--white);border:1px solid #e7e9f0;border-radius:14px;padding:24px;margin:0 0 18px;box-shadow:0 2px 4px #23395e03}
+.poll-create-head{margin-bottom:16px;flex-wrap:wrap}
+.poll-form{display:grid;gap:16px}
+.poll-form-grid{display:grid;grid-template-columns:minmax(0,1fr) 200px;gap:16px}
+.poll-form textarea{min-height:80px}
+.poll-options-fieldset{border:0;padding:0;margin:0;display:grid;gap:10px}
+.poll-options-fieldset legend{font-size:14px;font-weight:500;margin-bottom:6px;padding:0}
+.poll-options-editor{display:grid;gap:10px}
+.poll-option-row{display:flex;align-items:center;gap:10px}
+.poll-option-row input{margin-top:0;flex:1}
+.poll-option-row button{flex-shrink:0;min-height:48px;padding:10px 14px}
+.poll-options-fieldset>button{justify-self:start}
+.poll-form-actions{display:flex;justify-content:flex-start;gap:12px}
+
+.poll-card{flex-direction:column;gap:14px}
+.poll-card .record-body{width:100%}
+.poll-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.poll-header h2{margin-bottom:4px;flex:1;min-width:220px}
+.poll-badges{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.poll-badges .badge{margin-top:0}
+.poll-desc{font-size:14px;color:var(--muted);margin-top:8px}
+.poll-options{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:12px}
+.poll-option-item{display:grid;gap:6px}
+.poll-option-meta{display:flex;justify-content:space-between;align-items:baseline;gap:14px;font-size:14px}
+.poll-option-label{color:var(--ink);overflow-wrap:anywhere}
+.poll-option-stat{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+progress.poll-bar{appearance:none;-webkit-appearance:none;display:block;width:100%;height:10px;border:0;border-radius:999px;background:#e9edf6;overflow:hidden}
+progress.poll-bar::-webkit-progress-bar{background:#e9edf6;border-radius:999px}
+progress.poll-bar::-webkit-progress-value{background:var(--blue);border-radius:999px}
+progress.poll-bar::-moz-progress-bar{background:var(--blue);border-radius:999px}
+
+.table-wrap{background:var(--white);border:1px solid #e7e9f0;border-radius:14px;overflow-x:auto;box-shadow:0 2px 4px #23395e03}
+.admin-table{width:100%;border-collapse:collapse;font-size:14px;min-width:760px}
+.admin-table th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--muted);font-weight:600;padding:14px 16px;border-bottom:1px solid var(--line);background:#f7f8fc;white-space:nowrap}
+.admin-table td{padding:15px 16px;border-bottom:1px solid #eef0f6;vertical-align:top}
+.admin-table tbody tr:last-child td{border-bottom:0}
+.admin-table tbody tr:hover{background:#fafbfe}
+.booth-cell{white-space:nowrap}
+.booth-pill{display:inline-flex;align-items:center;justify-content:center;min-width:56px;padding:5px 10px;border-radius:9px;background:#eaf0ff;color:#214bc5;font-weight:600;font-variant-numeric:tabular-nums;font-size:13px}
+.booth-place-id{display:block;margin-top:4px;font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.partner-name-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.partner-name{font-weight:600;color:var(--ink);font-size:15px}
+.partner-desc{margin-top:5px;font-size:13px;color:var(--muted);line-height:1.5}
+.partner-link{display:inline-block;margin-top:4px;font-size:12px;text-decoration:none}
+.partner-link:hover{text-decoration:underline}
+.badge.tier-platinum{background:#eae6ff;color:#4731a6}
+.badge.tier-gold{background:#fdf3dc;color:#8a5a00}
+.badge.tier-silver{background:#eef1f6;color:#4c596b}
+.badge.tier-media{background:#e7f3fb;color:#1d5f8a}
+.badge.tier-standard{background:#eff1f6;color:#536074}
+.partner-name-row .badge,.category-cell .badge{margin-top:0}
+.specialty-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.specialty-chip{display:inline-block;font-size:11px;font-weight:600;padding:2px 7px;border-radius:6px;background:#f0f3f9;color:#314d80}
+.reps-disclosure{margin-top:8px}
+.reps-disclosure summary{cursor:pointer;font-size:12px;color:var(--blue);font-weight:500;list-style:none}
+.reps-disclosure summary::-webkit-details-marker{display:none}
+.reps-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
+.reps-list li{font-size:12px;line-height:1.45;color:var(--ink);padding:6px 8px;border-radius:8px;background:#f7f8fc}
+.reps-list .rep-meta{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.booking-count-cell{white-space:nowrap}
+.booking-count-main{font-size:15px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.booking-count-sub{display:block;font-size:12px;color:var(--muted);margin-top:3px;font-variant-numeric:tabular-nums}
+
+.component-group-heading{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--muted);font-weight:600;margin:8px 0 2px}
+.components-grid{display:grid;gap:10px}
+.component-card{align-items:center;padding:18px 22px}
+.component-card.is-readonly{background:#fafbfd}
+.component-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.component-title-row h2{margin:0;font-size:16px}
+.component-key{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:#eff2f8;color:#364762;padding:2px 8px;border-radius:6px}
+.component-desc{font-size:13px;color:var(--muted);margin-top:5px}
+.toggle-control{display:flex;align-items:center;gap:12px;flex-shrink:0}
+.toggle-state{font-size:12px;font-weight:600;color:var(--muted);min-width:74px;text-align:right}
+.toggle-state.is-on{color:#286648}
+.toggle-switch{position:relative;display:inline-flex;align-items:center;width:48px;height:28px;cursor:pointer;margin:0}
+.toggle-switch input{position:absolute;inset:0;width:48px;height:28px;min-height:0;margin:0;padding:0;opacity:0;cursor:pointer}
+.toggle-track{width:48px;height:28px;border-radius:999px;background:#cbd3e2;padding:3px;display:inline-flex;align-items:center;transition:background .18s ease}
+.toggle-thumb{width:22px;height:22px;border-radius:50%;background:var(--white);box-shadow:0 1px 3px #17294430;transition:transform .18s ease}
+.toggle-switch input:checked+.toggle-track{background:var(--blue)}
+.toggle-switch input:checked+.toggle-track .toggle-thumb{transform:translateX(20px)}
+.toggle-switch input:focus-visible+.toggle-track{outline:3px solid #2353d5;outline-offset:3px}
+.toggle-switch input:disabled,.toggle-switch input:disabled+.toggle-track{opacity:.55;cursor:default}
+
+.api-auth-card{max-width:520px;margin:0 auto;text-align:left}
+.api-auth-card h2{margin-bottom:8px}
+.api-auth-card p{color:var(--muted);font-size:14px;margin-bottom:14px}
+.api-auth-form{display:grid;gap:12px}
+.api-auth-form button{justify-self:start}
+
+@media(max-width:720px){
+  .nav-divider{display:none}
+  .nav-icon{width:18px;height:18px}
+  .poll-form-grid{grid-template-columns:1fr}
+  .panel-card{padding:18px}
+  .component-card{align-items:flex-start}
+  .toggle-control{width:100%;justify-content:space-between}
+  .toggle-state{text-align:left}
+}

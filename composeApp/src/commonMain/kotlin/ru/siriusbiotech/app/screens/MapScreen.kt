@@ -1,23 +1,12 @@
 package ru.siriusbiotech.app.screens
 
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,255 +24,128 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import ru.siriusbiotech.app.AppFontFamily
+import ru.siriusbiotech.app.NativeNavigatorMapView
+import ru.siriusbiotech.app.NavigatorCameraAction
+import ru.siriusbiotech.app.NavigatorCameraCommand
 import ru.siriusbiotech.app.data.AppState
-import ru.siriusbiotech.app.data.MapPoint
-import ru.siriusbiotech.app.data.MapTable
+import ru.siriusbiotech.app.data.MapFocusRequest
 import ru.siriusbiotech.app.data.MapVenueData
 import ru.siriusbiotech.app.data.MapZone
-import ru.siriusbiotech.app.data.SessionItem
-import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.PillButton
 import ru.siriusbiotech.app.design.SearchField
+import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
-import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireText
-import ru.siriusbiotech.app.rememberMapBaseBitmap
 
-private data class MapRect(val left: Float, val top: Float, val width: Float, val height: Float)
+private data class MapCategoryTab(
+    val key: String?,
+    val label: String,
+)
 
-private fun fitScale(viewport: IntSize, bitmap: ImageBitmap): Float {
-    if (viewport.width <= 0 || viewport.height <= 0 || bitmap.width <= 0 || bitmap.height <= 0) return 0f
-    return minOf(viewport.width.toFloat() / bitmap.width, viewport.height.toFloat() / bitmap.height) * 0.98f
-}
-
-private fun mapRect(
-    viewport: IntSize,
-    bitmap: ImageBitmap,
-    zoom: Float,
-    centerU: Float,
-    centerV: Float,
-): MapRect {
-    val fit = fitScale(viewport, bitmap)
-    val w = bitmap.width * fit * zoom
-    val h = bitmap.height * fit * zoom
-    return MapRect(
-        left = viewport.width / 2f - centerU * w,
-        top = viewport.height / 2f - centerV * h,
-        width = w,
-        height = h,
-    )
-}
-
-private fun rotateAround(point: Offset, degrees: Float, pivot: Offset): Offset {
-    if (degrees == 0f) return point
-    val rad = degrees * (kotlin.math.PI / 180.0)
-    val c = kotlin.math.cos(rad).toFloat()
-    val s = kotlin.math.sin(rad).toFloat()
-    val dx = point.x - pivot.x
-    val dy = point.y - pivot.y
-    return Offset(pivot.x + dx * c - dy * s, pivot.y + dx * s + dy * c)
-}
-
-private fun normalizeRotation(degrees: Float): Float {
-    var value = degrees % 360f
-    if (value > 180f) value -= 360f
-    if (value < -180f) value += 360f
-    return value
-}
-
-private fun clampCenter(
-    u: Float,
-    v: Float,
-    zoom: Float,
-    viewport: IntSize,
-    bitmap: ImageBitmap,
-): Pair<Float, Float> {
-    val fit = fitScale(viewport, bitmap)
-    if (fit <= 0f) return 0.5f to 0.5f
-    val mapW = bitmap.width * fit * zoom
-    val mapH = bitmap.height * fit * zoom
-    val minVisibleX = if (mapW <= viewport.width * 1.02f) mapW * 0.62f else viewport.width * 0.30f
-    val minVisibleY = if (mapH <= viewport.height * 1.02f) mapH * 0.55f else viewport.height * 0.30f
-    val minU = (minVisibleX - viewport.width / 2f) / mapW
-    val maxU = 1f + (viewport.width / 2f - minVisibleX) / mapW
-    val minV = (minVisibleY - viewport.height / 2f) / mapH
-    val maxV = 1f + (viewport.height / 2f - minVisibleY) / mapH
-    return u.coerceIn(minOf(minU, maxU), maxOf(minU, maxU)) to v.coerceIn(minOf(minV, maxV), maxOf(minV, maxV))
-}
-
-private fun centerForTarget(
-    point: MapPoint,
-    zoom: Float,
-    viewport: IntSize,
-    bitmap: ImageBitmap,
-    targetX: Float,
-    targetY: Float,
-): Pair<Float, Float> {
-    val fit = fitScale(viewport, bitmap)
-    if (fit <= 0f) return 0.5f to 0.5f
-    val mapW = bitmap.width * fit * zoom
-    val mapH = bitmap.height * fit * zoom
-    val rawU = point.x + (viewport.width / 2f - targetX) / mapW
-    val rawV = point.y + (viewport.height / 2f - targetY) / mapH
-    return clampCenter(rawU, rawV, zoom, viewport, bitmap)
-}
-
-private fun zoomForZone(zone: MapZone): Float = when (zone.category) {
-    "hall" -> if (zone.id == "atom" || zone.id == "plenary") 1.8f else 2.0f
-    "partner" -> 2.05f
-    "stand", "entrance" -> 2.4f
-    else -> 2.25f
-}
-
-private fun pointInPolygon(x: Float, y: Float, points: List<MapPoint>): Boolean {
-    if (points.size < 3) return false
-    var inside = false
-    var j = points.lastIndex
-    for (i in points.indices) {
-        val pi = points[i]
-        val pj = points[j]
-        val intersect = ((pi.y > y) != (pj.y > y)) &&
-            (x < (pj.x - pi.x) * (y - pi.y) / ((pj.y - pi.y).takeIf { it != 0f } ?: 0.00001f) + pi.x)
-        if (intersect) inside = !inside
-        j = i
-    }
-    return inside
-}
-
-private fun polygonArea(points: List<MapPoint>): Float {
-    var sum = 0f
-    for (i in points.indices) {
-        val a = points[i]
-        val b = points[(i + 1) % points.size]
-        sum += a.x * b.y - b.x * a.y
-    }
-    return kotlin.math.abs(sum) / 2f
-}
-
-private data class MapHit(val zone: MapZone)
-
-private fun hitTest(
-    x: Float,
-    y: Float,
-    viewport: IntSize,
-    bitmap: ImageBitmap,
-    zoom: Float,
-    centerU: Float,
-    centerV: Float,
-    pointRadiusPx: Float,
-    rotation: Float = 0f,
-): MapHit? {
-    val rect = mapRect(viewport, bitmap, zoom, centerU, centerV)
-    if (rect.width <= 0f || rect.height <= 0f) return null
-    val pivot = Offset(viewport.width / 2f, viewport.height / 2f)
-    val local = rotateAround(Offset(x, y), -rotation, pivot)
-    val u = (local.x - rect.left) / rect.width
-    val v = (local.y - rect.top) / rect.height
-    if (u !in 0f..1f || v !in 0f..1f) return null
-
-    val pointZones = MapVenueData.allZones.filter { it.point != null }
-    var bestPoint: Pair<MapZone, Float>? = null
-    pointZones.forEach { zone ->
-        val p = zone.point ?: return@forEach
-        val dx = (p.x - u) * rect.width
-        val dy = (p.y - v) * rect.height
-        val dist = dx * dx + dy * dy
-        if (dist <= pointRadiusPx * pointRadiusPx && (bestPoint == null || dist < bestPoint!!.second)) {
-            bestPoint = zone to dist
-        }
-    }
-    if (bestPoint != null) return MapHit(bestPoint!!.first)
-
-    return MapVenueData.allZones
-        .map { zone -> zone to zone.highlightShapes.sumOf { polygonArea(it).toDouble() }.toFloat() }
-        .filter { (zone, _) -> zone.highlightShapes.any { pointInPolygon(u, v, it) } }
-        .minByOrNull { it.second }
-        ?.let { MapHit(it.first) }
-}
+private val MAP_CATEGORIES = listOf(
+    MapCategoryTab(null, "Все"),
+    MapCategoryTab("hall", "Залы"),
+    MapCategoryTab("stand", "Стенды 9–31"),
+    MapCategoryTab("service", "Сервисы"),
+)
 
 @Composable
-fun MapScreen(state: AppState) {
-    val bitmap = rememberMapBaseBitmap()
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val textMeasurer = rememberTextMeasurer()
+fun MapScreen(
+    state: AppState,
+    initialPoiId: String? = null,
+) {
     var query by rememberSaveable { mutableStateOf("") }
+    var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var legendOpen by rememberSaveable { mutableStateOf(false) }
     var legendQuery by rememberSaveable { mutableStateOf("") }
-    var viewport by remember { mutableStateOf(IntSize.Zero) }
-    val zoom = remember { mutableFloatStateOf(1f) }
-    val centerU = remember { mutableFloatStateOf(0.5f) }
-    val centerV = remember { mutableFloatStateOf(0.5f) }
-    val rotation = remember { mutableFloatStateOf(0f) }
-    var selectedZoneId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedZoneId by rememberSaveable { mutableStateOf<String?>(initialPoiId?.let(MapVenueData::canonicalId)) }
     var selectedTable by rememberSaveable { mutableStateOf<Int?>(null) }
-    var cardHeightPx by remember { mutableStateOf(0) }
-    var cameraRequest by remember { mutableStateOf(0) }
-    var lastCameraKey by remember { mutableStateOf("") }
+
+    // A* routing state (Floor 2 nav2.u16)
+    var routeFromId by rememberSaveable { mutableStateOf<String?>(null) }
+    var routeToId by rememberSaveable { mutableStateOf<String?>(null) }
+    var routeDistanceMeters by rememberSaveable { mutableStateOf<Int?>(null) }
+    var routeEtaMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    var routeComputing by remember { mutableStateOf(false) }
+
+    // Camera command channel for zoom/recenter buttons
+    var cameraNonce by remember { mutableLongStateOf(0L) }
+    var cameraCommand by remember { mutableStateOf<NavigatorCameraCommand?>(null) }
+
     val focus = state.mapFocus
-    val pulse by rememberInfiniteTransition(label = "mapPulse").animateFloat(
-        initialValue = 0.24f,
-        targetValue = 0.58f,
-        animationSpec = infiniteRepeatable(animation = tween(850), repeatMode = RepeatMode.Reverse),
-        label = "mapPulseAlpha",
-    )
     val selectedZone = selectedZoneId?.let(MapVenueData::zoneById)
-    val pointRadius = with(density) { 25.dp.toPx() }
+
+    fun issueCamera(action: NavigatorCameraAction) {
+        cameraNonce += 1L
+        cameraCommand = NavigatorCameraCommand(action, cameraNonce)
+    }
+
+    fun clearRoute() {
+        routeFromId = null
+        routeToId = null
+        routeDistanceMeters = null
+        routeEtaMinutes = null
+        routeComputing = false
+    }
+
+    fun startRoute(fromEntranceId: String, toZoneId: String) {
+        val canonicalTo = MapVenueData.canonicalId(toZoneId)
+        val canonicalFrom = MapVenueData.canonicalId(fromEntranceId)
+        if (canonicalFrom == canonicalTo) {
+            routeFromId = canonicalFrom
+            routeToId = canonicalTo
+            routeDistanceMeters = 0
+            routeEtaMinutes = 0
+            routeComputing = false
+            return
+        }
+        routeFromId = canonicalFrom
+        routeToId = canonicalTo
+        routeDistanceMeters = null
+        routeEtaMinutes = null
+        routeComputing = true
+    }
 
     fun selectZone(zone: MapZone) {
         selectedZoneId = zone.id
         selectedTable = null
-        cameraRequest += 1
+        if (routeToId != null && routeToId != zone.id) {
+            clearRoute()
+        }
     }
 
     fun closeSelection() {
         selectedZoneId = null
         selectedTable = null
-        cardHeightPx = 0
+        clearRoute()
+    }
+
+    LaunchedEffect(initialPoiId) {
+        val id = initialPoiId ?: return@LaunchedEffect
+        val zone = MapVenueData.zoneById(id) ?: return@LaunchedEffect
+        selectedZoneId = zone.id
     }
 
     LaunchedEffect(focus?.nonce) {
@@ -291,293 +153,312 @@ fun MapScreen(state: AppState) {
         val zone = MapVenueData.zoneById(target.zoneId) ?: return@LaunchedEffect
         selectedZoneId = zone.id
         selectedTable = target.tableNumber
-        cameraRequest += 1
+        clearRoute()
     }
 
-    val cardTopPx = if (cardHeightPx > 0 && viewport.height > 0) {
-        (viewport.height - cardHeightPx - with(density) { 10.dp.toPx() }).coerceAtLeast(0f)
-    } else 0f
-
-    LaunchedEffect(selectedZoneId, selectedTable, cameraRequest, cardTopPx, viewport, bitmap) {
-        val zone = selectedZoneId?.let(MapVenueData::zoneById) ?: return@LaunchedEffect
-        val bmp = bitmap ?: return@LaunchedEffect
-        if (viewport.width <= 0 || viewport.height <= 0 || cardTopPx <= 0f) return@LaunchedEffect
-        val key = "$selectedZoneId:$selectedTable:$cameraRequest:${cardTopPx.toInt()}:${viewport.width}x${viewport.height}"
-        if (key == lastCameraKey) return@LaunchedEffect
-        lastCameraKey = key
-        val targetZoom = zoomForZone(zone)
-        val targetY = (cardTopPx * 0.5f).coerceAtLeast(36f)
-        val (targetU, targetV) = centerForTarget(
-            point = zone.center,
-            zoom = targetZoom,
-            viewport = viewport,
-            bitmap = bmp,
-            targetX = viewport.width / 2f,
-            targetY = targetY,
-        )
-        coroutineScope {
-            launch {
-                animate(zoom.floatValue, targetZoom, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    zoom.floatValue = value
-                }
-            }
-            launch {
-                animate(centerU.floatValue, targetU, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    centerU.floatValue = value
-                }
-            }
-            launch {
-                animate(centerV.floatValue, targetV, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    centerV.floatValue = value
-                }
-            }
-            launch {
-                animate(rotation.floatValue, 0f, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    rotation.floatValue = value
-                }
-            }
-        }
-    }
-
-    val searchMatches = remember(query) {
+    val searchMatches = remember(query, categoryFilter) {
         val q = query.trim()
         if (q.isBlank()) emptyList()
         else MapVenueData.allZones.filter { zone ->
-            zone.name.contains(q, ignoreCase = true) ||
+            val matchesQuery = zone.name.contains(q, ignoreCase = true) ||
                 zone.aliases.any { it.contains(q, ignoreCase = true) } ||
                 zone.number?.toString() == q ||
                 zone.description.contains(q, ignoreCase = true)
-        }.take(6)
+            val matchesCat = when (categoryFilter) {
+                null -> true
+                "hall" -> zone.category == "hall"
+                "stand" -> zone.category == "stand"
+                "service" -> zone.category != "hall" && zone.category != "stand"
+                else -> true
+            }
+            matchesQuery && matchesCat
+        }.take(7)
     }
 
     Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
         SharedHeader(state)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SearchField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = "Поиск по карте",
-                modifier = Modifier.weight(1f),
-            )
-            PillButton(
-                text = "Легенда",
-                onClick = { legendOpen = true },
-                primary = false,
-                height = 48.dp,
-                horizontalPadding = 12.dp,
-                fontSize = 12.sp,
-            )
-        }
+
+        // Full-screen interactive vector Navigator map with sleek Sirius.Biotech overlays
         Box(
-            Modifier
+            modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .clipToBounds(),
         ) {
-            if (bitmap == null) {
-                WireText(
-                    "Карта недоступна",
-                    size = 15.sp,
-                    lineHeight = 19.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            } else {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onSizeChanged { viewport = it }
-                        .pointerInput(viewport, bitmap) {
-                            detectTapGestures(
-                                onTap = { pos ->
-                                    val hit = hitTest(
-                                        pos.x, pos.y, viewport, bitmap,
-                                        zoom.floatValue, centerU.floatValue, centerV.floatValue,
-                                        pointRadius, rotation.floatValue,
-                                    )
-                                    if (hit != null) selectZone(hit.zone) else closeSelection()
-                                },
-                                onDoubleTap = { pos ->
-                                    val rect = mapRect(viewport, bitmap, zoom.floatValue, centerU.floatValue, centerV.floatValue)
-                                    if (rect.width <= 0f) return@detectTapGestures
-                                    val pivot = Offset(viewport.width / 2f, viewport.height / 2f)
-                                    val local = rotateAround(pos, -rotation.floatValue, pivot)
-                                    val u = ((local.x - rect.left) / rect.width).coerceIn(0f, 1f)
-                                    val v = ((local.y - rect.top) / rect.height).coerceIn(0f, 1f)
-                                    val target = if (zoom.floatValue < 1.5f) 2.0f else 1f
-                                    val (cu, cv) = if (target > 1f) {
-                                        clampCenter(u, v, target, viewport, bitmap)
-                                    } else 0.5f to 0.5f
-                                    zoom.floatValue = target
-                                    centerU.floatValue = cu
-                                    centerV.floatValue = cv
-                                    if (target == 1f) rotation.floatValue = 0f
-                                },
-                            )
-                        }
-                        .pointerInput(viewport, bitmap) {
-                            detectTransformGestures { _, pan, gestureZoom, gestureRotation ->
-                                val fit = fitScale(viewport, bitmap)
-                                if (fit <= 0f) return@detectTransformGestures
-                                val oldZoom = zoom.floatValue
-                                val mapW = bitmap.width * fit * oldZoom
-                                val mapH = bitmap.height * fit * oldZoom
-                                val newZoom = (oldZoom * gestureZoom).coerceIn(1f, 4f)
-                                val oldRotation = rotation.floatValue
-                                val rad = oldRotation * (kotlin.math.PI / 180.0)
-                                val c = kotlin.math.cos(rad).toFloat()
-                                val s = kotlin.math.sin(rad).toFloat()
-                                val localPanX = pan.x * c + pan.y * s
-                                val localPanY = -pan.x * s + pan.y * c
-                                val rawU = centerU.floatValue - localPanX / mapW
-                                val rawV = centerV.floatValue - localPanY / mapH
-                                val (cu, cv) = clampCenter(rawU, rawV, newZoom, viewport, bitmap)
-                                zoom.floatValue = newZoom
-                                centerU.floatValue = cu
-                                centerV.floatValue = cv
-                                rotation.floatValue = normalizeRotation(oldRotation + gestureRotation)
-                            }
-                        },
-                ) {
-                    val rect = mapRect(viewport, bitmap, zoom.floatValue, centerU.floatValue, centerV.floatValue)
-                    if (rect.width <= 0f || rect.height <= 0f) return@Canvas
-                    val pivot = Offset(size.width / 2f, size.height / 2f)
-                    withTransform({
-                        rotate(degrees = rotation.floatValue, pivot = pivot)
-                    }) {
-                        drawImage(
-                            image = bitmap,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(bitmap.width, bitmap.height),
-                            dstOffset = IntOffset(rect.left.toInt(), rect.top.toInt()),
-                            dstSize = IntSize(rect.width.toInt(), rect.height.toInt()),
-                            filterQuality = FilterQuality.High,
-                        )
-                        fun screen(p: MapPoint) = Offset(rect.left + p.x * rect.width, rect.top + p.y * rect.height)
-
-                        val zoneToDraw = selectedZone
-                        if (zoneToDraw != null) {
-                            val highlight = SiriusColors.Teal
-                            if (zoneToDraw.highlightShapes.isNotEmpty()) {
-                                zoneToDraw.highlightShapes.forEach { shape ->
-                                    val path = Path()
-                                    shape.forEachIndexed { index, point ->
-                                        val sp = screen(point)
-                                        if (index == 0) path.moveTo(sp.x, sp.y) else path.lineTo(sp.x, sp.y)
-                                    }
-                                    path.close()
-                                    drawPath(path, color = highlight.copy(alpha = 0.15f + pulse * 0.13f))
-                                    drawPath(
-                                        path,
-                                        color = Color.White.copy(alpha = 0.92f),
-                                        style = Stroke(width = with(density) { 5.5.dp.toPx() }, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
-                                    )
-                                    drawPath(
-                                        path,
-                                        color = highlight,
-                                        style = Stroke(width = with(density) { 3.dp.toPx() }, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
-                                    )
-                                }
-                            } else {
-                                val p = zoneToDraw.center
-                                val sp = screen(p)
-                                val r = with(density) { 19.dp.toPx() }
-                                drawCircle(highlight.copy(alpha = 0.17f + pulse * 0.12f), radius = r, center = sp)
-                                drawCircle(Color.White.copy(alpha = 0.92f), radius = r, center = sp, style = Stroke(with(density) { 5.5.dp.toPx() }))
-                                drawCircle(highlight, radius = r, center = sp, style = Stroke(with(density) { 3.dp.toPx() }))
-                            }
-                        }
+            NativeNavigatorMapView(
+                selectedPoiId = selectedZoneId,
+                routeFromId = routeFromId,
+                routeToId = routeToId,
+                onPoiSelected = { poiId ->
+                    val zone = MapVenueData.zoneById(poiId)
+                    if (zone != null) {
+                        query = ""
+                        selectZone(zone)
                     }
-                }
-            }
+                },
+                onRouteComputed = { distanceMeters, etaMinutes ->
+                    routeDistanceMeters = distanceMeters
+                    routeEtaMinutes = etaMinutes
+                    routeComputing = false
+                },
+                modifier = Modifier.fillMaxSize(),
+                categoryFilter = categoryFilter,
+                cameraCommand = cameraCommand,
+                onEmptyTap = {
+                    if (routeToId == null) {
+                        closeSelection()
+                    }
+                },
+            )
 
-            if (query.isNotBlank() && searchMatches.isNotEmpty()) {
-                AppCard(
-                    modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 17.dp, vertical = 8.dp),
-                    padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            // Top floating search bar + category filter chips + live A* route banner
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    searchMatches.forEach { zone ->
-                        Row(
+                    SearchField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "Зал, стенд 9–31 или сервис",
+                        modifier = Modifier
+                            .weight(1f)
+                            .shadow(4.dp, SiriusShape),
+                        minHeight = 46.dp,
+                    )
+                    PillButton(
+                        text = "Легенда",
+                        onClick = { legendOpen = true },
+                        primary = false,
+                        height = 46.dp,
+                        horizontalPadding = 12.dp,
+                        fontSize = 12.sp,
+                        modifier = Modifier.shadow(4.dp, SiriusShape),
+                    )
+                }
+
+                // Category chips: Все, Залы, Стенды 9–31, Сервисы
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MAP_CATEGORIES.forEach { tab ->
+                        val active = categoryFilter == tab.key
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(SiriusShape)
+                                .shadow(2.dp, RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(if (active) SiriusColors.TealDark else SiriusColors.Surface.copy(alpha = 0.96f))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (active) SiriusColors.TealDark else SiriusColors.LineStrong,
+                                    shape = RoundedCornerShape(20.dp),
+                                )
                                 .clickable {
-                                    query = ""
-                                    selectZone(zone)
+                                    categoryFilter = if (active && tab.key != null) null else tab.key
                                 }
-                                .padding(horizontal = 6.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .padding(horizontal = 13.dp, vertical = 7.dp),
                         ) {
                             WireText(
-                                text = (zone.number?.let { "$it, " } ?: "") + zone.name,
-                                size = 13.5.sp,
-                                lineHeight = 17.sp,
+                                text = tab.label,
+                                size = 12.sp,
+                                lineHeight = 15.sp,
                                 weight = FontWeight.SemiBold,
-                                color = SiriusColors.Ink,
+                                color = if (active) Color.White else SiriusColors.Ink,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                softWrap = false,
                             )
-                            WireText("→", size = 13.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+                        }
+                    }
+
+                    // Floor-2 badge pill
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(SiriusColors.TealTint.copy(alpha = 0.96f))
+                            .border(1.dp, SiriusColors.Teal.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        WireText(
+                            text = "2 этаж",
+                            size = 11.5.sp,
+                            lineHeight = 14.sp,
+                            weight = FontWeight.Bold,
+                            color = SiriusColors.TealDeep,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                // Live A* route summary bar when routing is active
+                val activeToZone = routeToId?.let(MapVenueData::zoneById)
+                val activeFromZone = routeFromId?.let(MapVenueData::zoneById)
+                if (activeToZone != null && activeFromZone != null && query.isBlank()) {
+                    AppCard(
+                        modifier = Modifier.shadow(5.dp, SiriusShape),
+                        padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                        background = SiriusColors.Surface.copy(alpha = 0.98f),
+                        borderColor = SiriusColors.Teal,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                WireText(
+                                    text = "${activeFromZone.name} → ${activeToZone.name}",
+                                    size = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    weight = FontWeight.Bold,
+                                    color = SiriusColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val metricText = when {
+                                    routeComputing -> "Строим маршрут по 2 этажу…"
+                                    routeDistanceMeters != null && routeEtaMinutes != null ->
+                                        "${routeDistanceMeters} м · ~${routeEtaMinutes} мин пешком"
+                                    else -> "Маршрут по 2 этажу"
+                                }
+                                WireText(
+                                    text = metricText,
+                                    size = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                    weight = FontWeight.SemiBold,
+                                    color = SiriusColors.TealDark,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            CloseButton(onClick = { clearRoute() })
+                        }
+                    }
+                }
+
+                // Search suggestions dropdown
+                if (query.isNotBlank() && searchMatches.isNotEmpty()) {
+                    AppCard(
+                        modifier = Modifier.shadow(6.dp, SiriusShape),
+                        padding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        background = SiriusColors.Surface.copy(alpha = 0.98f),
+                    ) {
+                        searchMatches.forEach { zone ->
+                            val meta = MapVenueData.poiMetaById(zone.id)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(SiriusShape)
+                                    .clickable {
+                                        query = ""
+                                        selectZone(zone)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (zone.number != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(SiriusShape)
+                                            .background(SiriusColors.TealTint),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        WireText(
+                                            text = zone.number.toString(),
+                                            size = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            weight = FontWeight.Bold,
+                                            color = SiriusColors.TealDark,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    WireText(
+                                        text = zone.name,
+                                        size = 13.5.sp,
+                                        lineHeight = 17.sp,
+                                        weight = FontWeight.SemiBold,
+                                        color = SiriusColors.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (meta != null && meta.subtitle.isNotBlank()) {
+                                        WireText(
+                                            text = meta.subtitle,
+                                            size = 11.sp,
+                                            lineHeight = 14.sp,
+                                            color = SiriusColors.Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                WireText("→", size = 13.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+                            }
                         }
                     }
                 }
             }
 
+            // Right-side Zoom & Recenter controls
             Column(
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                MapControlButton("+") {
-                    val target = (zoom.floatValue * 1.35f).coerceAtMost(4f)
-                    zoom.floatValue = target
-                    val (cu, cv) = clampCenter(centerU.floatValue, centerV.floatValue, target, viewport, bitmap ?: return@MapControlButton)
-                    centerU.floatValue = cu
-                    centerV.floatValue = cv
-                }
-                MapControlButton("−") {
-                    val target = (zoom.floatValue / 1.35f).coerceAtLeast(1f)
-                    zoom.floatValue = target
-                    val (cu, cv) = clampCenter(centerU.floatValue, centerV.floatValue, target, viewport, bitmap ?: return@MapControlButton)
-                    centerU.floatValue = cu
-                    centerV.floatValue = cv
-                }
-                MapControlButton("⟲") {
-                    zoom.floatValue = 1f
-                    centerU.floatValue = 0.5f
-                    centerV.floatValue = 0.5f
-                    rotation.floatValue = 0f
-                    closeSelection()
-                }
+                MapControlButton("+") { issueCamera(NavigatorCameraAction.ZoomIn) }
+                MapControlButton("−") { issueCamera(NavigatorCameraAction.ZoomOut) }
+                MapControlButton("⟲") { issueCamera(NavigatorCameraAction.ResetView) }
             }
 
+            // POI Detail Bottom Sheet Card with live A* routing controls
             if (selectedZone != null) {
                 MapZoneCard(
                     state = state,
                     zone = selectedZone,
                     focus = focus,
+                    selectedTable = selectedTable,
+                    routeFromId = routeFromId,
+                    routeToId = routeToId,
+                    routeDistanceMeters = routeDistanceMeters,
+                    routeEtaMinutes = routeEtaMinutes,
+                    routeComputing = routeComputing,
+                    onRouteFromEntrance1 = { startRoute(MapVenueData.ENTRANCE_1_ID, selectedZone.id) },
+                    onRouteFromEntrance2 = { startRoute(MapVenueData.ENTRANCE_2_ID, selectedZone.id) },
+                    onClearRoute = { clearRoute() },
                     onClose = {
-                        if (focus != null && focus.zoneId == selectedZone.id) state.clearMapFocus()
+                        if (focus != null && MapVenueData.canonicalId(focus.zoneId) == selectedZone.id) {
+                            state.clearMapFocus()
+                        }
                         closeSelection()
                     },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .onSizeChanged { cardHeightPx = it.height },
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 )
             }
         }
     }
 
+    // Legend Bottom Sheet with all 51 Floor-2 POIs
     if (legendOpen) {
         WireBottomSheet(onDismiss = { legendOpen = false }) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 WireText(
-                    "Легенда карты",
+                    "Легенда · 2 этаж",
                     size = 19.sp,
                     lineHeight = 23.sp,
                     weight = FontWeight.Bold,
@@ -590,29 +471,43 @@ fun MapScreen(state: AppState) {
             SearchField(
                 value = legendQuery,
                 onValueChange = { legendQuery = it },
-                placeholder = "Зал, стенд или сервис",
+                placeholder = "Поиск зала, стенда 9–31 или сервиса",
+                minHeight = 44.dp,
             )
             Spacer(Modifier.height(10.dp))
             val filtered = MapVenueData.allZones.filter { zone ->
                 val q = legendQuery.trim()
-                q.isBlank() || zone.name.contains(q, true) || zone.aliases.any { it.contains(q, true) } || zone.number?.toString() == q
+                q.isBlank() ||
+                    zone.name.contains(q, ignoreCase = true) ||
+                    zone.aliases.any { it.contains(q, ignoreCase = true) } ||
+                    zone.number?.toString() == q
             }
             Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 listOf(
-                    "hall" to "Залы",
-                    "partner" to "Партнёрство",
-                    "service" to "Сервисы",
-                    "entrance" to "Входы",
-                    "stand" to "Стенды",
+                    "hall" to "Залы конференции и площадки",
+                    "stand" to "Выставочные стенды 9–31",
+                    "partner" to "Партнеринг",
+                    "entrance" to "Входы и эскалаторы",
+                    "service" to "Сервисы и инфраструктура",
                 ).forEach { (category, title) ->
                     val group = filtered.filter { it.category == category }
                     if (group.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
-                        WireText(title, size = 12.sp, lineHeight = 15.sp, weight = FontWeight.Bold, color = SiriusColors.Muted)
+                        WireText(
+                            text = "$title (${group.size})",
+                            size = 12.sp,
+                            lineHeight = 15.sp,
+                            weight = FontWeight.Bold,
+                            color = SiriusColors.Muted,
+                        )
                         group.forEach { zone ->
+                            val meta = MapVenueData.poiMetaById(zone.id)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -626,16 +521,43 @@ fun MapScreen(state: AppState) {
                                     .padding(vertical = 8.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (zone.number != null) {
-                                    Box(
-                                        modifier = Modifier.size(28.dp).clip(SiriusShape).background(SiriusColors.TealTint),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        WireText(zone.number.toString(), size = 12.sp, lineHeight = 14.sp, weight = FontWeight.Bold, color = SiriusColors.TealDark)
-                                    }
-                                    Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(SiriusShape)
+                                        .background(SiriusColors.TealTint),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WireText(
+                                        text = zone.number?.toString() ?: meta?.badge.orEmpty().ifBlank { "•" },
+                                        size = 11.sp,
+                                        lineHeight = 13.sp,
+                                        weight = FontWeight.Bold,
+                                        color = SiriusColors.TealDark,
+                                    )
                                 }
-                                WireText(zone.name, size = 13.5.sp, lineHeight = 17.sp, weight = FontWeight.Medium, color = SiriusColors.Ink, modifier = Modifier.weight(1f))
+                                Spacer(Modifier.width(9.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    WireText(
+                                        text = zone.name,
+                                        size = 13.5.sp,
+                                        lineHeight = 17.sp,
+                                        weight = FontWeight.Medium,
+                                        color = SiriusColors.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (meta != null && meta.subtitle.isNotBlank()) {
+                                        WireText(
+                                            text = meta.subtitle,
+                                            size = 11.sp,
+                                            lineHeight = 14.sp,
+                                            color = SiriusColors.Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                                 WireText("→", size = 13.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
                             }
                         }
@@ -651,50 +573,133 @@ fun MapScreen(state: AppState) {
 private fun MapControlButton(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(42.dp)
+            .shadow(4.dp, SiriusShape)
             .clip(SiriusShape)
-            .background(SiriusColors.Surface)
-            .border(1.5.dp, SiriusColors.LineStrong, SiriusShape)
+            .background(SiriusColors.Surface.copy(alpha = 0.96f))
+            .border(1.2.dp, SiriusColors.LineStrong, SiriusShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        WireText(label, size = 19.sp, lineHeight = 21.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, softWrap = false)
+        WireText(
+            text = label,
+            size = 19.sp,
+            lineHeight = 21.sp,
+            weight = FontWeight.Bold,
+            color = SiriusColors.Ink,
+            softWrap = false,
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MapZoneCard(
     state: AppState,
     zone: MapZone,
-    focus: ru.siriusbiotech.app.data.MapFocusRequest?,
+    focus: MapFocusRequest?,
+    selectedTable: Int?,
+    routeFromId: String?,
+    routeToId: String?,
+    routeDistanceMeters: Int?,
+    routeEtaMinutes: Int?,
+    routeComputing: Boolean,
+    onRouteFromEntrance1: () -> Unit,
+    onRouteFromEntrance2: () -> Unit,
+    onClearRoute: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    AppCard(modifier = modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+    val isRoutedHere = routeToId == zone.id
+    val fromEntrance1Active = isRoutedHere && routeFromId == MapVenueData.ENTRANCE_1_ID
+    val fromEntrance2Active = isRoutedHere && routeFromId == MapVenueData.ENTRANCE_2_ID
+
+    AppCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(8.dp, SiriusShape),
+        padding = PaddingValues(0.dp),
+        background = SiriusColors.Surface,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 310.dp)
+                .heightIn(max = 340.dp)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 15.dp, vertical = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                WireText(
-                    text = zone.name,
-                    size = 19.sp,
-                    lineHeight = 23.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
+                Row(
                     modifier = Modifier.weight(1f),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (zone.number != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(SiriusShape)
+                                .background(SiriusColors.Teal),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WireText(
+                                text = zone.number.toString(),
+                                size = 13.sp,
+                                lineHeight = 15.sp,
+                                weight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        WireText(
+                            text = zone.name,
+                            size = 18.sp,
+                            lineHeight = 22.sp,
+                            weight = FontWeight.Bold,
+                            color = SiriusColors.Ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
                 CloseButton(onClick = onClose)
             }
-            Spacer(Modifier.height(6.dp))
-            WireText(zone.description, size = 13.sp, lineHeight = 18.sp, color = SiriusColors.Muted)
 
-            val relatedFocus = focus?.takeIf { it.zoneId == zone.id }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Tag(
+                    text = zone.categoryLabel,
+                    background = SiriusColors.TealTint,
+                    color = SiriusColors.TealDark,
+                )
+                Tag(
+                    text = "2 этаж",
+                    background = SiriusColors.SoftBg,
+                    color = SiriusColors.Muted,
+                )
+                if (isRoutedHere && routeDistanceMeters != null && routeEtaMinutes != null) {
+                    Tag(
+                        text = "${routeDistanceMeters} м · ~${routeEtaMinutes} мин",
+                        background = SiriusColors.OkBg,
+                        color = SiriusColors.OkInk,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            WireText(
+                text = zone.description,
+                size = 13.sp,
+                lineHeight = 18.sp,
+                color = SiriusColors.Muted,
+            )
+
+            val relatedFocus = focus?.takeIf { MapVenueData.canonicalId(it.zoneId) == zone.id }
             if (relatedFocus != null && (relatedFocus.title.isNotBlank() || relatedFocus.subtitle.isNotBlank())) {
                 Spacer(Modifier.height(10.dp))
                 Column(
@@ -704,16 +709,36 @@ private fun MapZoneCard(
                         .background(SiriusColors.TealTint)
                         .padding(horizontal = 11.dp, vertical = 9.dp),
                 ) {
-                    WireText("Ваше мероприятие", size = 11.sp, lineHeight = 14.sp, weight = FontWeight.Bold, color = SiriusColors.TealDark)
+                    WireText(
+                        "Ваше мероприятие",
+                        size = 11.sp,
+                        lineHeight = 14.sp,
+                        weight = FontWeight.Bold,
+                        color = SiriusColors.TealDark,
+                    )
                     if (relatedFocus.title.isNotBlank()) {
-                        WireText(relatedFocus.title, size = 13.5.sp, lineHeight = 17.sp, weight = FontWeight.SemiBold, color = SiriusColors.Ink, modifier = Modifier.padding(top = 2.dp))
+                        WireText(
+                            relatedFocus.title,
+                            size = 13.5.sp,
+                            lineHeight = 17.sp,
+                            weight = FontWeight.SemiBold,
+                            color = SiriusColors.Ink,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                     if (relatedFocus.subtitle.isNotBlank()) {
-                        WireText(relatedFocus.subtitle, size = 12.sp, lineHeight = 15.sp, color = SiriusColors.Muted, modifier = Modifier.padding(top = 2.dp))
-                    }
-                    if (relatedFocus.tableNumber != null) {
                         WireText(
-                            text = "Стол ${relatedFocus.tableNumber}",
+                            relatedFocus.subtitle,
+                            size = 12.sp,
+                            lineHeight = 15.sp,
+                            color = SiriusColors.Muted,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    val tableNum = selectedTable ?: relatedFocus.tableNumber
+                    if (tableNum != null) {
+                        WireText(
+                            text = "Стол $tableNum",
                             size = 12.5.sp,
                             lineHeight = 16.sp,
                             weight = FontWeight.Bold,
@@ -724,13 +749,77 @@ private fun MapZoneCard(
                 }
             }
 
-            if (zone.category == "hall") {
-                Spacer(Modifier.height(12.dp))
+            // A* shortest-path route buttons (from Entrance № 1 or Entrance № 2)
+            Spacer(Modifier.height(11.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (zone.id != MapVenueData.ENTRANCE_1_ID) {
+                    PillButton(
+                        text = if (fromEntrance1Active && routeComputing) "Строим…" else "Маршрут от Входа № 1",
+                        onClick = onRouteFromEntrance1,
+                        primary = !fromEntrance2Active,
+                        height = 44.dp,
+                        horizontalPadding = 12.dp,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1.35f),
+                    )
+                }
+                if (zone.id != MapVenueData.ENTRANCE_2_ID) {
+                    PillButton(
+                        text = if (fromEntrance2Active && routeComputing) "Строим…" else "От Входа № 2",
+                        onClick = onRouteFromEntrance2,
+                        primary = fromEntrance2Active || zone.id == MapVenueData.ENTRANCE_1_ID,
+                        height = 44.dp,
+                        horizontalPadding = 10.dp,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (isRoutedHere) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val routeStatus = when {
+                        routeComputing -> "Вычисляем кратчайший путь A*…"
+                        routeDistanceMeters != null && routeEtaMinutes != null ->
+                            "Кратчайший маршрут: ${routeDistanceMeters} м (~${routeEtaMinutes} мин)"
+                        else -> "Маршрут построен"
+                    }
+                    WireText(
+                        text = routeStatus,
+                        size = 11.5.sp,
+                        lineHeight = 15.sp,
+                        weight = FontWeight.SemiBold,
+                        color = SiriusColors.TealDark,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WireText(
+                        text = "Сбросить",
+                        size = 11.5.sp,
+                        lineHeight = 15.sp,
+                        weight = FontWeight.Bold,
+                        color = SiriusColors.Muted,
+                        modifier = Modifier
+                            .clip(SiriusShape)
+                            .clickable(onClick = onClearRoute)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            if (zone.category == "hall" && zone.id != "library" && zone.id != "hall-8") {
+                Spacer(Modifier.height(10.dp))
                 SiriusButton(
                     text = "Мероприятия в зале",
                     onClick = { state.openScheduleForZone(zone) },
                     kind = SiriusButtonKind.Secondary,
-                    height = 48.dp,
+                    height = 46.dp,
                 )
             }
         }
