@@ -1,0 +1,1475 @@
+package ru.siriusbiotech.app.design
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import ru.siriusbiotech.app.AppFontFamily
+import ru.siriusbiotech.app.data.AppNotification
+import ru.siriusbiotech.app.data.AppNotificationKind
+import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.MainTab
+import ru.siriusbiotech.app.data.initialsOf
+import ru.siriusbiotech.app.rememberRemoteBitmap
+
+enum class SiriusButtonKind { Primary, Secondary, Danger, Ghost }
+
+@Composable
+fun WireText(
+    text: String,
+    size: TextUnit,
+    modifier: Modifier = Modifier,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+    weight: FontWeight = FontWeight.Normal,
+    color: Color = SiriusColors.Ink,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    textAlign: TextAlign = TextAlign.Start,
+    softWrap: Boolean = true,
+    textDecoration: TextDecoration? = null,
+) {
+    Text(
+        text = text,
+        modifier = modifier,
+        color = color,
+        fontSize = size,
+        lineHeight = lineHeight,
+        fontWeight = weight,
+        fontFamily = AppFontFamily,
+        letterSpacing = letterSpacing,
+        maxLines = maxLines,
+        overflow = overflow,
+        textAlign = textAlign,
+        softWrap = softWrap,
+        textDecoration = textDecoration,
+    )
+}
+
+@Composable
+fun SiriusButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    kind: SiriusButtonKind = SiriusButtonKind.Primary,
+    height: Dp = 52.dp,
+) {
+    val container = when (kind) {
+        SiriusButtonKind.Primary -> SiriusColors.Dark
+        SiriusButtonKind.Secondary -> SiriusColors.Surface
+        SiriusButtonKind.Danger -> SiriusColors.Surface
+        SiriusButtonKind.Ghost -> Color.Transparent
+    }
+    val content = when (kind) {
+        SiriusButtonKind.Primary -> Color.White
+        SiriusButtonKind.Secondary -> SiriusColors.Ink
+        SiriusButtonKind.Danger -> SiriusColors.Danger
+        SiriusButtonKind.Ghost -> SiriusColors.Accent
+    }
+    val borderColor = when (kind) {
+        SiriusButtonKind.Primary -> SiriusColors.Dark
+        SiriusButtonKind.Secondary -> SiriusColors.LineStrong
+        SiriusButtonKind.Danger -> SiriusColors.DangerLine
+        SiriusButtonKind.Ghost -> Color.Transparent
+    }
+    val shape = SiriusShape
+    val active = enabled && !loading
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .alpha(if (active) 1f else 0.45f)
+            .clip(shape)
+            .background(container)
+            .then(if (borderColor != Color.Transparent) Modifier.border(1.5.dp, borderColor, shape) else Modifier)
+            .clickable(enabled = active, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = content,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            WireText(
+                text = text,
+                size = 14.sp,
+                lineHeight = 18.sp,
+                weight = FontWeight.Bold,
+                color = content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+fun WireCheckbox(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = SiriusShape
+    Box(
+        modifier = modifier
+            .size(22.dp)
+            .clip(shape)
+            .background(if (checked) SiriusColors.TealDark else SiriusColors.Surface)
+            .border(1.5.dp, if (checked) SiriusColors.TealDark else SiriusColors.LineStrong, shape)
+            .clickable { onCheckedChange(!checked) },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawLine(
+                    color = Color.White,
+                    start = Offset(w * 0.25f, h * 0.52f),
+                    end = Offset(w * 0.43f, h * 0.70f),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = Color.White,
+                    start = Offset(w * 0.43f, h * 0.70f),
+                    end = Offset(w * 0.77f, h * 0.30f),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SiriusTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "",
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false,
+    singleLine: Boolean = true,
+    enabled: Boolean = true,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (label.isNotBlank()) {
+            WireText(
+                text = label,
+                size = 11.sp,
+                lineHeight = 14.sp,
+                color = SiriusColors.Muted,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
+        val interactionSource = remember { MutableInteractionSource() }
+        val focused by interactionSource.collectIsFocusedAsState()
+        var passwordVisible by remember { mutableStateOf(false) }
+        val shape = SiriusShape
+        val hidden = isPassword && !passwordVisible
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+            singleLine = singleLine,
+            textStyle = TextStyle(
+                fontFamily = AppFontFamily,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                color = SiriusColors.Ink,
+            ),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+            interactionSource = interactionSource,
+            cursorBrush = SolidColor(SiriusColors.Teal),
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 50.dp)
+                        .clip(shape)
+                        .background(if (enabled) SiriusColors.Surface else SiriusColors.SoftBg)
+                        .border(1.5.dp, if (focused) SiriusColors.Teal else SiriusColors.Line, shape),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 15.dp,
+                                end = if (isPassword) 48.dp else 15.dp,
+                                top = 15.dp,
+                                bottom = 15.dp,
+                            ),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (value.isEmpty() && placeholder.isNotBlank()) {
+                            WireText(
+                                text = placeholder,
+                                size = 14.sp,
+                                lineHeight = 18.sp,
+                                color = SiriusColors.Placeholder,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        inner()
+                    }
+                    if (isPassword) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 7.dp)
+                                .size(38.dp)
+                                .clip(SiriusShape)
+                                .clickable(enabled = enabled) { passwordVisible = !passwordVisible },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (passwordVisible) WireIcons.EyeOff else WireIcons.Eye,
+                                contentDescription = if (passwordVisible) "Скрыть пароль" else "Показать пароль",
+                                tint = SiriusColors.Muted,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun SearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    minHeight: Dp = 50.dp,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val shape = SiriusShape
+    val compactField = minHeight < 48.dp
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        textStyle = TextStyle(
+            fontFamily = AppFontFamily,
+            fontSize = if (compactField) 13.5.sp else 14.sp,
+            lineHeight = if (compactField) 17.sp else 18.sp,
+            color = SiriusColors.Ink,
+        ),
+        interactionSource = interactionSource,
+        cursorBrush = SolidColor(SiriusColors.Teal),
+        decorationBox = { inner ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = minHeight)
+                    .clip(shape)
+                    .background(SiriusColors.Surface)
+                    .border(1.5.dp, if (focused) SiriusColors.Teal else SiriusColors.Line, shape)
+                    .padding(horizontal = if (compactField) 12.dp else 15.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WireText("⌕", size = if (compactField) 18.sp else 19.sp, color = SiriusColors.Placeholder)
+                Spacer(Modifier.width(if (compactField) 6.dp else 7.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty() && placeholder.isNotBlank()) {
+                        WireText(
+                            text = placeholder,
+                            size = if (compactField) 13.5.sp else 14.sp,
+                            color = SiriusColors.Placeholder,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                }
+            }
+        },
+    )
+}
+
+@Composable
+fun AppCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    padding: PaddingValues = PaddingValues(17.dp),
+    shape: RoundedCornerShape = SiriusShape,
+    background: Color = SiriusColors.Surface,
+    borderColor: Color = SiriusColors.Line,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var base = modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(background)
+    if (borderColor != Color.Transparent) base = base.border(1.5.dp, borderColor, shape)
+    if (onClick != null) base = base.clickable(onClick = onClick)
+    Column(modifier = base.padding(padding), content = content)
+}
+
+@Composable
+fun Avatar(
+    name: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 38.dp,
+    fontSize: Int = (size.value * 0.32f).toInt().coerceAtLeast(10),
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(SiriusColors.AccentSoft),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText(
+            text = initialsOf(name),
+            size = fontSize.sp,
+            weight = FontWeight.ExtraBold,
+            color = SiriusColors.Accent,
+            letterSpacing = (-0.2).sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+fun PhotoPlaceholder(
+    modifier: Modifier = Modifier,
+    size: Dp = 34.dp,
+) {
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape),
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF007D9D), Color(0xFF00A39E), Color(0xFF00AF92)),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            ),
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.22f),
+            radius = w * 0.17f,
+            center = Offset(w * 0.5f, h * 0.37f),
+        )
+        drawOval(
+            color = Color.White.copy(alpha = 0.18f),
+            topLeft = Offset(w * 0.18f, h * 0.60f),
+            size = Size(w * 0.64f, h * 0.50f),
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.30f),
+            radius = w * 0.49f,
+            center = Offset(w * 0.5f, h * 0.5f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+        )
+    }
+}
+
+@Composable
+fun RemotePhoto(
+    url: String?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val bitmap = rememberRemoteBitmap(url.orEmpty())
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(SiriusColors.SoftBg),
+        )
+    } else {
+        PhotoPlaceholder(modifier = modifier, size = size)
+    }
+}
+
+@Composable
+fun PresenceAvatar(
+    url: String?,
+    size: Dp,
+    online: Boolean? = null,
+    modifier: Modifier = Modifier,
+) {
+    val dotSize = (size.value * 0.24f).coerceIn(9f, 13f).dp
+    Box(modifier = modifier.size(size)) {
+        RemotePhoto(url = url, size = size)
+        if (online != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(dotSize)
+                    .clip(CircleShape)
+                    .background(if (online) Color(0xFF27AE60) else Color(0xFFBFCACA))
+                    .border(1.5.dp, Color.White, CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+fun GuestPromptCard(
+    state: AppState,
+    title: String,
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(vertical = 26.dp, horizontal = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+        Spacer(Modifier.height(12.dp))
+        WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(7.dp))
+        WireText(text, size = 13.5.sp, lineHeight = 19.sp, color = SiriusColors.Muted, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        SiriusButton(
+            text = "Войти в аккаунт",
+            onClick = { state.openGuestLogin() },
+            modifier = Modifier.widthIn(max = 240.dp),
+            height = 48.dp,
+        )
+    }
+}
+
+@Composable
+fun ArchiveBanner(modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(SiriusColors.Dark)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WireText(
+            text = "Саммит завершён, Доступен только архив",
+            size = 12.5.sp,
+            lineHeight = 16.sp,
+            weight = FontWeight.SemiBold,
+            color = Color.White,
+        )
+    }
+}
+
+@Composable
+fun OfflineBanner(
+    lastSyncAt: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bannerColor = Color(0xFF6B4300)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xFFFFF4DF)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 32.dp)
+                .padding(start = 17.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WireText(
+                    text = "Нет соединения.",
+                    size = 11.5.sp,
+                    lineHeight = 14.5.sp,
+                    weight = FontWeight.Bold,
+                    color = bannerColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(Modifier.width(4.dp))
+                WireText(
+                    text = if (lastSyncAt.isBlank()) "Показаны сохранённые данные" else "Показаны данные от $lastSyncAt",
+                    size = 11.5.sp,
+                    lineHeight = 14.5.sp,
+                    color = bannerColor,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            WireText(
+                text = "Повторить",
+                size = 11.5.sp,
+                lineHeight = 14.5.sp,
+                weight = FontWeight.Bold,
+                color = bannerColor,
+                textDecoration = TextDecoration.Underline,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(SiriusShape)
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFF0D7A8)))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeRefreshBox(
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
+        modifier = modifier,
+        content = content,
+    )
+}
+
+@Composable
+fun GroupAvatar(
+    url: String?,
+    title: String,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val bitmap = rememberRemoteBitmap(url.orEmpty())
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = title,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(SiriusColors.SoftBg),
+        )
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(SiriusColors.AccentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            WireText(
+                text = initialsOf(title.ifBlank { "Группа" }),
+                size = (size.value * 0.32f).coerceAtLeast(11f).sp,
+                weight = FontWeight.ExtraBold,
+                color = SiriusColors.Accent,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+fun Tag(
+    text: String,
+    background: Color = SiriusColors.SoftBg,
+    color: Color = SiriusColors.Muted,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(SiriusShape)
+            .background(background)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+    ) {
+        WireText(
+            text = text,
+            size = 10.5.sp,
+            lineHeight = 13.5.sp,
+            weight = FontWeight.Medium,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun StatusPill(text: String, active: Boolean) {
+    Tag(
+        text = text,
+        background = if (active) SiriusColors.OkBg else SiriusColors.WarnBg,
+        color = if (active) SiriusColors.OkInk else SiriusColors.Warn,
+    )
+}
+
+enum class WireStatusTone { Warn, Ok, Bad, Neutral }
+
+@Composable
+fun WireStatus(text: String, tone: WireStatusTone) {
+    val background = when (tone) {
+        WireStatusTone.Warn -> SiriusColors.WarnBg
+        WireStatusTone.Ok -> SiriusColors.OkBg
+        WireStatusTone.Bad -> SiriusColors.DangerTint
+        WireStatusTone.Neutral -> SiriusColors.SoftBg
+    }
+    val color = when (tone) {
+        WireStatusTone.Warn -> SiriusColors.Warn
+        WireStatusTone.Ok -> SiriusColors.OkInk
+        WireStatusTone.Bad -> SiriusColors.Danger
+        WireStatusTone.Neutral -> SiriusColors.Muted
+    }
+    Tag(text = text, background = background, color = color)
+}
+
+@Composable
+fun PillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = true,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    height: Dp = 40.dp,
+    horizontalPadding: Dp = 16.dp,
+    fontSize: TextUnit = 12.5.sp,
+) {
+    val shape = SiriusShape
+    val active = enabled && !loading
+    val bg = if (primary) SiriusColors.Dark else SiriusColors.Surface
+    val border = if (primary) SiriusColors.Dark else SiriusColors.LineStrong
+    val fg = if (primary) Color.White else SiriusColors.Ink
+    Box(
+        modifier = modifier
+            .height(height)
+            .alpha(if (active) 1f else 0.45f)
+            .clip(shape)
+            .background(bg)
+            .border(1.5.dp, border, shape)
+            .clickable(enabled = active, onClick = onClick)
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = fg, strokeWidth = 2.dp)
+            Spacer(Modifier.width(6.dp))
+        }
+        WireText(
+            text = text,
+            size = fontSize,
+            lineHeight = fontSize * 1.24f,
+            weight = FontWeight.Bold,
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+fun DividerLine(modifier: Modifier = Modifier, color: Color = SiriusColors.Line) {
+    Box(modifier = modifier.fillMaxWidth().height(1.dp).background(color))
+}
+
+@Composable
+fun BrandWordmark(
+    light: Boolean = false,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val size = if (compact) 15.5.sp else 18.sp
+    val spacing = if (compact) (-0.38).sp else (-0.36).sp
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        WireText("Сириус", size = size, lineHeight = (size.value * 1.1f).sp, weight = FontWeight.Bold, color = if (light) Color.White else SiriusColors.Ink, letterSpacing = spacing, softWrap = false)
+        WireText(".", size = size, lineHeight = (size.value * 1.1f).sp, weight = FontWeight.Bold, color = if (light) Color.White.copy(alpha = 0.85f) else SiriusColors.Teal, letterSpacing = spacing, softWrap = false)
+        WireText("БИОТЕХ", size = size, lineHeight = (size.value * 1.1f).sp, weight = FontWeight.Bold, color = if (light) Color.White else SiriusColors.Ink, letterSpacing = spacing, softWrap = false)
+        Spacer(Modifier.width(3.dp))
+        WireText(
+            "2027",
+            size = size,
+            lineHeight = (size.value * 1.1f).sp,
+            weight = FontWeight.Light,
+            color = if (light) Color.White.copy(alpha = 0.78f) else SiriusColors.Muted,
+            letterSpacing = 0.sp,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+fun SharedHeader(state: AppState) {
+    Column(modifier = Modifier.fillMaxWidth().background(SiriusColors.Background)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+            val compact = maxWidth < 340.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 17.dp, end = 17.dp, top = 14.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BrandWordmark(compact = compact)
+                Spacer(Modifier.weight(1f))
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(SiriusShape)
+                            .background(SiriusColors.Surface)
+                            .border(1.5.dp, SiriusColors.Line, SiriusShape)
+                            .clickable { state.openNotifications() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = WireIcons.Bell,
+                            contentDescription = "Уведомления",
+                            tint = SiriusColors.Ink,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    val badgeCount = state.unreadNotificationsCount
+                    if (badgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = 6.dp, y = (-5).dp)
+                                .heightIn(min = 19.dp)
+                                .widthIn(min = 19.dp)
+                                .clip(SiriusShape)
+                                .background(SiriusColors.Dark)
+                                .border(1.5.dp, Color.White, SiriusShape)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WireText(
+                                text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                                size = 10.5.sp,
+                                lineHeight = 12.sp,
+                                weight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                val avatarUrl = state.profile?.avatarUrl.orEmpty()
+                if (avatarUrl.isNotBlank()) {
+                    RemotePhoto(
+                        url = avatarUrl,
+                        size = 40.dp,
+                        modifier = Modifier.clickable { state.openProfile() },
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(SiriusShape)
+                            .background(SiriusColors.AccentSoft)
+                            .clickable { state.openProfile() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WireText(
+                            text = state.initialsForCurrentUser(),
+                            size = 13.sp,
+                            lineHeight = 15.sp,
+                            weight = FontWeight.ExtraBold,
+                            color = SiriusColors.Accent,
+                            letterSpacing = (-0.2).sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
+        if (state.isOffline) {
+            OfflineBanner(lastSyncAt = state.lastSyncAt, onRetry = { state.refreshAll() })
+        }
+    }
+}
+
+@Composable
+fun DetailTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    applyStatusBarsPadding: Boolean = true,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(SiriusColors.Background)
+            .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
+            .padding(start = 17.dp, end = 17.dp, top = 14.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(SiriusShape)
+                .background(SiriusColors.Surface)
+                .border(1.5.dp, SiriusColors.Line, SiriusShape)
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            WireText("←", size = 20.sp, lineHeight = 22.sp, color = SiriusColors.Ink, softWrap = false)
+        }
+        Spacer(Modifier.width(10.dp))
+        WireText(
+            text = title,
+            size = 19.sp,
+            lineHeight = 23.sp,
+            weight = FontWeight.Bold,
+            color = SiriusColors.Ink,
+            letterSpacing = (-0.38).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        trailing()
+    }
+}
+
+fun tabIcon(tab: MainTab): ImageVector = when (tab) {
+    MainTab.Home -> WireIcons.Home
+    MainTab.Schedule -> WireIcons.Calendar
+    MainTab.People -> WireIcons.People
+    MainTab.Chats -> WireIcons.Chat
+    MainTab.Map -> WireIcons.Map
+}
+
+@Composable
+fun BottomTabBar(
+    selected: MainTab,
+    onSelect: (MainTab) -> Unit,
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SiriusColors.Surface)
+            .navigationBarsPadding(),
+    ) {
+        val compact = maxWidth < 340.dp
+        Column {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
+            Row(
+                modifier = Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MainTab.entries.forEach { tab ->
+                    val active = tab == selected
+                    val color = if (active) SiriusColors.Ink else SiriusColors.Muted
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable { onSelect(tab) }
+                            .padding(vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(46.dp)
+                                .height(28.dp)
+                                .clip(SiriusShape)
+                                .background(if (active) SiriusColors.AccentSoft else Color.Transparent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = tabIcon(tab),
+                                contentDescription = tab.label,
+                                tint = color,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        WireText(
+                            text = if (compact) tab.compactLabel else tab.label,
+                            size = 10.5.sp,
+                            lineHeight = 13.sp,
+                            weight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = color,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SegmentedTabs(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val outer = SiriusShape
+    val inner = SiriusShape
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(outer)
+            .background(SiriusColors.SoftBg)
+            .border(1.5.dp, SiriusColors.Line, outer)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(inner)
+                    .background(if (selected) SiriusColors.Surface else Color.Transparent)
+                    .then(if (selected) Modifier.border(1.5.dp, SiriusColors.Line, inner) else Modifier)
+                    .clickable { onSelect(index) }
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                WireText(
+                    text = label,
+                    size = 12.5.sp,
+                    lineHeight = 15.5.sp,
+                    weight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) SiriusColors.Ink else SiriusColors.Muted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionTitle(
+    title: String,
+    modifier: Modifier = Modifier,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+    subtitle: String? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            WireText(
+                text = title,
+                size = 18.sp,
+                lineHeight = 23.sp,
+                weight = FontWeight.Bold,
+                color = SiriusColors.Ink,
+                letterSpacing = (-0.36).sp,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                WireText(
+                    text = subtitle,
+                    size = 12.sp,
+                    lineHeight = 16.sp,
+                    color = SiriusColors.Muted,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+        }
+        if (action != null && onAction != null) {
+            WireText(
+                text = action,
+                size = 12.5.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.SemiBold,
+                color = SiriusColors.Accent,
+                modifier = Modifier
+                    .clip(SiriusShape)
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 5.dp, vertical = 6.dp),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyState(
+    title: String,
+    text: String,
+    modifier: Modifier = Modifier,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(vertical = 30.dp, horizontal = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+        Spacer(Modifier.height(14.dp))
+        WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        WireText(text, size = 13.5.sp, lineHeight = 19.sp, color = SiriusColors.Muted, textAlign = TextAlign.Center)
+        if (actionText != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            SiriusButton(
+                text = actionText,
+                onClick = onAction,
+                modifier = Modifier.widthIn(max = 220.dp),
+                kind = SiriusButtonKind.Secondary,
+            )
+        }
+    }
+}
+
+@Composable
+fun LoadingBlock(text: String = "Загрузка…", modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator(color = SiriusColors.TealDark, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.height(11.dp))
+        WireText(text, size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+    }
+}
+
+@Composable
+fun InAppNotificationBanner(
+    item: AppNotification,
+    onClick: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val icon = when (item.kind) {
+        AppNotificationKind.Meeting -> WireIcons.Calendar
+        AppNotificationKind.Chat -> WireIcons.Chat
+        AppNotificationKind.Program -> WireIcons.Calendar
+        AppNotificationKind.News -> WireIcons.News
+    }
+    val shape = SiriusShape
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(12.dp, shape)
+            .clip(shape)
+            .background(SiriusColors.Surface)
+            .border(1.5.dp, SiriusColors.Teal, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(SiriusShape)
+                .background(SiriusColors.TealTint),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = SiriusColors.TealDark, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            WireText(item.title, size = 13.5.sp, lineHeight = 17.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (item.body.isNotBlank()) {
+                WireText(item.body, size = 12.sp, lineHeight = 15.sp, color = SiriusColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(SiriusShape)
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            WireText("×", size = 19.sp, lineHeight = 20.sp, color = SiriusColors.Muted, softWrap = false)
+        }
+    }
+}
+
+@Composable
+fun Toast(message: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(SiriusShape)
+            .background(SiriusColors.Dark)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+    ) {
+        WireText(
+            text = message,
+            size = 13.sp,
+            lineHeight = 17.sp,
+            weight = FontWeight.Medium,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+        )
+    }
+}
+
+@Composable
+fun IconCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    background: Color = SiriusColors.Surface,
+    tint: Color = SiriusColors.Ink,
+) {
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clip(SiriusShape)
+            .background(background)
+            .border(1.5.dp, SiriusColors.Line, SiriusShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+fun CloseButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clip(SiriusShape)
+            .background(SiriusColors.Surface)
+            .border(1.5.dp, SiriusColors.Line, SiriusShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText("×", size = 20.sp, lineHeight = 22.sp, color = SiriusColors.Ink, softWrap = false)
+    }
+}
+
+@Composable
+fun DialogActionButton(
+    text: String,
+    color: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(SiriusShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText(text = text, size = 13.sp, lineHeight = 16.sp, weight = FontWeight.Bold, color = color)
+    }
+}
+
+@Composable
+fun BodyText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = SiriusColors.Ink,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    textAlign: TextAlign = TextAlign.Start,
+) {
+    Text(text = text, modifier = modifier, color = color, style = style, textAlign = textAlign)
+}
+
+@Composable
+fun PhotoHero(
+    modifier: Modifier = Modifier,
+    darkenBottom: Boolean = true,
+    imageUrl: String? = null,
+    content: @Composable BoxScope.() -> Unit = {},
+) {
+    val bitmap = rememberRemoteBitmap(imageUrl.orEmpty())
+    Box(modifier = modifier.background(SiriusColors.HeroGradient)) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val shortSide = if (w < h) w else h
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.14f),
+                    radius = shortSide * 0.25f,
+                    center = Offset(w * 0.5f, h * 0.34f),
+                )
+                drawOval(
+                    color = Color.White.copy(alpha = 0.11f),
+                    topLeft = Offset(w * 0.22f, h * 0.55f),
+                    size = Size(w * 0.56f, h * 0.48f),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.24f),
+                    radius = shortSide * 0.18f,
+                    center = Offset(w * 0.5f, h * 0.30f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                )
+            }
+        }
+        if (darkenBottom) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.04f),
+                                Color.Black.copy(alpha = 0.20f),
+                                Color.Black.copy(alpha = 0.64f),
+                            ),
+                        ),
+                    ),
+            )
+        }
+        content()
+    }
+}
+
+@Composable
+fun GradientHero(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(SiriusShape)
+            .background(SiriusColors.HeroGradient),
+        content = content,
+    )
+}
+
+@Composable
+fun WireChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = SiriusShape
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) SiriusColors.Dark else SiriusColors.Surface)
+            .border(1.5.dp, if (selected) SiriusColors.Dark else SiriusColors.Line, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 9.dp),
+    ) {
+        WireText(
+            text = text,
+            size = 12.5.sp,
+            lineHeight = 15.5.sp,
+            weight = FontWeight.Medium,
+            color = if (selected) Color.White else SiriusColors.Muted,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+fun DashedAddButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = SiriusShape
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .drawBehind {
+                val stroke = 1.5.dp.toPx()
+                drawRoundRect(
+                    color = SiriusColors.LineStrong,
+                    topLeft = Offset(stroke / 2f, stroke / 2f),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                    style = Stroke(
+                        width = stroke,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+                    ),
+                )
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText(
+            text = text,
+            size = 12.5.sp,
+            lineHeight = 16.sp,
+            weight = FontWeight.SemiBold,
+            color = SiriusColors.TealDark,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FilterChipFlow(
+    options: List<String?>,
+    selected: String?,
+    allLabel: String = "Все",
+    onSelect: (String?) -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        options.forEach { option ->
+            WireChip(
+                text = option ?: allLabel,
+                selected = selected == option,
+                onClick = { onSelect(option) },
+            )
+        }
+    }
+}
+
+@Composable
+fun WireBottomSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x6B0F1F21))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(SiriusShape)
+                    .background(SiriusColors.Surface)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 30.dp),
+                content = content,
+            )
+        }
+    }
+}

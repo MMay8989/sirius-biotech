@@ -21,3 +21,17 @@ server/*LOCAL*
 node_modules/
 android-demo/classes4.dex
 android-demo/res/raw/sirius_school_ca.crt
+
+# Android/KMP local build & secrets
+.data/
+.idea/
+.gradle/
+.kotlin/
+local.properties
+*.log
+hs_err_*.log
+Token for git.txt
+composeApp/build/
+backend/.venv/
+backend/__pycache__/
+backend/.pytest_cache/

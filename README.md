@@ -88,3 +88,21 @@ PYTHONPATH=server:server/tests python -m uvicorn browser_stand:app --host 127.0.
 3. Описываем в pull request, что изменилось и как это проверить. Сливаем изменения после ревью.
 
 Обсуждения ведём в Telegram, созвоны проводим в Яндекс Телемосте.
+
+
+## Android-приложение (KMP + Compose) и локальный backend
+
+В ветке `Android_App` добавлены исходники нового Android-приложения и расширенный demo-backend. Готовый APK опубликован в [GitHub Releases](https://github.com/MMay8989/sirius-biotech/releases/tag/android-test-v0.1):
+
+- APK: [скачать из GitHub Releases](https://github.com/MMay8989/sirius-biotech/releases/download/android-test-v0.1/sirius-biotech-2027-stage0-debug.apk) (`sirius-biotech-2027-stage0-debug.apk`, SHA-256 `6639cd24088dc13a25a680903df085728e925079d9977ccd2615517364a78d7e`)
+- инструкция для тестирования: [`docs/ANDROID_APP.md`](docs/ANDROID_APP.md)
+- запуск и подключение локального backend (эмулятор, USB, Wi‑Fi, SMTP): [`docs/LOCAL_BACKEND.md`](docs/LOCAL_BACKEND.md)
+- контракт API: [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)
+
+Быстрый запуск:
+
+```bash
+./scripts/run_backend.sh
+curl http://127.0.0.1:8080/health
+adb install -r sirius-biotech-2027-stage0-debug.apk
+```
