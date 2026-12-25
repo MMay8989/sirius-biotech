@@ -15,3 +15,6 @@ Pillow==13.0.0
 python-multipart==0.0.22
 
 cryptography==46.0.3
+numpy==2.2.4
+onnxruntime==1.21.0
+tokenizers==0.21.1

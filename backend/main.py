@@ -31,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 import mail_service as mail
+import recsys_router
 
 ROOT = Path(__file__).parent
 SPEAKER_PHOTOS = json.loads((ROOT/'fixtures/speaker-photos.json').read_text()) if (ROOT/'fixtures/speaker-photos.json').is_file() else {}
@@ -426,10 +427,14 @@ async def lifespan(app):
         for table in ('content','people','questions','ratings','recovery_requests','mail_outbox'):
             for operation in ('INSERT','UPDATE','DELETE'):
                 c.execute(f"CREATE TRIGGER IF NOT EXISTS admin_revision_{table}_{operation.lower()} AFTER {operation} ON {table} BEGIN UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='admin_revision'; END")
+    recsys_router.configure(db_fn=db)
+    recsys_router.init_tables(db)
     yield
 
 
 app = FastAPI(title='SBS Event API', version='1.0.0', lifespan=lifespan)
+recsys_router.configure(db_fn=db)
+app.include_router(recsys_router.router)
 MSK = timezone(timedelta(hours=3))
 PRESENCE_TTL = 8.0
 TYPING_TTL = 4.0
