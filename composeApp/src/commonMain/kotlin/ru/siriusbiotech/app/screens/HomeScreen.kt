@@ -185,6 +185,13 @@ fun HomeScreen(state: AppState) {
 
     val unreadChats = if (state.isGuest) 0 else state.unreadChats
     val incomingPendingCount = if (state.isGuest) 0 else state.incomingPending.size
+    val hasSavedProgram = !state.isGuest && (
+        state.favoriteSessionIds.isNotEmpty() || state.sessions.any { it.scheduled }
+    )
+    val hasActiveMeetings = !state.isGuest && (
+        state.meetings.any { it.status !in setOf("cancelled", "declined") } ||
+            state.bookedPartnerSlots.isNotEmpty()
+    )
 
     val nextFloor2Route = remember(
         state.sessions,
@@ -200,59 +207,80 @@ fun HomeScreen(state: AppState) {
             ?: suggestions.firstOrNull()
     }
 
-    // Exact MSS mainItems (8 core items in 3-column open icon grid above hairline divider)
-    val mainItems = listOf(
-        MssMenuItem(
-            id = "program",
-            label = if (ru) "Программа" else "Program",
-            icon = WireIcons.Calendar,
-            onClick = { state.openProgram() },
-        ),
-        MssMenuItem(
-            id = "my_schedule",
-            label = if (ru) "Моя программа" else "My schedule",
-            icon = WireIcons.Star,
-            onClick = { state.openMySchedule() },
-        ),
-        MssMenuItem(
-            id = "people",
-            label = if (ru) "Участники" else "People",
-            icon = WireIcons.People,
-            onClick = { state.openPeopleSearch() },
-        ),
-        MssMenuItem(
-            id = "chats",
-            label = if (ru) "Сообщения" else "Messages",
-            icon = WireIcons.Message,
-            badgeCount = unreadChats,
-            onClick = { state.openChats() },
-        ),
-        MssMenuItem(
-            id = "meetings",
-            label = if (ru) "Встречи" else "Meetings",
-            icon = WireIcons.Meeting,
-            badgeCount = incomingPendingCount,
-            onClick = { state.openMeetingsHub() },
-        ),
-        MssMenuItem(
-            id = "map",
-            label = if (ru) "Карта\nплощадки" else "Venue\nmap",
-            icon = WireIcons.Map,
-            onClick = { state.openMap() },
-        ),
-        MssMenuItem(
-            id = "news",
-            label = if (ru) "Новости" else "News",
-            icon = WireIcons.News,
-            onClick = { state.openNewsFeed() },
-        ),
-        MssMenuItem(
-            id = "partners",
-            label = if (ru) "Партнёры" else "Partners",
-            icon = WireIcons.Hand,
-            onClick = { state.openPartners() },
-        ),
-    )
+    // Minimalist MSS mainItems: show «Моя программа» only if user actually has favorited/enrolled
+    // sessions, and show «Встречи» only if user actually has active meetings/booth bookings.
+    val mainItems = buildList {
+        add(
+            MssMenuItem(
+                id = "program",
+                label = if (ru) "Программа" else "Program",
+                icon = WireIcons.Calendar,
+                onClick = { state.openProgram() },
+            ),
+        )
+        if (hasSavedProgram) {
+            add(
+                MssMenuItem(
+                    id = "my_schedule",
+                    label = if (ru) "Моя программа" else "My schedule",
+                    icon = WireIcons.Star,
+                    onClick = { state.openMySchedule() },
+                ),
+            )
+        }
+        add(
+            MssMenuItem(
+                id = "people",
+                label = if (ru) "Участники" else "People",
+                icon = WireIcons.People,
+                onClick = { state.openPeopleSearch() },
+            ),
+        )
+        add(
+            MssMenuItem(
+                id = "chats",
+                label = if (ru) "Сообщения" else "Messages",
+                icon = WireIcons.Message,
+                badgeCount = unreadChats,
+                onClick = { state.openChats() },
+            ),
+        )
+        if (hasActiveMeetings) {
+            add(
+                MssMenuItem(
+                    id = "meetings",
+                    label = if (ru) "Встречи" else "Meetings",
+                    icon = WireIcons.Meeting,
+                    badgeCount = incomingPendingCount,
+                    onClick = { state.openMeetingsHub() },
+                ),
+            )
+        }
+        add(
+            MssMenuItem(
+                id = "map",
+                label = if (ru) "Карта\nплощадки" else "Venue\nmap",
+                icon = WireIcons.Map,
+                onClick = { state.openMap() },
+            ),
+        )
+        add(
+            MssMenuItem(
+                id = "news",
+                label = if (ru) "Новости" else "News",
+                icon = WireIcons.News,
+                onClick = { state.openNewsFeed() },
+            ),
+        )
+        add(
+            MssMenuItem(
+                id = "partners",
+                label = if (ru) "Партнёры" else "Partners",
+                icon = WireIcons.Hand,
+                onClick = { state.openPartners() },
+            ),
+        )
+    }
 
     // Exact MSS systemItems (Profile, Sign out / Sign in below hairline divider)
     val systemItems = listOf(

@@ -5035,7 +5035,8 @@ private fun IosFloor2MapCanvas(
             if (hasMasks && isPointMasked(lbl.x.toDouble() + site.cx, lbl.y.toDouble() + site.cy)) continue
             vp.toScreen(lbl.x, lbl.y, tmp)
             if (tmp[0] < -60f || tmp[1] < -24f || tmp[0] > size.width + 60f || tmp[1] > size.height + 24f) continue
-            val display = if (!isZone && sc >= 12f && lbl.name.isNotEmpty()) "${lbl.text} ${lbl.name}" else lbl.text
+            val cleanLabel = lbl.text.replace(Regex("^стенд\\s*(?:№\\s*)?", RegexOption.IGNORE_CASE), "").trim().ifEmpty { lbl.text }
+            val display = if (!isZone && sc >= 12f && lbl.name.isNotEmpty()) "$cleanLabel · ${lbl.name}" else cleanLabel
             val cacheKey = (if (isZone) "Z:" else "N:") + display
             val cached = labelCache.getOrPut(cacheKey) {
                 CachedLabelLayout(

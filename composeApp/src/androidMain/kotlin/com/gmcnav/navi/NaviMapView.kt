@@ -74,6 +74,7 @@ class NaviMapView(ctx: Context) : View(ctx) {
     private val dp = resources.displayMetrics.density
     private val tmp = FloatArray(2); private val tmp2 = FloatArray(2)
     private val placed = ArrayList<RectF>()
+    private val standLabelPrefixRe = Regex("^стенд\\s*(?:№\\s*)?", RegexOption.IGNORE_CASE)
     private val path = Path()
     private val pLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11 * dp; color = Color.rgb(70, 78, 88) }
     private val pLabelZone = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11 * dp; color = Color.rgb(100, 108, 120) }
@@ -118,7 +119,8 @@ class NaviMapView(ctx: Context) : View(ctx) {
             if (hasMasks && isPointMasked(l.x + d.cx, l.y + d.cy)) continue
             v.toScreen(l.x, l.y, tmp)
             if (tmp[0] < -50 || tmp[1] < -20 || tmp[0] > width + 50 || tmp[1] > height + 20) continue
-            val text = if (!zone && v.scale >= 12f && l.name.isNotEmpty()) "${l.text} ${l.name}" else l.text
+            val cleanLabel = l.text.replace(standLabelPrefixRe, "").trim().ifEmpty { l.text }
+            val text = if (!zone && v.scale >= 12f && l.name.isNotEmpty()) "$cleanLabel · ${l.name}" else cleanLabel
             val p = if (zone) pLabelZone else pLabel
             val tw = p.measureText(text); val th = p.textSize
             val r = RectF(tmp[0] - tw / 2, tmp[1] - th, tmp[0] + tw / 2, tmp[1] + 3)

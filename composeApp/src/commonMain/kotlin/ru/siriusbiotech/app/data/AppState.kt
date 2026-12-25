@@ -2347,16 +2347,44 @@ class AppState(private val repo: AppRepository) {
 
         if (candidates.isEmpty()) return emptyList()
         val nowMs = currentMoscowMillis()
-        val upcomingOnly = candidates.filter { it.endMs > nowMs }
-        val pool = if (upcomingOnly.isNotEmpty()) upcomingOnly else candidates
-        return pool
+        // Show bottom route suggestion ONLY when an event or meeting is truly imminent
+        // (currently ongoing or starting within the next 3 hours, measured in hours/minutes).
+        val imminentWindowMs = 3L * 60L * 60_000L
+        val ru = lang != "en"
+        val imminent = candidates.filter { c ->
+            c.startMs < Long.MAX_VALUE &&
+                c.endMs > nowMs &&
+                (c.startMs - nowMs) <= imminentWindowMs
+        }
+        if (imminent.isEmpty()) return emptyList()
+        return imminent
             .sortedWith(
                 compareBy<Candidate> { it.startMs }
                     .thenBy { it.kindOrder }
                     .thenBy { it.suggestion.title },
             )
             .distinctBy { it.dedupKey }
-            .map { it.suggestion }
+            .map { c ->
+                val deltaMs = c.startMs - nowMs
+                val relativeTime = when {
+                    deltaMs <= 0L -> if (ru) "Идёт сейчас" else "Now"
+                    else -> {
+                        val remMin = ((deltaMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                        if (remMin < 60L) {
+                            if (ru) "Через $remMin мин" else "In $remMin min"
+                        } else {
+                            val h = remMin / 60L
+                            val m = remMin % 60L
+                            if (m == 0L) {
+                                if (ru) "Через $h ч" else "In $h h"
+                            } else {
+                                if (ru) "Через $h ч $m мин" else "In $h h $m min"
+                            }
+                        }
+                    }
+                }
+                c.suggestion.copy(timeLabel = relativeTime)
+            }
     }
 
     fun openMapToPoi(poiId: String, title: String = "", subtitle: String = "") {
