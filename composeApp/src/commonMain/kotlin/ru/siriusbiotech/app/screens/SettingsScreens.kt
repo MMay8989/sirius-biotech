@@ -53,6 +53,7 @@ import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.design.formatUiScale
 
 @Composable
 fun SettingsScreen(state: AppState) {
@@ -69,6 +70,14 @@ fun SettingsScreen(state: AppState) {
                 SettingsSectionTitle("Уведомления")
                 SettingsCardGroup {
                     SettingsRow("Настройки уведомлений", onClick = { state.openNotificationSettings() })
+                }
+                SettingsSectionTitle("Интерфейс")
+                SettingsCardGroup {
+                    SettingsRow(
+                        title = "Масштаб интерфейса",
+                        subtitle = formatUiScale(state.uiScale),
+                        onClick = { state.openUiScale() },
+                    )
                 }
                 SettingsSectionTitle("О приложении")
                 SettingsCardGroup {
@@ -149,6 +158,15 @@ fun SettingsScreen(state: AppState) {
             SettingsSectionTitle("Уведомления")
             SettingsCardGroup {
                 SettingsRow("Настройки уведомлений", onClick = { state.openNotificationSettings() })
+            }
+
+            SettingsSectionTitle("Интерфейс")
+            SettingsCardGroup {
+                SettingsRow(
+                    title = "Масштаб интерфейса",
+                    subtitle = formatUiScale(state.uiScale),
+                    onClick = { state.openUiScale() },
+                )
             }
 
             SettingsSectionTitle("О приложении")

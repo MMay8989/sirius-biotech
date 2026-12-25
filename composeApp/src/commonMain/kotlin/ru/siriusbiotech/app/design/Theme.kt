@@ -68,6 +68,10 @@ object SiriusColors {
     val RedTint = DangerTint
     val White = Color.White
 
+    // Theme-aware glass tint for the floating bottom tab bar. The dark theme
+    // will switch this token to black/neutral once it is implemented.
+    val TabBarGlass = Color.White
+
     val HeroGradient = Brush.linearGradient(listOf(Blue, Color(0xFF00A39E), Green))
     val HeroGradientColors = listOf(Blue, Color(0xFF00A39E), Green)
     val SoftGradient = Brush.verticalGradient(listOf(TealTint, Background))

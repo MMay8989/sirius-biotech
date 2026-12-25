@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
@@ -21,6 +22,8 @@ import ru.siriusbiotech.app.currentMoscowClock
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.currentMoscowMillis
 import ru.siriusbiotech.app.parseMoscowDateTimeMillis
+import ru.siriusbiotech.app.design.UI_SCALE_DEFAULT
+import ru.siriusbiotech.app.design.normalizeUiScale
 
 enum class AppStage { Loading, Welcome, Login, Splash, Main }
 
@@ -69,6 +72,7 @@ sealed interface Route {
     data object Sessions : Route
     data object DeleteAccount : Route
     data object PasswordSetup : Route
+    data object UiScale : Route
 }
 
 private fun newClientMessageId(): String {
@@ -84,6 +88,8 @@ class AppState(private val repo: AppRepository) {
 
     var stage by mutableStateOf(AppStage.Loading)
         private set
+    var splashProgress by mutableStateOf(0.06f)
+        private set
     var loginMethod by mutableStateOf(LoginMethod.EmailCode)
         private set
     var loginBusy by mutableStateOf(false)
@@ -91,6 +97,8 @@ class AppState(private val repo: AppRepository) {
     var loginError by mutableStateOf<String?>(null)
         private set
     var serverUrl by mutableStateOf(repo.getBaseUrl())
+        private set
+    var uiScale by mutableStateOf(normalizeUiScale(repo.getUiScale()))
         private set
     var authScreen by mutableStateOf(AuthScreen.Login)
         private set
@@ -561,7 +569,9 @@ class AppState(private val repo: AppRepository) {
 
     private fun restoreSession() {
         scope.launch {
+            splashProgress = 0.08f
             refreshSystemConfig()
+            splashProgress = 0.22f
             if (maintenance) return@launch
             try {
                 val restored = repo.restoreSession()
@@ -572,19 +582,46 @@ class AppState(private val repo: AppRepository) {
                     isGuest = false
                     outgoingQueue.clear()
                     outgoingQueue.addAll(runCatching { repo.loadCachedOutbox() }.getOrDefault(emptyList()))
+                    splashProgress = 0.42f
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
-                    delay(1500)
-                    load.await()
+                    runSplashProgress(1500) { load.await() }
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                     flushOutgoingQueue()
                 }
             } catch (_: Exception) {
+                splashProgress = 0f
                 stage = AppStage.Welcome
             }
         }
+    }
+
+    /**
+     * Drives the SYS-01 progress bar while real startup work is running.
+     * The bar approaches the cap smoothly, waits for both the task and the
+     * minimum splash duration, then completes before the screen changes.
+     */
+    private suspend fun runSplashProgress(minDurationMs: Long, waitFor: suspend () -> Unit) {
+        coroutineScope {
+            var current = splashProgress.coerceAtLeast(0.08f)
+            splashProgress = current
+            val cap = 0.82f
+            val ticker = launch {
+                while (isActive && current < cap) {
+                    delay(70)
+                    current = (current + (cap - current) * 0.12f + 0.012f).coerceAtMost(cap)
+                    splashProgress = current
+                }
+            }
+            val minimum = launch { delay(minDurationMs) }
+            waitFor()
+            minimum.join()
+            ticker.cancel()
+        }
+        splashProgress = 1f
+        delay(260)
     }
 
     private suspend fun refreshSystemConfig() {
@@ -710,15 +747,16 @@ class AppState(private val repo: AppRepository) {
                 val loggedIn = repo.loginByCode(code)
                 profile = loggedIn
                 loginBusy = false
+                splashProgress = 0.08f
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1700)
                 try {
-                    load.await()
+                    runSplashProgress(1700) { load.await() }
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                 } catch (e: Exception) {
+                    splashProgress = 0f
                     repo.logout()
                     profile = null
                     stage = AppStage.Login
@@ -840,16 +878,17 @@ class AppState(private val repo: AppRepository) {
                 otpEmail = ""
                 otpDemoCode = ""
                 if (profileCompleteForMain(details)) {
+                    splashProgress = 0.08f
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
-                    delay(1500)
                     try {
-                        load.await()
+                        runSplashProgress(1500) { load.await() }
                         stage = AppStage.Main
                         tab = MainTab.Home
                         stack = emptyList()
                         authScreen = AuthScreen.Login
                     } catch (e: Exception) {
+                        splashProgress = 0f
                         repo.logout()
                         profile = null
                         stage = AppStage.Login
@@ -890,16 +929,17 @@ class AppState(private val repo: AppRepository) {
                 val loggedIn = repo.passwordLogin(email, password)
                 profile = loggedIn
                 loginBusy = false
+                splashProgress = 0.08f
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1500)
                 try {
-                    load.await()
+                    runSplashProgress(1500) { load.await() }
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
+                    splashProgress = 0f
                     repo.logout()
                     profile = null
                     stage = AppStage.Login
@@ -1000,16 +1040,17 @@ class AppState(private val repo: AppRepository) {
                 profile = updated
                 onboardingDone = true
                 onboardingBusy = false
+                splashProgress = 0.08f
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1600)
                 try {
-                    load.await()
+                    runSplashProgress(1600) { load.await() }
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
+                    splashProgress = 0f
                     stage = AppStage.Login
                     authScreen = AuthScreen.Onboarding
                     onboardingStep = 4
@@ -1141,8 +1182,9 @@ class AppState(private val repo: AppRepository) {
                 stopAllTyping()
                 stack = emptyList()
                 tab = MainTab.Home
+                splashProgress = 0.08f
                 stage = AppStage.Splash
-                delay(1200)
+                runSplashProgress(1200) { }
                 stage = AppStage.Main
             } catch (e: Exception) {
                 if (e is ApiException && e.code == 0) isOffline = true
@@ -1499,6 +1541,18 @@ class AppState(private val repo: AppRepository) {
     fun openSupport() { stack = stack + Route.Support }
     fun openNotificationSettings() { stack = stack + Route.NotificationSettings }
     fun openAboutApp() { stack = stack + Route.AboutApp }
+    fun openUiScale() { stack = stack + Route.UiScale }
+
+    fun updateUiScale(value: Float) {
+        val next = normalizeUiScale(value)
+        if (next == uiScale) return
+        uiScale = next
+        repo.saveUiScale(next)
+    }
+
+    fun resetUiScale() {
+        updateUiScale(UI_SCALE_DEFAULT)
+    }
     fun openSessions() {
         stack = stack + Route.Sessions
         loadSessions()

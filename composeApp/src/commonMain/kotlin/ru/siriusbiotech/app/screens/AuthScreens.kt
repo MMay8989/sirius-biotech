@@ -1,8 +1,12 @@
 package ru.siriusbiotech.app.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -32,8 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -61,6 +68,7 @@ import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireCheckbox
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.design.brandGradientMesh
 
 @Composable
 fun WelcomeScreen(state: AppState) {
@@ -74,8 +82,8 @@ fun WelcomeScreen(state: AppState) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.55f)
-                    .background(SiriusColors.HeroGradient),
+                    .weight(0.52f)
+                    .brandGradientMesh(),
             ) {
                 Column(
                     modifier = Modifier
@@ -84,7 +92,7 @@ fun WelcomeScreen(state: AppState) {
                         .padding(
                             start = if (compact) 18.dp else 22.dp,
                             end = if (compact) 18.dp else 22.dp,
-                            top = if (compact) 14.dp else 20.dp,
+                            top = if (compact) 10.dp else 14.dp,
                             bottom = if (compact) 20.dp else 26.dp,
                         ),
                 ) {
@@ -93,8 +101,8 @@ fun WelcomeScreen(state: AppState) {
                         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Top,
                     ) {
-                        FederalLogo(width = if (compact) 118.dp else 142.dp)
-                        UniversityLogo(width = if (compact) 100.dp else 122.dp)
+                        FederalLogo(width = if (compact) 132.dp else 156.dp)
+                        UniversityLogo(width = if (compact) 114.dp else 134.dp)
                     }
                     Spacer(Modifier.weight(1f))
                     val titleSize = if (compact) 36.sp else 45.sp
@@ -110,6 +118,17 @@ fun WelcomeScreen(state: AppState) {
                             color = Color.White,
                             letterSpacing = (-0.6).sp,
                             softWrap = false,
+                            modifier = Modifier.drawBehind {
+                                val stroke = 1.5.dp.toPx()
+                                val lineY = size.height - 3.dp.toPx()
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    start = Offset(0f, lineY),
+                                    end = Offset(size.width, lineY),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                            },
                         )
                     }
                     WireText(
@@ -136,14 +155,14 @@ fun WelcomeScreen(state: AppState) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.45f)
+                    .weight(0.48f)
                     .background(SiriusColors.Surface)
                     .navigationBarsPadding()
                     .padding(
                         start = if (compact) 18.dp else 22.dp,
                         end = if (compact) 18.dp else 22.dp,
                         top = if (compact) 19.dp else 23.dp,
-                        bottom = if (compact) 16.dp else 20.dp,
+                        bottom = if (compact) 38.dp else 44.dp,
                     ),
             ) {
                 Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (compact) 13.dp else 16.dp)) {
@@ -213,11 +232,16 @@ private fun WelcomeFeature(text: String, compact: Boolean) {
 }
 
 @Composable
-fun SplashScreen() {
+fun SplashScreen(progress: Float = 0f) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "splashProgress",
+    )
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.HeroGradient),
+            .brandGradientMesh(),
     ) {
         val compact = maxWidth < 340.dp
         val titleGap = maxHeight * 0.15f
@@ -230,7 +254,7 @@ fun SplashScreen() {
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
                 FederalLogo(width = if (compact) 100.dp else 118.dp)
@@ -308,8 +332,9 @@ fun SplashScreen() {
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.52f)
+                        .fillMaxWidth(animatedProgress)
                         .height(4.dp)
+                        .clip(SiriusShape)
                         .background(Color.White),
                 )
             }
@@ -335,7 +360,11 @@ fun LoginScreen(state: AppState) {
     var showServerDialog by remember { mutableStateOf(false) }
     val selectedIndex = LoginMethod.entries.indexOf(state.loginMethod)
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .brandGradientMesh(),
+    ) {
         val compact = maxWidth < 340.dp
         Column(
             modifier = Modifier
@@ -344,19 +373,27 @@ fun LoginScreen(state: AppState) {
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 17.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val titleSize = if (compact) 21.5.sp else 25.sp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+            val titleSize = if (compact) 21.sp else 24.sp
             WireText(
                 text = "Вход в аккаунт саммита",
                 size = titleSize,
                 lineHeight = (titleSize.value * 1.08f).sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
+                weight = FontWeight.ExtraBold,
+                color = Color.White,
                 letterSpacing = if (compact) 0.22.sp else 0.35.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
             SegmentedTabs(
                 options = if (compact) {
                     listOf("По коду", "По паролю", "Участник")
@@ -365,16 +402,20 @@ fun LoginScreen(state: AppState) {
                 },
                 selectedIndex = selectedIndex,
                 onSelect = { state.selectLoginMethod(LoginMethod.entries[it]) },
+                onDark = true,
             )
 
             when (state.loginMethod) {
                 LoginMethod.EmailCode -> {
                     Spacer(Modifier.height(18.dp))
                     WireText(
-                        text = "Введите почту, указанную при регистрации — мы отправим код подтверждения.",
+                        text = "Введите почту, указанную при регистрации, и мы отправим код подтверждения.",
                         size = 14.sp,
                         lineHeight = 20.sp,
-                        color = SiriusColors.Muted,
+                        weight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.95f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(14.dp))
                     SiriusTextField(
@@ -386,28 +427,34 @@ fun LoginScreen(state: AppState) {
                         },
                         placeholder = "name@example.com",
                         keyboardType = KeyboardType.Email,
+                        onDark = true,
                     )
                     ConsentRow(
                         checked = consentChecked,
                         onCheckedChange = { consentChecked = it },
                         onOpenConsent = { showConsent = true },
+                        onDark = true,
                     )
                     SiriusButton(
                         text = "Получить код",
                         onClick = { state.startEmailCode(email) },
                         enabled = email.isNotBlank() && '@' in email && consentChecked && !state.loginBusy,
                         loading = state.loginBusy,
+                        onDark = true,
                     )
                     if (state.authCandidates.isNotEmpty()) {
                         Spacer(Modifier.height(12.dp))
                         WireText(
-                            text = "Найдено несколько участников — выберите себя",
+                            text = "Найдено несколько участников, выберите себя",
                             size = 12.5.sp,
                             lineHeight = 16.sp,
-                            color = SiriusColors.Muted,
+                            weight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.9f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(8.dp))
-                        Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             state.authCandidates.forEach { candidate ->
                                 AppCard(
                                     onClick = { state.chooseAuthCandidate(candidate) },
@@ -439,14 +486,27 @@ fun LoginScreen(state: AppState) {
                             text = state.loginError.orEmpty(),
                             size = 12.sp,
                             lineHeight = 16.sp,
-                            color = SiriusColors.Danger,
+                            weight = FontWeight.Medium,
+                            color = Color(0xFFFFD8D8),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    LoginLink("Продолжить без входа", topPadding = 6.dp, onClick = { state.enterGuest() })
+                    LoginLink("Продолжить без входа", topPadding = 6.dp, onDark = true, onClick = { state.enterGuest() })
                 }
 
                 LoginMethod.Password -> {
                     Spacer(Modifier.height(18.dp))
+                    WireText(
+                        text = "Введите почту и пароль, чтобы войти в аккаунт.",
+                        size = 14.sp,
+                        lineHeight = 20.sp,
+                        weight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.95f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(14.dp))
                     SiriusTextField(
                         label = "Электронная почта",
                         value = email,
@@ -456,6 +516,7 @@ fun LoginScreen(state: AppState) {
                         },
                         placeholder = "name@example.com",
                         keyboardType = KeyboardType.Email,
+                        onDark = true,
                     )
                     Spacer(Modifier.height(12.dp))
                     SiriusTextField(
@@ -468,6 +529,7 @@ fun LoginScreen(state: AppState) {
                         placeholder = "Ваш пароль",
                         keyboardType = KeyboardType.Password,
                         isPassword = true,
+                        onDark = true,
                     )
                     Spacer(Modifier.height(18.dp))
                     SiriusButton(
@@ -475,6 +537,7 @@ fun LoginScreen(state: AppState) {
                         onClick = { state.passwordLogin(email, password) },
                         enabled = email.isNotBlank() && password.isNotBlank() && !state.loginBusy,
                         loading = state.loginBusy,
+                        onDark = true,
                     )
                     if (!state.loginError.isNullOrBlank()) {
                         Spacer(Modifier.height(10.dp))
@@ -482,19 +545,25 @@ fun LoginScreen(state: AppState) {
                             text = state.loginError.orEmpty(),
                             size = 12.sp,
                             lineHeight = 16.sp,
-                            color = SiriusColors.Danger,
+                            weight = FontWeight.Medium,
+                            color = Color(0xFFFFD8D8),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    LoginLink("Забыли пароль?", topPadding = 6.dp, onClick = { state.openRecovery() })
+                    LoginLink("Забыли пароль?", topPadding = 6.dp, onDark = true, onClick = { state.openRecovery() })
                 }
 
                 LoginMethod.ParticipantCode -> {
                     Spacer(Modifier.height(18.dp))
                     WireText(
-                        text = "Введите шестизначный код, который выдал организатор. Этот способ временный — для работы с demo backend.",
+                        text = "Введите шестизначный код, который выдал организатор. Этот способ временный, для работы с demo backend.",
                         size = 14.sp,
                         lineHeight = 20.sp,
-                        color = SiriusColors.Muted,
+                        weight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.95f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(18.dp))
                     SiriusTextField(
@@ -506,6 +575,7 @@ fun LoginScreen(state: AppState) {
                         },
                         placeholder = "6 цифр",
                         keyboardType = KeyboardType.NumberPassword,
+                        onDark = true,
                     )
                     Spacer(Modifier.height(18.dp))
                     SiriusButton(
@@ -513,6 +583,7 @@ fun LoginScreen(state: AppState) {
                         onClick = { state.login(participantCode) },
                         enabled = participantCode.length == 6,
                         loading = state.loginBusy,
+                        onDark = true,
                     )
                     if (!state.loginError.isNullOrBlank()) {
                         Spacer(Modifier.height(10.dp))
@@ -520,11 +591,14 @@ fun LoginScreen(state: AppState) {
                             text = state.loginError.orEmpty(),
                             size = 12.sp,
                             lineHeight = 16.sp,
-                            color = SiriusColors.Danger,
+                            weight = FontWeight.Medium,
+                            color = Color(0xFFFFD8D8),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     Spacer(Modifier.height(18.dp))
-                    DemoCodesNote()
+                    DemoCodesNote(onDark = true)
                 }
             }
 
@@ -533,7 +607,8 @@ fun LoginScreen(state: AppState) {
                 text = "Сервер: ${state.serverUrl}",
                 size = 11.sp,
                 lineHeight = 14.sp,
-                color = SiriusColors.Muted,
+                weight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -545,10 +620,11 @@ fun LoginScreen(state: AppState) {
                 text = "Нажмите, чтобы изменить адрес backend",
                 size = 10.sp,
                 lineHeight = 13.sp,
-                color = SiriusColors.Placeholder,
+                color = Color.White.copy(alpha = 0.58f),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().clickable { showServerDialog = true }.padding(bottom = 18.dp),
+                modifier = Modifier.fillMaxWidth().clickable { showServerDialog = true }.padding(bottom = 4.dp),
             )
+            }
         }
     }
 
@@ -603,12 +679,15 @@ private fun ConsentRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     onOpenConsent: () -> Unit,
+    onDark: Boolean = false,
 ) {
     val prefix = "Я согласен на "
     val linkText = "обработку персональных данных"
+    val baseColor = if (onDark) Color.White.copy(alpha = 0.92f) else SiriusColors.Muted
+    val linkColor = if (onDark) Color.White else SiriusColors.TealDark
     val text = buildAnnotatedString {
         append(prefix)
-        withStyle(SpanStyle(color = SiriusColors.TealDark, textDecoration = TextDecoration.Underline)) {
+        withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.SemiBold)) {
             append(linkText)
         }
     }
@@ -618,7 +697,11 @@ private fun ConsentRow(
             .padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        WireCheckbox(checked = checked, onCheckedChange = onCheckedChange)
+        WireCheckbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            onDark = onDark,
+        )
         Spacer(Modifier.width(10.dp))
         ClickableText(
             text = text,
@@ -626,7 +709,8 @@ private fun ConsentRow(
                 fontFamily = AppFontFamily,
                 fontSize = 12.5.sp,
                 lineHeight = 17.sp,
-                color = SiriusColors.Muted,
+                fontWeight = FontWeight.Medium,
+                color = baseColor,
             ),
             modifier = Modifier.weight(1f),
             onClick = { offset ->
@@ -637,7 +721,12 @@ private fun ConsentRow(
 }
 
 @Composable
-private fun LoginLink(text: String, topPadding: Dp = 0.dp, onClick: () -> Unit) {
+private fun LoginLink(
+    text: String,
+    topPadding: Dp = 0.dp,
+    onDark: Boolean = false,
+    onClick: () -> Unit,
+) {
     Spacer(Modifier.height(topPadding))
     Box(
         modifier = Modifier
@@ -652,29 +741,40 @@ private fun LoginLink(text: String, topPadding: Dp = 0.dp, onClick: () -> Unit) 
             size = 14.sp,
             lineHeight = 18.sp,
             weight = FontWeight.SemiBold,
-            color = SiriusColors.Accent,
+            color = if (onDark) Color.White else SiriusColors.Accent,
             textAlign = TextAlign.Center,
         )
     }
 }
 
 @Composable
-private fun DemoCodesNote() {
+private fun DemoCodesNote(onDark: Boolean = false) {
     val shape = SiriusShape
+    val background = if (onDark) Color.White.copy(alpha = 0.12f) else Color(0xFFF6F8F8)
+    val border = if (onDark) Color.White.copy(alpha = 0.3f) else SiriusColors.LineStrong
+    val titleColor = if (onDark) Color.White else SiriusColors.Ink
+    val bodyColor = if (onDark) Color.White.copy(alpha = 0.86f) else SiriusColors.Muted
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Color(0xFFF6F8F8))
-            .border(1.5.dp, SiriusColors.LineStrong, shape)
+            .background(background)
+            .border(1.5.dp, border, shape)
             .padding(12.dp),
     ) {
-        WireText("Демо-коды для теста", size = 12.sp, lineHeight = 15.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
+        WireText(
+            "Демо-коды для теста",
+            size = 12.sp,
+            lineHeight = 15.sp,
+            weight = FontWeight.Bold,
+            color = titleColor,
+        )
         WireText(
             text = "111111 — Анна Петрова\n222222 — Марк Левин\n333333 — Дмитрий Волков\n444444 — Елена Соколова\n555555 — Игорь Смирнов\n666666 — Ольга Кузнецова\n777777 — Мария Ким",
             size = 12.sp,
             lineHeight = 17.sp,
-            color = SiriusColors.Muted,
+            weight = FontWeight.Medium,
+            color = bodyColor,
             modifier = Modifier.padding(top = 4.dp),
         )
     }

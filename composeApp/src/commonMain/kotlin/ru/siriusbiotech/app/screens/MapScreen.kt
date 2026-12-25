@@ -80,6 +80,7 @@ import ru.siriusbiotech.app.data.MapZone
 import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.design.AppCard
+import ru.siriusbiotech.app.design.mainTabBottomClearance
 import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.PillButton
 import ru.siriusbiotech.app.design.SearchField
@@ -249,6 +250,7 @@ private fun hitTest(
 fun MapScreen(state: AppState) {
     val bitmap = rememberMapBaseBitmap()
     val density = LocalDensity.current
+    val cardBottomPadding = mainTabBottomClearance(extra = 10.dp)
     val scope = rememberCoroutineScope()
     val textMeasurer = rememberTextMeasurer()
     var query by rememberSaveable { mutableStateOf("") }
@@ -295,7 +297,7 @@ fun MapScreen(state: AppState) {
     }
 
     val cardTopPx = if (cardHeightPx > 0 && viewport.height > 0) {
-        (viewport.height - cardHeightPx - with(density) { 10.dp.toPx() }).coerceAtLeast(0f)
+        (viewport.height - cardHeightPx - with(density) { cardBottomPadding.toPx() }).coerceAtLeast(0f)
     } else 0f
 
     LaunchedEffect(selectedZoneId, selectedTable, cameraRequest, cardTopPx, viewport, bitmap) {
@@ -566,7 +568,7 @@ fun MapScreen(state: AppState) {
                     },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .padding(start = 12.dp, end = 12.dp, bottom = cardBottomPadding)
                         .onSizeChanged { cardHeightPx = it.height },
                 )
             }
@@ -677,7 +679,6 @@ private fun MapZoneCard(
                 .fillMaxWidth()
                 .heightIn(max = 310.dp)
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = 15.dp, vertical = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -3,6 +3,8 @@ package ru.siriusbiotech.app.data
 interface AppRepository {
     fun getBaseUrl(): String
     fun setBaseUrl(url: String)
+    fun getUiScale(): Float = 1f
+    fun saveUiScale(scale: Float) {}
     fun getSuggestedBaseUrls(): List<String>
     fun startNetworkMonitoring(onChange: (Boolean) -> Unit)
     fun stopNetworkMonitoring()

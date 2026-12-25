@@ -9,14 +9,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 @Composable
-actual fun PlatformSystemBars(useLightIcons: Boolean) {
+actual fun PlatformSystemBars(useLightStatusIcons: Boolean, useLightNavigationIcons: Boolean) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val activity = view.context.findActivity() ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(activity.window, view)
-            controller.isAppearanceLightStatusBars = !useLightIcons
-            controller.isAppearanceLightNavigationBars = !useLightIcons
+            controller.isAppearanceLightStatusBars = !useLightStatusIcons
+            controller.isAppearanceLightNavigationBars = !useLightNavigationIcons
         }
     }
 }

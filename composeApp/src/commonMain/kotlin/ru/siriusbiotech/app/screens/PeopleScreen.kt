@@ -78,6 +78,7 @@ import ru.siriusbiotech.app.design.EmptyState
 import ru.siriusbiotech.app.design.GuestPromptCard
 import ru.siriusbiotech.app.design.FilterChipFlow
 import ru.siriusbiotech.app.design.PhotoHero
+import ru.siriusbiotech.app.design.MainTabBottomSpacer
 import ru.siriusbiotech.app.design.PhotoPlaceholder
 import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.PillButton
@@ -160,7 +161,7 @@ fun PeopleScreen(state: AppState) {
                         text = "Войдите в аккаунт, чтобы назначать встречи и управлять заявками.",
                     ) else MeetingsTab(state, compact)
                 }
-                Spacer(Modifier.height(28.dp))
+                MainTabBottomSpacer(extra = 28.dp)
             }
         }
         }

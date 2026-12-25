@@ -62,6 +62,7 @@ import ru.siriusbiotech.app.design.DetailTopBar
 import ru.siriusbiotech.app.design.EmptyState
 import ru.siriusbiotech.app.design.GuestPromptCard
 import ru.siriusbiotech.app.design.FilterChipFlow
+import ru.siriusbiotech.app.design.MainTabBottomSpacer
 import ru.siriusbiotech.app.design.PhotoPlaceholder
 import ru.siriusbiotech.app.design.PillButton
 import ru.siriusbiotech.app.design.SearchField
@@ -175,7 +176,7 @@ fun ScheduleScreen(state: AppState) {
                     state.scheduleTab == 0 -> PersonalSchedule(state, selectedDate, compact)
                     else -> ProgramSchedule(state, selectedDate, compact)
                 }
-                Spacer(Modifier.height(28.dp))
+                MainTabBottomSpacer(extra = 28.dp)
             }
         }
         }

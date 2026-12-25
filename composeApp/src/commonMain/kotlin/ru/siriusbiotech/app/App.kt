@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -35,6 +38,7 @@ import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusTheme
 import ru.siriusbiotech.app.design.InAppNotificationBanner
 import ru.siriusbiotech.app.design.Toast
+import ru.siriusbiotech.app.design.UI_SCALE_BASE
 import ru.siriusbiotech.app.screens.BookingScreen
 import ru.siriusbiotech.app.screens.BookingSuccessScreen
 import ru.siriusbiotech.app.data.AuthScreen
@@ -76,6 +80,7 @@ import ru.siriusbiotech.app.screens.SettingsScreen
 import ru.siriusbiotech.app.screens.SupportScreen
 import ru.siriusbiotech.app.screens.SpeakerScreen
 import ru.siriusbiotech.app.screens.SplashScreen
+import ru.siriusbiotech.app.screens.UiScaleScreen
 import ru.siriusbiotech.app.screens.WelcomeScreen
 
 @Composable
@@ -85,16 +90,28 @@ fun App(repository: AppRepository) {
         onDispose { state.dispose() }
     }
 
-    val lightSystemBars = when (state.stage) {
+    val gradientAuth = state.stage == AppStage.Login && state.authScreen == AuthScreen.Login
+    val lightStatusBars = when (state.stage) {
         AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
-        AppStage.Login -> false
+        AppStage.Login -> gradientAuth
         AppStage.Main -> false
     }
-    PlatformSystemBars(lightSystemBars)
+    val lightNavigationBars = when (state.stage) {
+        AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
+        AppStage.Login -> gradientAuth
+        AppStage.Main -> false
+    }
+    PlatformSystemBars(lightStatusBars, lightNavigationBars)
     PlatformBackHandler(enabled = state.canHandleBack()) {
         state.handleBack()
     }
 
+    val baseDensity = LocalDensity.current
+    val scaledDensity = Density(
+        density = baseDensity.density * UI_SCALE_BASE * state.uiScale,
+        fontScale = baseDensity.fontScale,
+    )
+    CompositionLocalProvider(LocalDensity provides scaledDensity) {
     SiriusTheme {
         if (state.maintenance) {
             MaintenanceScreen(onRetry = { state.retrySystemConfig() })
@@ -108,7 +125,7 @@ fun App(repository: AppRepository) {
             if (state.forumClosed) ArchiveBanner()
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (state.stage) {
-                    AppStage.Loading -> SplashScreen()
+                    AppStage.Loading -> SplashScreen(state.splashProgress)
                     AppStage.Welcome -> WelcomeScreen(state)
                     AppStage.Login -> when (state.authScreen) {
                         AuthScreen.Login -> LoginScreen(state)
@@ -117,7 +134,7 @@ fun App(repository: AppRepository) {
                         AuthScreen.Onboarding -> OnboardingScreen(state)
                         AuthScreen.Recovery -> RecoveryScreen(state)
                     }
-                    AppStage.Splash -> SplashScreen()
+                    AppStage.Splash -> SplashScreen(state.splashProgress)
                     AppStage.Main -> MainShell(state)
                 }
             }
@@ -151,26 +168,22 @@ fun App(repository: AppRepository) {
             }
         }
     }
+    }
 }
 
 @Composable
 private fun MainShell(state: AppState) {
     val route = state.currentRoute
     Box(modifier = Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.weight(1f)) {
-                if (route == null) {
-                    MainTabs(state)
-                } else {
-                    RouteContent(state, route)
-                }
-            }
-            if (route == null) {
-                BottomTabBar(
-                    selected = state.tab,
-                    onSelect = { state.selectTab(it) },
-                )
-            }
+        if (route == null) {
+            MainTabs(state)
+            BottomTabBar(
+                selected = state.tab,
+                onSelect = { state.selectTab(it) },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        } else {
+            RouteContent(state, route)
         }
         state.inAppBanner?.let { banner ->
             LaunchedEffect(banner.id) {
@@ -203,7 +216,7 @@ private fun MainShell(state: AppState) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (route == null) 78.dp else 18.dp),
+                    .padding(bottom = if (route == null) 104.dp else 18.dp),
             )
         }
     }
@@ -250,6 +263,7 @@ private fun RouteContent(state: AppState, route: Route) {
         Route.Sessions -> SessionsScreen(state)
         Route.DeleteAccount -> DeleteAccountScreen(state)
         Route.PasswordSetup -> PasswordSetupScreen(state)
+        Route.UiScale -> UiScaleScreen(state)
         Route.Notifications -> NotificationsScreen(state)
     }
 }

@@ -97,6 +97,7 @@ import ru.siriusbiotech.app.design.EmptyState
 import ru.siriusbiotech.app.design.GroupAvatar
 import ru.siriusbiotech.app.design.GuestPromptCard
 import ru.siriusbiotech.app.design.LoadingBlock
+import ru.siriusbiotech.app.design.MainTabBottomSpacer
 import ru.siriusbiotech.app.design.OfflineBanner
 import ru.siriusbiotech.app.design.PhotoPlaceholder
 import ru.siriusbiotech.app.design.PresenceAvatar
@@ -202,13 +203,14 @@ fun ChatsScreen(state: AppState) {
                     }
                 }
                 }
-                Spacer(Modifier.height(90.dp))
+                MainTabBottomSpacer(extra = 68.dp)
             }
             if (!state.isGuest) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 17.dp, bottom = 16.dp)
+                        .navigationBarsPadding()
+                        .padding(end = 17.dp, bottom = 90.dp)
                         .size(if (compact) 52.dp else 56.dp)
                         .clip(SiriusShape)
                         .background(SiriusColors.TealDark)

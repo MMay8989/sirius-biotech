@@ -34,13 +34,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import ru.siriusbiotech.app.currentHour
 import ru.siriusbiotech.app.currentMoscowDate
@@ -71,13 +81,14 @@ import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireChip
 import ru.siriusbiotech.app.design.WireIcons
+import ru.siriusbiotech.app.design.MainTabBottomSpacer
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.design.brandGradientMesh
 
 @Composable
 fun HomeScreen(state: AppState) {
     var filterOpen by remember { mutableStateOf(false) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
-    var recsHidden by rememberSaveable { mutableStateOf(false) }
     var openRecId by remember { mutableStateOf<String?>(null) }
 
     val categories = remember(state.posts) {
@@ -86,7 +97,9 @@ fun HomeScreen(state: AppState) {
     val visiblePosts = remember(state.posts, selectedCategory) {
         selectedCategory?.let { cat -> state.posts.filter { it.category == cat } } ?: state.posts
     }
-    val recommendations = remember(state.people, state.profile, state.hiddenRecommendations) { state.recommendedPeople() }
+    val recommendations = remember(state.people, state.profile, state.hiddenRecommendations) {
+        state.recommendedPeople().take(3)
+    }
     var nowMs by remember { mutableStateOf(currentMoscowMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -110,179 +123,196 @@ fun HomeScreen(state: AppState) {
             .background(SiriusColors.Background),
     ) {
         SharedHeader(state)
-        SwipeRefreshBox(
-            refreshing = state.refreshing,
-            onRefresh = { state.refreshAll() },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val compact = maxWidth < 340.dp
-            Column(
+            // Gradient + mesh starts below the white header. The opaque news
+            // surface below covers it as the page scrolls.
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 17.dp),
+                    .brandGradientMesh(),
+            )
+            SwipeRefreshBox(
+                refreshing = state.refreshing,
+                onRefresh = { state.refreshAll() },
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Spacer(Modifier.height(28.dp))
-                val greetingSize = if (compact) 24.sp else 28.sp
-                if (state.isGuest) {
-                    WireText(
-                        text = "Добро пожаловать!",
-                        size = greetingSize,
-                        lineHeight = (greetingSize.value * 1.05f).sp,
-                        weight = FontWeight.ExtraBold,
-                        color = SiriusColors.Ink,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    AppCard(padding = PaddingValues(16.dp)) {
-                        WireText("Вы просматриваете приложение как гость", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                        Spacer(Modifier.height(4.dp))
-                        WireText(
-                            "Войдите в аккаунт, чтобы участвовать во встречах, общаться в чатах и сохранять расписание.",
-                            size = 12.5.sp,
-                            lineHeight = 17.sp,
-                            color = SiriusColors.Muted,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        SiriusButton("Войти в аккаунт", onClick = { state.openGuestLogin() }, height = 48.dp)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                } else {
-                val hour = currentHour()
-                WireText(
-                    text = "${Greeting.forHour(hour)}, ${state.firstName()}",
-                    size = greetingSize,
-                    lineHeight = (greetingSize.value * 1.05f).sp,
-                    weight = FontWeight.ExtraBold,
-                    color = SiriusColors.Ink,
-                    letterSpacing = (-greetingSize.value * 0.04f).sp,
-                )
-                Spacer(Modifier.height(12.dp))
-                WireText(
-                    text = summitSubtitle(todayMoscow),
-                    size = if (compact) 13.5.sp else 14.5.sp,
-                    lineHeight = if (compact) 19.sp else 20.5.sp,
-                    color = SiriusColors.Muted,
-                )
-                Spacer(Modifier.height(14.dp))
-
-                if (upcoming != null) {
-                    HomeEventCard(
-                        start = upcoming.start,
-                        end = upcoming.end,
-                        title = upcoming.title,
-                        meta = upcoming.meta,
-                        timerLabel = formatEventCountdown(upcoming.targetMs, nowMs, compact),
-                        statusLabel = if (upcoming.isMeeting) "Принята" else null,
-                        onClick = {
-                            if (upcoming.isMeeting) {
-                                state.openMeeting(upcoming.id)
-                            } else {
-                                state.openSession(upcoming.id)
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                if (state.incomingPending.isNotEmpty()) {
-                    RequestCard(
-                        count = state.incomingPending.size,
-                        onClick = { state.openPeopleMeetings() },
-                    )
-                    Spacer(Modifier.height(14.dp))
-                }
-
-                if (!recsHidden && recommendations.isNotEmpty()) {
-                    QuickRecommendations(
-                        state = state,
-                        people = recommendations,
-                        compact = compact,
-                        openRecId = openRecId,
-                        onToggle = { id -> openRecId = if (openRecId == id) null else id },
-                        onHide = { recsHidden = true },
-                    )
-                } else if (recsHidden) {
-                    WireText(
-                        text = "Рекомендации скрыты, Показать",
-                        size = 12.5.sp,
-                        lineHeight = 16.sp,
-                        weight = FontWeight.SemiBold,
-                        color = SiriusColors.TealDark,
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val compact = maxWidth < 340.dp
+                    val viewportHeight = maxHeight
+                    Column(
                         modifier = Modifier
-                            .clip(SiriusShape)
-                            .clickable { recsHidden = false }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    )
-                }
-
-                }
-                Spacer(Modifier.height(20.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    WireText(
-                        text = "Новости",
-                        size = 18.sp,
-                        lineHeight = 22.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.Ink,
-                        letterSpacing = (-0.36).sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    WireText(
-                        text = if (selectedCategory == null) "Фильтры" else "Фильтры, 1",
-                        size = 12.5.sp,
-                        lineHeight = 16.sp,
-                        weight = FontWeight.SemiBold,
-                        color = SiriusColors.Accent,
-                        modifier = Modifier
-                            .clip(SiriusShape)
-                            .clickable { filterOpen = true }
-                            .padding(horizontal = 5.dp, vertical = 6.dp),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                if (selectedCategory != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Tag(selectedCategory.orEmpty(), background = SiriusColors.TealTint, color = SiriusColors.TealDark)
-                        Spacer(Modifier.width(10.dp))
-                        WireText(
-                            text = "Сбросить",
-                            size = 12.sp,
-                            lineHeight = 15.sp,
-                            color = SiriusColors.Accent,
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .clip(SiriusShape)
-                                .clickable { selectedCategory = null }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                if (visiblePosts.isEmpty()) {
-                    EmptyState(
-                        title = "Новостей пока нет",
-                        text = "Когда организаторы опубликуют новости, они появятся здесь.",
-                    )
-                } else {
-                    val featured = visiblePosts.first()
-                    FeaturedPostCard(featured) { state.openPost(featured.id) }
-                    val rest = visiblePosts.drop(1)
-                    if (rest.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            rest.forEach { post ->
-                                CompactPostRow(post) { state.openPost(post.id) }
+                                .fillMaxWidth()
+                                .padding(horizontal = 17.dp),
+                        ) {
+                            Spacer(Modifier.height(28.dp))
+                            val greetingSize = if (compact) 24.sp else 28.sp
+                            if (state.isGuest) {
+                                WireText(
+                                    text = "Добро пожаловать!",
+                                    size = greetingSize,
+                                    lineHeight = (greetingSize.value * 1.05f).sp,
+                                    weight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                AppCard(padding = PaddingValues(16.dp)) {
+                                    WireText("Вы просматриваете приложение как гость", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
+                                    Spacer(Modifier.height(4.dp))
+                                    WireText(
+                                        "Войдите в аккаунт, чтобы участвовать во встречах, общаться в чатах и сохранять расписание.",
+                                        size = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        color = SiriusColors.Muted,
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    SiriusButton("Войти в аккаунт", onClick = { state.openGuestLogin() }, height = 48.dp)
+                                }
+                            } else {
+                                val hour = currentHour()
+                                WireText(
+                                    text = "${Greeting.forHour(hour)}, ${state.firstName()}",
+                                    size = greetingSize,
+                                    lineHeight = (greetingSize.value * 1.05f).sp,
+                                    weight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    letterSpacing = (-greetingSize.value * 0.04f).sp,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                WireText(
+                                    text = summitSubtitle(todayMoscow),
+                                    size = if (compact) 13.5.sp else 14.5.sp,
+                                    lineHeight = if (compact) 19.sp else 20.5.sp,
+                                    weight = FontWeight.Medium,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                )
+                                Spacer(Modifier.height(14.dp))
+
+                                if (upcoming != null) {
+                                    HomeEventCard(
+                                        start = upcoming.start,
+                                        end = upcoming.end,
+                                        title = upcoming.title,
+                                        meta = upcoming.meta,
+                                        timerLabel = formatEventCountdown(upcoming.targetMs, nowMs, compact),
+                                        statusLabel = if (upcoming.isMeeting) "Принята" else null,
+                                        onClick = {
+                                            if (upcoming.isMeeting) {
+                                                state.openMeeting(upcoming.id)
+                                            } else {
+                                                state.openSession(upcoming.id)
+                                            }
+                                        },
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                }
+
+                                if (recommendations.isNotEmpty()) {
+                                    QuickRecommendations(
+                                        state = state,
+                                        people = recommendations,
+                                        compact = compact,
+                                        openRecId = openRecId,
+                                        onToggle = { id -> openRecId = if (openRecId == id) null else id },
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                }
+
+                                if (state.incomingPending.isNotEmpty()) {
+                                    RequestCard(
+                                        count = state.incomingPending.size,
+                                        onClick = { state.openPeopleMeetings() },
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                }
                             }
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = viewportHeight)
+                                .background(SiriusColors.Background)
+                                .padding(horizontal = 17.dp),
+                        ) {
+                            Spacer(Modifier.height(20.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                WireText(
+                                    text = "Новости",
+                                    size = 18.sp,
+                                    lineHeight = 22.sp,
+                                    weight = FontWeight.Bold,
+                                    color = SiriusColors.Ink,
+                                    letterSpacing = (-0.36).sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                WireText(
+                                    text = if (selectedCategory == null) "Фильтры" else "Фильтры, 1",
+                                    size = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    weight = FontWeight.SemiBold,
+                                    color = SiriusColors.Accent,
+                                    modifier = Modifier
+                                        .clip(SiriusShape)
+                                        .clickable { filterOpen = true }
+                                        .padding(horizontal = 5.dp, vertical = 6.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (selectedCategory != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Tag(selectedCategory.orEmpty(), background = SiriusColors.TealTint, color = SiriusColors.TealDark)
+                                    Spacer(Modifier.width(10.dp))
+                                    WireText(
+                                        text = "Сбросить",
+                                        size = 12.sp,
+                                        lineHeight = 15.sp,
+                                        color = SiriusColors.Accent,
+                                        modifier = Modifier
+                                            .clip(SiriusShape)
+                                            .clickable { selectedCategory = null }
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            if (visiblePosts.isEmpty()) {
+                                EmptyState(
+                                    title = "Новостей пока нет",
+                                    text = "Когда организаторы опубликуют новости, они появятся здесь.",
+                                )
+                            } else {
+                                val featured = visiblePosts.first()
+                                FeaturedPostCard(featured) { state.openPost(featured.id) }
+                                val rest = visiblePosts.drop(1)
+                                if (rest.isNotEmpty()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        rest.forEach { post ->
+                                            CompactPostRow(post) { state.openPost(post.id) }
+                                        }
+                                    }
+                                }
+                            }
+                            MainTabBottomSpacer(extra = 28.dp)
                         }
                     }
                 }
-                Spacer(Modifier.height(28.dp))
             }
-        }
         }
     }
 
@@ -370,39 +400,25 @@ private fun HomeEventCard(
         val compact = maxWidth < 300.dp
         AppCard(
             onClick = onClick,
-            background = SiriusColors.TealTint,
-            borderColor = Color(0xFFCFEDEE),
+            background = SiriusColors.Surface,
+            borderColor = SiriusColors.Line,
             padding = PaddingValues(if (compact) 15.dp else 17.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(SiriusShape)
-                        .background(SiriusColors.SoftBg)
-                        .padding(
-                            horizontal = if (compact) 8.dp else 10.dp,
-                            vertical = if (compact) 4.dp else 5.dp,
-                        ),
-                ) {
-                    WireText(
-                        text = "БЛИЖАЙШЕЕ МЕРОПРИЯТИЕ",
-                        size = if (compact) 9.5.sp else 11.sp,
-                        lineHeight = if (compact) 12.sp else 14.sp,
-                        weight = FontWeight.Medium,
-                        color = SiriusColors.Muted,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                Tag(
+                    text = "БЛИЖАЙШЕЕ МЕРОПРИЯТИЕ",
+                    color = SiriusColors.TealDark,
+                    fontSize = 9.5.sp,
+                )
                 Spacer(Modifier.weight(1f))
                 Spacer(Modifier.width(6.dp))
                 WireText(
                     text = timerLabel,
-                    size = if (compact) 9.5.sp else 11.sp,
-                    lineHeight = if (compact) 12.sp else 14.sp,
+                    size = 9.5.sp,
+                    lineHeight = 12.5.sp,
                     color = SiriusColors.Muted,
                     maxLines = 1,
                     softWrap = false,
@@ -513,118 +529,107 @@ private fun QuickRecommendations(
     compact: Boolean,
     openRecId: String?,
     onToggle: (String) -> Unit,
-    onHide: () -> Unit,
 ) {
+    val visible = people.take(3)
+    if (visible.isEmpty()) return
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(Modifier.weight(1f)) {
-                WireText(
-                    text = "Рекомендации",
-                    size = 18.sp,
-                    lineHeight = 22.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    letterSpacing = (-0.36).sp,
-                )
-                WireText(
-                    text = "Самые подходящие по интересам люди из вашего персонального списка рекомендаций",
-                    size = if (compact) 11.sp else 11.5.sp,
-                    lineHeight = if (compact) 14.5.sp else 15.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.padding(top = 4.dp).widthIn(max = if (compact) 220.dp else 290.dp),
-                )
-            }
-            WireText(
-                text = "Скрыть",
-                size = 13.sp,
-                lineHeight = 16.sp,
-                weight = FontWeight.SemiBold,
-                color = SiriusColors.TealDark,
-                modifier = Modifier
-                    .clip(SiriusShape)
-                    .clickable(onClick = onHide)
-                    .padding(start = 8.dp, top = 4.dp, bottom = 4.dp),
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+        WireText(
+            text = "Рекомендации",
+            size = 18.sp,
+            lineHeight = 22.sp,
+            weight = FontWeight.Bold,
+            color = Color.White,
+            letterSpacing = (-0.36).sp,
+        )
+        WireText(
+            text = "Самые подходящие по интересам люди из вашего персонального списка рекомендаций",
+            size = if (compact) 11.sp else 11.5.sp,
+            lineHeight = if (compact) 14.5.sp else 15.sp,
+            color = Color.White.copy(alpha = 0.84f),
+            modifier = Modifier.padding(top = 4.dp).widthIn(max = if (compact) 250.dp else 300.dp),
+        )
         Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
-        ) {
-            people.forEach { person ->
-                val expanded = openRecId == person.id
-                val shape = SiriusShape
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(shape)
-                        .background(if (expanded) SiriusColors.TealTint else SiriusColors.Surface)
-                        .border(1.5.dp, if (expanded) Color(0xFFBFDCDC) else SiriusColors.Line, shape)
-                        .clickable { state.openPerson(person.id) },
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                start = if (compact) 5.dp else 6.dp,
-                                end = if (compact) 5.dp else 6.dp,
-                                top = if (compact) 6.dp else 8.dp,
-                                bottom = if (compact) 8.dp else 9.dp,
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        RemotePhoto(url = person.avatarUrl, size = if (compact) 32.dp else 36.dp)
-                        Spacer(Modifier.height(4.dp))
-                        WireText(
-                            text = person.name,
-                            size = if (compact) 11.sp else 12.sp,
-                            lineHeight = if (compact) 13.5.sp else 14.5.sp,
-                            weight = FontWeight.Bold,
-                            color = SiriusColors.Ink,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        WireText(
-                            text = listOf(person.position, person.company).filter { it.isNotBlank() }.joinToString(", "),
-                            size = if (compact) 9.sp else 10.sp,
-                            lineHeight = if (compact) 12.sp else 13.sp,
-                            color = SiriusColors.Muted,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val gap = if (compact) 5.dp else 6.dp
+            val cardWidth = (maxWidth - gap * 2f) / 3f
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.Top,
+            ) {
+                visible.forEachIndexed { index, person ->
+                    if (index > 0) Spacer(Modifier.width(gap))
+                    val expanded = openRecId == person.id
+                    val shape = SiriusShape
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(end = 2.dp, top = 2.dp)
-                            .size(22.dp)
-                            .clip(SiriusShape)
-                            .clickable { onToggle(person.id) },
-                        contentAlignment = Alignment.Center,
+                            .width(cardWidth)
+                            .fillMaxHeight()
+                            .clip(shape)
+                            .background(if (expanded) SiriusColors.TealTint else SiriusColors.Surface)
+                            .border(1.5.dp, if (expanded) Color(0xFFBFDCDC) else SiriusColors.Line, shape)
+                            .clickable { state.openPerson(person.id) },
                     ) {
-                        Icon(
-                            imageVector = WireIcons.ChevronDown,
-                            contentDescription = if (expanded) "Скрыть сходства" else "Показать сходства",
-                            tint = SiriusColors.TealDark,
+                        Column(
                             modifier = Modifier
-                                .size(14.dp)
-                                .rotate(if (expanded) 180f else 0f),
-                        )
+                                .fillMaxWidth()
+                                .padding(
+                                    start = if (compact) 5.dp else 6.dp,
+                                    end = if (compact) 5.dp else 6.dp,
+                                    top = if (compact) 6.dp else 8.dp,
+                                    bottom = if (compact) 8.dp else 9.dp,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            RemotePhoto(url = person.avatarUrl, size = if (compact) 32.dp else 36.dp)
+                            Spacer(Modifier.height(4.dp))
+                            WireText(
+                                text = person.name,
+                                size = if (compact) 11.sp else 12.sp,
+                                lineHeight = if (compact) 13.5.sp else 14.5.sp,
+                                weight = FontWeight.Bold,
+                                color = SiriusColors.Ink,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            WireText(
+                                text = listOf(person.position, person.company)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(", "),
+                                size = if (compact) 9.sp else 10.sp,
+                                lineHeight = if (compact) 12.sp else 13.sp,
+                                color = SiriusColors.Muted,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(end = 2.dp, top = 2.dp)
+                                .size(22.dp)
+                                .clip(SiriusShape)
+                                .clickable { onToggle(person.id) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.ChevronDown,
+                                contentDescription = if (expanded) "Скрыть сходства" else "Показать сходства",
+                                tint = SiriusColors.TealDark,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .rotate(if (expanded) 180f else 0f),
+                            )
+                        }
                     }
                 }
             }
         }
-        val opened = people.firstOrNull { it.id == openRecId }
+        val opened = visible.firstOrNull { it.id == openRecId }
         if (opened != null) {
             Spacer(Modifier.height(8.dp))
             AppCard(
