@@ -76,6 +76,29 @@ sealed interface Route {
     data object MeetingAvailability : Route
 }
 
+data class UpcomingRouteSuggestion(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val subtitle: String,
+    val timeLabel: String,
+    val venueLabel: String,
+    val poiId: String,
+    val poiTitle: String,
+    val autoStartRoute: Boolean = true,
+)
+
+data class BookedPartnerSlot(
+    val id: String,
+    val partnerId: String,
+    val partnerName: String,
+    val boothNumber: Int?,
+    val zoneId: String,
+    val date: String,
+    val time: String,
+    val topic: String,
+)
+
 /**
  * Stateful on-device RecSys facade wrapping the pure KMP vector/bandit/rerank
  * primitives from `LocalRecSysEngine.kt` for instant offline fallback and
@@ -723,6 +746,14 @@ class AppState(private val repo: AppRepository) {
     var availabilitySaving by mutableStateOf(false)
         private set
     var selectedMapPoiId by mutableStateOf<String?>(null)
+        private set
+    private val _pendingAutoRoutePoiId = mutableStateOf<String?>(null)
+    var pendingAutoRoutePoiId: String?
+        get() = _pendingAutoRoutePoiId.value
+        set(value) {
+            _pendingAutoRoutePoiId.value = value
+        }
+    var bookedPartnerSlots by mutableStateOf<List<BookedPartnerSlot>>(emptyList())
         private set
     val sessionQaMap: SnapshotStateMap<String, List<SessionQaItem>> = mutableStateMapOf()
     val sessionRatingsMap: SnapshotStateMap<String, SessionRatingSummary> = mutableStateMapOf()
@@ -1604,6 +1635,8 @@ class AppState(private val repo: AppRepository) {
                 qrContacts = emptyList()
                 availabilitySlots = emptyList()
                 selectedMapPoiId = null
+                _pendingAutoRoutePoiId.value = null
+                bookedPartnerSlots = emptyList()
                 loadPolls()
                 threads.clear()
                 groupInfo.clear()
@@ -1827,6 +1860,8 @@ class AppState(private val repo: AppRepository) {
         tab = MainTab.Home
         mapFocus = null
         selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
+        bookedPartnerSlots = emptyList()
         showOnboarding = false
         interestProfile = InterestProfile()
         recommendedMatches = emptyList()
@@ -1866,6 +1901,7 @@ class AppState(private val repo: AppRepository) {
         pendingForwards.clear()
         mapFocus = null
         selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
         stack = emptyList()
         tab = next
     }
@@ -1873,6 +1909,203 @@ class AppState(private val repo: AppRepository) {
     fun clearMapFocus() {
         mapFocus = null
         selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
+    }
+
+    fun consumePendingAutoRoute() {
+        _pendingAutoRoutePoiId.value = null
+    }
+
+    fun openMapWithRouteTo(
+        poiId: String,
+        title: String = "",
+        subtitle: String = "",
+        tableNumber: Int? = null,
+    ) {
+        val clean = poiId.trim()
+        val resolvedId = MapVenueData.zoneById(clean)?.id
+            ?: MapVenueData.resolvePoiForVenue(clean)
+        val zone = MapVenueData.zoneById(resolvedId)
+        selectedMapPoiId = resolvedId
+        _pendingAutoRoutePoiId.value = resolvedId
+        mapFocusCounter += 1
+        mapFocus = MapFocusRequest(
+            zoneId = resolvedId,
+            tableNumber = tableNumber,
+            title = title.ifBlank { zone?.name.orEmpty() },
+            subtitle = subtitle.ifBlank { zone?.description.orEmpty() },
+            returnStack = stack,
+            nonce = mapFocusCounter,
+        )
+        pendingForwards.clear()
+        stack = emptyList()
+        tab = MainTab.Map
+    }
+
+    fun upcomingRouteSuggestions(): List<UpcomingRouteSuggestion> {
+        data class Candidate(
+            val suggestion: UpcomingRouteSuggestion,
+            val startMs: Long,
+            val endMs: Long,
+            val kindOrder: Int,
+            val dedupKey: String,
+        )
+
+        val me = profile?.id.orEmpty()
+        val favoriteIds = favoriteSessionIds
+        val candidates = mutableListOf<Candidate>()
+        val coveredSlotKeys = mutableSetOf<String>()
+
+        // 1. Enrolled or bookmarked schedule sessions
+        sessions
+            .filter { it.scheduled || it.id in favoriteIds }
+            .forEach { session ->
+                val poiId = MapVenueData.resolvePoiForVenue(
+                    location = session.room,
+                    fallbackKind = session.kind.ifBlank { "session" },
+                )
+                val poiMeta = MapVenueData.poiMetaById(poiId)
+                val poiZone = MapVenueData.zoneById(poiId)
+                val poiTitle = poiMeta?.shortName ?: poiZone?.name ?: session.room.ifBlank { "Конференц-зал" }
+                val startMs = parseMoscowDateTimeMillis(session.date, session.startTime) ?: Long.MAX_VALUE
+                val endMs = parseMoscowDateTimeMillis(session.date, session.endTime)
+                    ?: if (startMs < Long.MAX_VALUE) startMs + 60L * 60_000L else Long.MAX_VALUE
+                val timeLabel = listOf(
+                    formatDayMonth(session.date).takeIf { it.isNotBlank() },
+                    session.timeRange.ifBlank { session.startTime }.takeIf { it.isNotBlank() },
+                ).filterNotNull().joinToString(", ")
+                val venueLabel = session.room.ifBlank { poiTitle }
+                val subtitle = session.speakerLine.ifBlank { session.primaryDirection }
+                candidates += Candidate(
+                    suggestion = UpcomingRouteSuggestion(
+                        id = "session:${session.id}",
+                        kind = "session",
+                        title = session.title,
+                        subtitle = subtitle,
+                        timeLabel = timeLabel,
+                        venueLabel = venueLabel,
+                        poiId = poiId,
+                        poiTitle = poiTitle,
+                        autoStartRoute = true,
+                    ),
+                    startMs = startMs,
+                    endMs = endMs,
+                    kindOrder = 1,
+                    dedupKey = "session:${session.id}",
+                )
+            }
+
+        // 2. Confirmed, accepted, or pending 1:1 meetings (including server-backed booth meetings)
+        meetings
+            .filter { meeting ->
+                meeting.status in setOf("accepted", "confirmed", "pending") &&
+                    (me.isBlank() || meeting.ownerId == me || meeting.personId == me || meeting.ownerId.isBlank())
+            }
+            .forEach { meeting ->
+                val poiId = MapVenueData.resolvePoiForVenue(
+                    location = meeting.location.ifBlank { meeting.title },
+                    fallbackKind = "meeting",
+                )
+                val poiMeta = MapVenueData.poiMetaById(poiId)
+                val poiZone = MapVenueData.zoneById(poiId)
+                val poiTitle = poiMeta?.shortName ?: poiZone?.name ?: "Партнеринг"
+                val isBooth = poiId.startsWith("stand-")
+                val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
+                val otherName = people.firstOrNull { it.id == otherId }?.name
+                val statusHint = when (meeting.status) {
+                    "accepted", "confirmed" -> "Подтверждена"
+                    "pending" -> "Ожидает ответа"
+                    else -> meeting.statusLabel
+                }
+                val startMs = meetingTargetMillis(meeting.startsAt) ?: Long.MAX_VALUE
+                val endMs = if (startMs < Long.MAX_VALUE) startMs + 30L * 60_000L else Long.MAX_VALUE
+                val timeLabel = listOf(
+                    meeting.dayLabel.takeIf { it.isNotBlank() },
+                    "${meeting.startClock}–${meeting.endClock}".takeIf { meeting.startClock.isNotBlank() },
+                ).filterNotNull().joinToString(", ")
+                val venueLabel = meeting.location.ifBlank { poiTitle }
+                val title = meeting.title.ifBlank {
+                    otherName?.let { "Встреча с $it" } ?: if (isBooth) "Встреча у стенда $poiTitle" else "Встреча 1:1"
+                }
+                val subtitle = listOfNotNull(
+                    otherName?.takeIf { it.isNotBlank() },
+                    statusHint.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                val dateIso = meeting.startsAt.take(10)
+                if (dateIso.isNotBlank() && meeting.startClock.isNotBlank()) {
+                    coveredSlotKeys += "$poiId|$dateIso|${meeting.startClock}"
+                }
+                candidates += Candidate(
+                    suggestion = UpcomingRouteSuggestion(
+                        id = "meeting:${meeting.id}",
+                        kind = if (isBooth) "booth" else "meeting",
+                        title = title,
+                        subtitle = subtitle,
+                        timeLabel = timeLabel,
+                        venueLabel = venueLabel,
+                        poiId = poiId,
+                        poiTitle = poiTitle,
+                        autoStartRoute = true,
+                    ),
+                    startMs = startMs,
+                    endMs = endMs,
+                    kindOrder = if (meeting.status == "pending") 2 else 0,
+                    dedupKey = "meeting:${meeting.id}",
+                )
+            }
+
+        // 3. Booked partner booth slots (covers offline/local booth bookings too, deduplicated against meetings)
+        bookedPartnerSlots.forEach { slot ->
+            val locationHint = slot.zoneId.ifBlank {
+                slot.boothNumber?.let { "Стенд $it" } ?: slot.partnerName
+            }
+            val poiId = MapVenueData.resolvePoiForVenue(locationHint, fallbackKind = "booth")
+            val slotKey = "$poiId|${slot.date.take(10)}|${slot.time.take(5)}"
+            if (slotKey in coveredSlotKeys) return@forEach
+            coveredSlotKeys += slotKey
+
+            val poiMeta = MapVenueData.poiMetaById(poiId)
+            val poiZone = MapVenueData.zoneById(poiId)
+            val poiTitle = poiMeta?.shortName ?: poiZone?.name ?: slot.partnerName.ifBlank { "Выставочный стенд" }
+            val startClock = slot.time.take(5).ifBlank { "10:00" }
+            val startMs = parseMoscowDateTimeMillis(slot.date, startClock) ?: Long.MAX_VALUE
+            val endMs = if (startMs < Long.MAX_VALUE) startMs + 15L * 60_000L else Long.MAX_VALUE
+            val timeLabel = listOf(
+                formatDayMonth(slot.date).takeIf { it.isNotBlank() },
+                startClock,
+            ).filterNotNull().joinToString(", ")
+            val venueLabel = slot.boothNumber?.let { "Стенд № $it · $poiTitle" } ?: poiTitle
+            candidates += Candidate(
+                suggestion = UpcomingRouteSuggestion(
+                    id = "booth:${slot.id}",
+                    kind = "booth",
+                    title = slot.partnerName.ifBlank { poiTitle },
+                    subtitle = slot.topic.ifBlank { "Встреча 15 мин у стенда" },
+                    timeLabel = timeLabel,
+                    venueLabel = venueLabel,
+                    poiId = poiId,
+                    poiTitle = poiTitle,
+                    autoStartRoute = true,
+                ),
+                startMs = startMs,
+                endMs = endMs,
+                kindOrder = 0,
+                dedupKey = "booth:$slotKey",
+            )
+        }
+
+        if (candidates.isEmpty()) return emptyList()
+        val nowMs = currentMoscowMillis()
+        val upcomingOnly = candidates.filter { it.endMs > nowMs }
+        val pool = if (upcomingOnly.isNotEmpty()) upcomingOnly else candidates
+        return pool
+            .sortedWith(
+                compareBy<Candidate> { it.startMs }
+                    .thenBy { it.kindOrder }
+                    .thenBy { it.suggestion.title },
+            )
+            .distinctBy { it.dedupKey }
+            .map { it.suggestion }
     }
 
     fun openMapToPoi(poiId: String, title: String = "", subtitle: String = "") {
@@ -1934,10 +2167,14 @@ class AppState(private val repo: AppRepository) {
 
     fun openMapForMeeting(meeting: Meeting) {
         val table = Regex("""стол\s*(\d+)""", RegexOption.IGNORE_CASE).find(meeting.location)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        selectedMapPoiId = "partner"
+        val resolvedId = MapVenueData.resolvePoiForVenue(
+            location = meeting.location.ifBlank { meeting.title },
+            fallbackKind = "meeting",
+        )
+        selectedMapPoiId = resolvedId
         mapFocusCounter += 1
         mapFocus = MapFocusRequest(
-            zoneId = "partner",
+            zoneId = resolvedId,
             tableNumber = table,
             title = meeting.title,
             subtitle = listOf(meeting.dayLabel, meeting.startClock, meeting.location).filter { it.isNotBlank() }.joinToString(", "),
@@ -2612,11 +2849,13 @@ class AppState(private val repo: AppRepository) {
                         if (tab == MainTab.Map && focus != null && focus.returnStack.isNotEmpty()) {
                             mapFocus = null
                             selectedMapPoiId = null
+                            _pendingAutoRoutePoiId.value = null
                             stack = focus.returnStack
                         } else {
                             pendingForwards.clear()
                             mapFocus = null
                             selectedMapPoiId = null
+                            _pendingAutoRoutePoiId.value = null
                             tab = MainTab.Home
                         }
                     }
@@ -3737,17 +3976,61 @@ class AppState(private val repo: AppRepository) {
         }
     }
 
-    fun bookPartnerSlot(partnerId: String, date: String, time: String, topic: String = "") {
+    fun bookPartnerSlot(
+        partnerId: String,
+        date: String,
+        time: String,
+        topic: String = "",
+        partnerName: String = "",
+        boothNumber: Int? = null,
+        zoneId: String = "",
+    ) {
         if (!requireAccount() || !ensureWritable()) return
+        val matchedPartner = partners.firstOrNull { it.id == partnerId }
+        val resolvedBooth = boothNumber
+            ?: matchedPartner?.boothNumber?.filter { it.isDigit() }?.toIntOrNull()
+            ?: zoneId.removePrefix("stand-").toIntOrNull()
+        val resolvedZone = MapVenueData.resolvePoiForVenue(
+            location = zoneId.ifBlank {
+                matchedPartner?.mapZoneId.orEmpty().ifBlank {
+                    resolvedBooth?.let { "Стенд $it" } ?: partnerName.ifBlank { matchedPartner?.name.orEmpty() }
+                }
+            },
+            fallbackKind = "booth",
+        )
+        val resolvedName = partnerName.ifBlank {
+            matchedPartner?.name.orEmpty().ifBlank {
+                MapVenueData.poiMetaById(resolvedZone)?.shortName ?: "Выставочный стенд"
+            }
+        }
+        val cleanTime = time.trim().take(5).ifBlank { "10:00" }
+        val localSlot = BookedPartnerSlot(
+            id = "${partnerId}_${date.take(10)}_$cleanTime",
+            partnerId = partnerId,
+            partnerName = resolvedName,
+            boothNumber = resolvedBooth ?: resolvedZone.removePrefix("stand-").toIntOrNull(),
+            zoneId = resolvedZone,
+            date = date.take(10),
+            time = cleanTime,
+            topic = topic.trim(),
+        )
         scope.launch {
             try {
                 val created = repo.bookPartnerSlot(partnerId, date, time, topic)
                 if (created.id.isNotBlank()) {
-                    meetings = meetings.filterNot { it.id == created.id } + created
+                    val enriched = if (created.location.isBlank()) {
+                        val boothLabel = localSlot.boothNumber?.let { "$resolvedName, стенд $it" } ?: resolvedName
+                        created.copy(location = boothLabel)
+                    } else {
+                        created
+                    }
+                    meetings = meetings.filterNot { it.id == enriched.id } + enriched
                 }
+                bookedPartnerSlots = bookedPartnerSlots.filterNot { it.id == localSlot.id } + localSlot
                 showToast("Встреча 15 мин у стенда запрошена")
             } catch (e: Exception) {
                 if (isConnectivityFailure(e)) {
+                    bookedPartnerSlots = bookedPartnerSlots.filterNot { it.id == localSlot.id } + localSlot
                     showToast("Запрос на встречу у стенда сохранён")
                 } else {
                     showToast(e.message ?: "Не удалось забронировать слот у стенда")

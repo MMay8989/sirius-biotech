@@ -1,7 +1,15 @@
 import {makeDismissible} from './dialog-dismiss.js';
 // Android MSS scene hierarchy and measurements, bound to the same SBS API.
 export function createNativeScenes(env) {
-  const {node:n,button:b,t,api,savedRead,avatar,field,input,report,notice,render,shell,sessionView,favoriteButton,isFavorite,formatDate,profileView,schedulePoll,safeAction} = env;
+  const {node:n,button:b,t,api,savedRead,avatar,field,input,report,notice,render,shell,sessionView,favoriteButton,isFavorite,formatDate,profileView,schedulePoll,safeAction,syncMeetings,refreshMeetings,createRoutePinSvg} = env;
+  const resolvePoi=(loc,kind='')=>(typeof window!=='undefined'&&typeof window.SBSResolveVenuePoi==='function')?window.SBSResolveVenuePoi(loc,kind):null;
+  const triggerRoute=(poiId,label='',kind='')=>{if(!poiId)return;if(typeof window!=='undefined'&&typeof window.SBSRouteToPoi==='function')Promise.resolve(window.SBSRouteToPoi(poiId,label,{kind})).catch(report);};
+  const makeRoutePill=(poi,label,kind,primary=false)=>{
+    const btn=n('button',{type:'button',class:'mss-route-pill'+(primary?' mss-route-pill-primary':''),'data-route-poi':poi.poiId,'data-route-label':label||poi.label,'data-route-kind':kind||''});
+    if(typeof createRoutePinSvg==='function')btn.append(createRoutePinSvg());
+    btn.append(n('span',{},t('Маршрут на карте','Route on map')));
+    return btn;
+  };
   const state=()=>env.state(), locale=()=>state().language==='ru'?'ru-RU':'en-GB';
   const icon=(name)=>n('img',{class:'native-icon',src:'/app/assets/native-'+name+'.svg',alt:''});
   const action=(name,label,fn)=>{const el=b(icon(name),fn,'native-icon-button');el.setAttribute('aria-label',label);return el;};
@@ -25,15 +33,35 @@ export function createNativeScenes(env) {
     title(only?t('Моя программа','My programme'):t('Программа','Programme'),back,searching?[]:[action('search',t('Поиск','Search'),()=>schedule(main,only,true))]);
     document.querySelector('#app>header').classList.toggle('native-schedule-header',!searching);
     const list=n('div',{class:'native-sessions'}),q=input('session-search',{type:'search',placeholder:t('Поиск','Search'),'aria-label':t('Поиск','Search')});q.value=initial;
+    list.addEventListener('click',e=>{
+      const btn=e.target.closest('button[data-route-poi]');
+      if(!btn||!list.contains(btn))return;
+      e.preventDefault();
+      e.stopPropagation();
+      triggerRoute(btn.dataset.routePoi,btn.dataset.routeLabel||'',btn.dataset.routeKind||'session');
+    });
     const location=n('div',{class:'native-locations'}),days=n('div',{class:'native-days'});
     const draw=()=>{
       let lastDate='';const rows=[];
       const sessions=(state().data.sessions||[]).filter(s=>(!only||isFavorite('sessions',s.id))&&(only||searching||s.date===day)&&(only||searching||!room||s.room===room)&&(!tags.size||tags.has(trackTitle(s)))&&[s.title,s.description,s.room,...(s.speakers||[]).map(p=>typeof p==='string'?p:p.name)].join(' ').toLocaleLowerCase().includes(q.value.toLocaleLowerCase())).sort((a,b)=>(a.date+a.start_time).localeCompare(b.date+b.start_time));
       for(const s of sessions){
         if((only||searching)&&lastDate!==s.date){rows.push(n('div',{class:'native-date-heading'},date(s.date+'T12:00:00',{weekday:'long',day:'numeric',month:'long'}).toLocaleUpperCase()));lastDate=s.date;}
-        const star=favoriteButton('sessions',s.id);star.addEventListener('favorite-changed',()=>{if(only&&main.isConnected)draw();});
+        const poi=resolvePoi(s.room||s,s.kind||s.track_id||'session');
+        const roomBar=n('div',{class:'native-session-room'});
+        const renderRoomBar=()=>{
+          const enrolled=isFavorite('sessions',s.id);
+          const roomLabel=s.room||(enrolled&&poi?poi.shortLabel:'');
+          roomBar.classList.toggle('has-route-pill',Boolean(enrolled&&poi));
+          if(enrolled&&poi){
+            roomBar.replaceChildren(n('span',{class:'native-session-room-label'},roomLabel||poi.shortLabel),makeRoutePill(poi,s.title,'session'));
+          }else{
+            roomBar.replaceChildren(document.createTextNode(roomLabel));
+          }
+        };
+        renderRoomBar();
+        const star=favoriteButton('sessions',s.id);star.addEventListener('favorite-changed',()=>{if(only&&main.isConnected)draw();else if(roomBar.isConnected)renderRoomBar();});
         const detail=b(n('span',{},n('strong',{},s.title),...(s.speakers?.length?[n('span',{class:'native-speakers'},s.speakers.map(p=>typeof p==='string'?p:p.name).join(', '))]:[])),()=>sessionView(s),'native-session-open');
-        const card=n('article',{class:'native-session-card'},n('div',{class:'native-session-body'},detail,star),n('div',{class:'native-session-room'},s.room||''));
+        const card=n('article',{class:'native-session-card'},n('div',{class:'native-session-body'},detail,star),roomBar);
         rows.push(n('div',{class:'native-session-row'},n('div',{class:'native-session-time'},n('strong',{},s.start_time||''),n('span',{},s.end_time||'')),card));
       }
       list.replaceChildren(...(rows.length?rows:[n('p',{class:'native-empty'},t('Здесь пока ничего нет','Nothing here yet'))]));
@@ -79,7 +107,31 @@ export function createNativeScenes(env) {
   async function meetings(main,ticket) {
     main.className='native-main native-meetings';title(t('Встречи','Meetings'),()=>render('menu'),[action('add',t('Назначить встречу','Arrange a meeting'),()=>picker(true))]);
     const panel=n('div',{class:'native-list-panel'});main.replaceChildren(panel);let snapshot='';
-    const draw=rows=>{const key=JSON.stringify(rows);if(key===snapshot)return;snapshot=key;panel.replaceChildren(b(n('span',{},icon('time'),t('Время для встреч','Meeting availability')),()=>availability(),'native-availability-button'),...rows.map(m=>b(n('span',{class:'native-meeting-row'},avatar(peer(m)),n('span',{class:'native-meeting-copy'},n('strong',{},peer(m).name),n('span',{},m.title),n('small',{},icon('calendar'),date(m.starts_at,{day:'numeric',month:'short'}),icon('clock'),clock(m.starts_at))),n('span',{class:'native-meeting-status','aria-label':statusLabel(m.status)},icon(m.status==='accepted'?'complete':m.status==='pending'?'clock':'close'))),()=>meetingEditor(peer(m),m),'native-meeting-item')));if(!rows.length)panel.append(n('div',{class:'native-empty'},n('p',{},t('У вас пока нет встреч','You have no meetings yet')),b(t('Назначить встречу','Arrange a meeting'),()=>picker(true),'primary')));};
+    panel.addEventListener('click',e=>{
+      const btn=e.target.closest('button[data-route-poi]');
+      if(!btn||!panel.contains(btn))return;
+      e.preventDefault();
+      e.stopPropagation();
+      triggerRoute(btn.dataset.routePoi,btn.dataset.routeLabel||'',btn.dataset.routeKind||'meeting');
+    });
+    const draw=rows=>{
+      syncMeetings?.(rows);
+      const key=JSON.stringify(rows);if(key===snapshot)return;snapshot=key;
+      panel.replaceChildren(
+        b(n('span',{},icon('time'),t('Время для встреч','Meeting availability')),()=>availability(),'native-availability-button'),
+        ...rows.map(m=>{
+          const p=peer(m);
+          const active=!['declined','cancelled'].includes(m.status);
+          const poi=active?resolvePoi(m.location||'','meeting'):null;
+          const rowBtn=b(n('span',{class:'native-meeting-row'},avatar(p),n('span',{class:'native-meeting-copy'},n('strong',{},p.name),n('span',{},m.title),n('small',{},icon('calendar'),date(m.starts_at,{day:'numeric',month:'short'}),icon('clock'),clock(m.starts_at))),n('span',{class:'native-meeting-status','aria-label':statusLabel(m.status)},icon(m.status==='accepted'?'complete':m.status==='pending'?'clock':'close'))),()=>meetingEditor(p,m),'native-meeting-item');
+          if(!poi)return n('article',{class:'native-meeting-card'},rowBtn);
+          const routeLabel=m.title&&p.name&&!String(m.title).includes(p.name)?`${m.title} · ${p.name}`:(m.title||p.name);
+          const routeRow=n('div',{class:'native-meeting-route-row'},n('span',{class:'native-meeting-location-chip'},m.location||`${poi.label} · ${t('2 этаж','Floor 2')}`),makeRoutePill(poi,routeLabel,'meeting',m.status==='accepted'));
+          return n('article',{class:'native-meeting-card'},rowBtn,routeRow);
+        }),
+      );
+      if(!rows.length)panel.append(n('div',{class:'native-empty'},n('p',{},t('У вас пока нет встреч','You have no meetings yet')),b(t('Назначить встречу','Arrange a meeting'),()=>picker(true),'primary')));
+    };
     const refresh=async()=>{const rows=await api('/meetings');if(current(ticket))draw(rows);};
     const saved=await savedRead('/meetings').catch(()=>undefined);if(!current(ticket))return;if(saved)draw(saved);try{await refresh();}catch(e){if(!saved)throw e;}schedulePoll(refresh,ticket);
   }
@@ -94,10 +146,20 @@ export function createNativeScenes(env) {
     const own=meeting?.owner_id===state().profile.id,closed=['cancelled','declined'].includes(meeting?.status);
     const act=b(meeting?closed?statusLabel(meeting.status):own?t('Отменить встречу','Cancel meeting'):meeting.status==='accepted'?t('Отклонить','Decline'):t('Подтвердить','Confirm'):t('Пригласить','Invite'),safeAction(async()=>{
       if(act.disabled)return;if(!meeting&&(!subject.value.trim()||!draft.time||!draft.location)){notice(t('Укажите тему, дату и место встречи','Enter subject, date and location'));return;}act.disabled=true;
-      try{if(meeting){if(!confirm(t('Продолжить?','Continue?')))return;await api('/meetings/'+encodeURIComponent(meeting.id),'PATCH',{status:own?'cancelled':meeting.status==='accepted'?'declined':'accepted'});}else await api('/meetings','POST',{person_id:person.id,title:subject.value.trim(),starts_at:new Date(draft.time).toISOString(),location:draft.location});await render('meetings');}finally{act.disabled=closed;}
+      try{if(meeting){if(!confirm(t('Продолжить?','Continue?')))return;await api('/meetings/'+encodeURIComponent(meeting.id),'PATCH',{status:own?'cancelled':meeting.status==='accepted'?'declined':'accepted'});}else await api('/meetings','POST',{person_id:person.id,title:subject.value.trim(),starts_at:new Date(draft.time).toISOString(),location:draft.location});await refreshMeetings?.();await render('meetings');}finally{act.disabled=closed;}
     }),'primary native-editor-submit');act.disabled=closed;
-    panel.append(n('div',{class:'native-meeting-person'},avatar(person,true),n('strong',{},person.name)),field(t('Тема встречи','Meeting subject'),subject),field(t('Дата и время','Date and time'),dateButton),field(t('Место','Location'),locationButton),act);
-    if(meeting&&!closed&&!own&&meeting.status==='pending')panel.append(b(t('Дополнительно','More'),()=>{const d=dialog(t('Дополнительно','More'),[b(t('Отклонить','Decline'),safeAction(async()=>{await api('/meetings/'+encodeURIComponent(meeting.id),'PATCH',{status:'declined'});d.close();await render('meetings');})),b(t('Написать','Message'),safeAction(async()=>{d.close();await env.openChat(await api('/chats','POST',{person_id:person.id}));}))]);},'link'));
+    let routeBanner=null;
+    if(meeting&&!closed){
+      const poi=resolvePoi(meeting.location||'','meeting');
+      if(poi){
+        const routeLabel=meeting.title&&person.name&&!String(meeting.title).includes(person.name)?`${meeting.title} · ${person.name}`:(meeting.title||person.name);
+        const pill=makeRoutePill(poi,routeLabel,'meeting',true);
+        pill.addEventListener('click',e=>{e.preventDefault();triggerRoute(poi.poiId,routeLabel,'meeting');});
+        routeBanner=n('div',{class:'native-meeting-editor-route'},n('span',{},`${poi.shortLabel||poi.label} · ${t('2 этаж','Floor 2')}`),pill);
+      }
+    }
+    panel.append(n('div',{class:'native-meeting-person'},avatar(person,true),n('strong',{},person.name)),field(t('Тема встречи','Meeting subject'),subject),field(t('Дата и время','Date and time'),dateButton),field(t('Место','Location'),locationButton),...(routeBanner?[routeBanner]:[]),act);
+    if(meeting&&!closed&&!own&&meeting.status==='pending')panel.append(b(t('Дополнительно','More'),()=>{const d=dialog(t('Дополнительно','More'),[b(t('Отклонить','Decline'),safeAction(async()=>{await api('/meetings/'+encodeURIComponent(meeting.id),'PATCH',{status:'declined'});d.close();await refreshMeetings?.();await render('meetings');})),b(t('Написать','Message'),safeAction(async()=>{d.close();await env.openChat(await api('/chats','POST',{person_id:person.id}));}))]);},'link'));
     main.replaceChildren(panel);
   }
   // A meeting location is always selected from the venue map.  This keeps the

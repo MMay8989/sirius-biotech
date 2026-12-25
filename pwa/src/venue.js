@@ -1,11 +1,15 @@
 import { navigatorEngine as engine } from "./venue-engine.js";
 import { NativeMap, readMesh } from "./venue-map.js";
 import { navigationSession as voice } from "./navigation-session.js";
+import { resolveVenuePoi } from "./mss-modules.js";
+
+export { resolveVenuePoi };
 
 const instances = new WeakMap();
 let activeController = null;
 let venueLauncher = null;
 let pendingFocusPoi = null;
+let pendingRouteRequest = null;
 let cachedBundlePromise = null;
 
 const soundIcons = ["ya_sound_off", "ya_sound_important", "ya_sound_on"];
@@ -347,7 +351,7 @@ export class Floor2Engine {
       ],
       categories: [
         ["hall", "Залы"],
-        ["booth", "Стенды 9–31"],
+        ["booth", "Стенды"],
         ["entrance", "Входы"],
         ["meet", "Партнеринг"],
         ["food", "Сервисы"],
@@ -407,16 +411,23 @@ export class Floor2Engine {
     return -1;
   }
 
-  resolvePoi(rawRef) {
+  resolvePoi(rawRef, kind = "") {
     if (rawRef == null) return null;
     if (typeof rawRef === "object" && rawRef.key && this.byKey.has(rawRef.key)) {
       return this.byKey.get(rawRef.key);
     }
-    const raw = String(rawRef).trim();
-    if (!raw) return null;
-    if (this.byKey.has(raw)) return this.byKey.get(raw);
-    if (this.customPlaces.has(raw)) return this.customPlaces.get(raw);
+    const raw = typeof rawRef === "object" ? String(rawRef.poiId || rawRef.zoneId || rawRef.location || rawRef.room || "").trim() : String(rawRef).trim();
+    if (raw && this.byKey.has(raw)) return this.byKey.get(raw);
+    if (raw && this.customPlaces.has(raw)) return this.customPlaces.get(raw);
 
+    // Consult canonical deterministic Floor-2 resolver first (all 8 halls, Plenary, Atom,
+    // Library, Partnering, Poster Session, Consultations, Coffee-break & all 23 booths 9-31)
+    const canonical = resolveVenuePoi(rawRef, kind);
+    if (canonical && this.byKey.has(canonical.poiId)) {
+      return this.byKey.get(canonical.poiId);
+    }
+
+    if (!raw) return null;
     const q = normText(raw);
     if (!q) return null;
 
@@ -932,20 +943,45 @@ export async function focusMapPoi(poiId) {
     return activeController.focusPoi(poiId);
   }
   pendingFocusPoi = poiId;
+  pendingRouteRequest = null;
   if (typeof venueLauncher === "function") {
-    await venueLauncher(poiId);
+    await venueLauncher({ focusPoi: poiId });
+    return true;
+  }
+  return false;
+}
+
+export async function routeToPoi(poiId, label = "", opts = {}) {
+  if (poiId == null || poiId === "") return false;
+  if (activeController) {
+    return activeController.routeToPoi(poiId, label, opts);
+  }
+  pendingRouteRequest = { poiId, label, opts };
+  pendingFocusPoi = null;
+  if (typeof venueLauncher === "function") {
+    await venueLauncher({ routePoi: poiId, routeLabel: label, routeOpts: opts });
     return true;
   }
   return false;
 }
 
 if (typeof window !== "undefined") {
+  window.SBSResolveVenuePoi = resolveVenuePoi;
   window.SBSFocusMapPoi = focusMapPoi;
+  window.SBSRouteToPoi = routeToPoi;
 }
 
 export async function renderVenue(
   container,
-  { onBack = () => {}, language = "ru", onPickPlace = null, focusPoi = null } = {},
+  {
+    onBack = () => {},
+    language = "ru",
+    onPickPlace = null,
+    focusPoi = null,
+    routePoi = null,
+    routeLabel = "",
+    routeOpts = null,
+  } = {},
 ) {
   instances.get(container)?.();
   if (!document.querySelector("link[data-venue-native]")) {
@@ -980,7 +1016,13 @@ export async function renderVenue(
   let searchTicket = 0,
     etaTimer,
     toastTimer,
-    sheetReturnFocus;
+    sheetReturnFocus,
+    activeRouteContext = "",
+    recoDismissed = false,
+    recoSelectedId = null;
+
+  const isEn = language === "en";
+  const loc = (ru, en) => (isEn ? en : ru);
 
   const node = (tag, parent, text, cls) => {
     const el = document.createElement(tag);
@@ -1088,7 +1130,15 @@ export async function renderVenue(
         "Повторить",
         () => {
           dispose();
-          renderVenue(container, { onBack, language, onPickPlace, focusPoi });
+          renderVenue(container, {
+            onBack,
+            language,
+            onPickPlace,
+            focusPoi,
+            routePoi,
+            routeLabel,
+            routeOpts,
+          });
         },
         "venue-primary",
       );
@@ -1138,7 +1188,7 @@ export async function renderVenue(
     floor,
     "2 этаж",
     () =>
-      toast("Карта Сириус.Биотех: 2 этаж (Залы 1–8, Пленарный, Атом, Стенды 9–31)."),
+      toast("Карта площадки: 2 этаж НТУ «Сириус»."),
     "venue-floor-button",
   ).textContent = "2";
   const zoom = node("div", root, null, "venue-zoom");
@@ -1261,10 +1311,201 @@ export async function renderVenue(
   resume.hidden = true;
   status.disabled = false;
   const statusText =
-    "2 этаж · Залы 1–8 и Стенды 9–31 · Выберите точку или «Куда?» для A* маршрута";
+    "2 этаж · Выберите точку или нажмите «Куда?» для построения маршрута";
   status.setAttribute("aria-label", statusText);
   status.replaceChildren();
   node("span", status, statusText);
+
+  // Floating Smart Recommendation Bar on the WebGL2 Map
+  const recoBanner = node("section", root, null, "venue-reco-banner");
+  recoBanner.hidden = true;
+  recoBanner.setAttribute(
+    "aria-label",
+    loc("Вы записаны · Построить маршрут?", "Enrolled · Plot route?"),
+  );
+
+  function getUpcomingSuggestions() {
+    if (
+      typeof window === "undefined" ||
+      typeof window.SBSGetUpcomingRouteSuggestions !== "function"
+    ) {
+      return [];
+    }
+    try {
+      const list = window.SBSGetUpcomingRouteSuggestions();
+      if (!Array.isArray(list)) return [];
+      const valid = [];
+      for (const item of list) {
+        if (!item) continue;
+        const place = floor2.resolvePoi(
+          item.poiId || item.locationRaw || item.title,
+          item.kind || "",
+        );
+        if (!place) continue;
+        valid.push({
+          ...item,
+          poiId: place.key,
+          poiLabel: item.poiLabel || place.title,
+          poiShortLabel: item.poiShortLabel || place.shortTitle || place.title,
+        });
+      }
+      return valid;
+    } catch {
+      return [];
+    }
+  }
+
+  function recoKindTag(item) {
+    if (item.kind === "meeting") {
+      return item.status === "accepted"
+        ? loc("Встреча 1:1 · Подтверждена", "1:1 Meeting · Confirmed")
+        : loc("Встреча 1:1", "1:1 Meeting");
+    }
+    if (item.kind === "booth") return loc("Стенд · 15 мин", "Booth · 15 min");
+    return loc("Сессия", "Session");
+  }
+
+  function renderRecoBanner() {
+    if (disposed) return;
+    if (
+      onPickPlace ||
+      recoDismissed ||
+      overlay ||
+      engine.state.mode === "guide"
+    ) {
+      recoBanner.hidden = true;
+      status.hidden = false;
+      return;
+    }
+    const items = getUpcomingSuggestions();
+    if (!items.length) {
+      recoBanner.hidden = true;
+      status.hidden = false;
+      return;
+    }
+    const active = items.find((it) => it.id === recoSelectedId) || items[0];
+    recoSelectedId = active.id;
+
+    const plotted =
+      engine.state.mode === "plan" &&
+      engine.state.to?.key === active.poiId &&
+      engine.state.routes[engine.state.active]
+        ? engine.state.routes[engine.state.active]
+        : null;
+
+    recoBanner.replaceChildren();
+    const head = node("div", recoBanner, null, "venue-reco-head");
+    const eyebrow = node("span", head, null, "venue-reco-eyebrow");
+    node("span", eyebrow, null, "venue-reco-dot");
+    node(
+      "span",
+      eyebrow,
+      loc("Вы записаны · Построить маршрут?", "Enrolled · Plot route?"),
+    );
+    const headRight = node("div", head, null, "venue-reco-head-right");
+    node(
+      "span",
+      headRight,
+      recoKindTag(active),
+      "venue-reco-type" + (active.kind === "meeting" ? " is-meeting" : ""),
+    );
+    button(
+      headRight,
+      loc("Скрыть рекомендацию", "Dismiss recommendation"),
+      () => {
+        recoDismissed = true;
+        renderRecoBanner();
+        requestAnimationFrame(layoutHud);
+      },
+      "venue-reco-dismiss",
+      "ya_close",
+    );
+
+    const body = node("div", recoBanner, null, "venue-reco-body");
+    node("strong", body, active.title || active.poiLabel, "venue-reco-title");
+    const metaRow = node("div", body, null, "venue-reco-meta");
+    if (active.timeLabel) {
+      node("span", metaRow, active.timeLabel, "venue-reco-time");
+    }
+    node(
+      "span",
+      metaRow,
+      `${active.poiShortLabel || active.poiLabel} · ${loc("2 этаж", "Floor 2")}`,
+      "venue-reco-zone",
+    );
+    if (plotted) {
+      node(
+        "p",
+        body,
+        `${loc("Маршрут отмечен", "Route plotted")} · ${fmtDist(plotted.walk)} · ${fmtMin(plotted.time)}`,
+        "venue-reco-plotted",
+      );
+    }
+
+    if (items.length > 1) {
+      const pills = node("div", recoBanner, null, "venue-reco-pills");
+      pills.setAttribute("role", "tablist");
+      pills.setAttribute(
+        "aria-label",
+        loc("Предстоящие события", "Upcoming events"),
+      );
+      for (const item of items.slice(0, 6)) {
+        const isSelected = item.id === active.id;
+        const shortTime =
+          item.shortTime ||
+          (item.timeLabel
+            ? String(item.timeLabel).split("·").pop().trim()
+            : "");
+        const pillText = [shortTime, item.title].filter(Boolean).join(" · ");
+        const pillBtn = button(
+          pills,
+          pillText.length > 28 ? pillText.slice(0, 27) + "…" : pillText,
+          () => {
+            recoSelectedId = item.id;
+            const targetPlace = floor2.resolvePoi(item.poiId, item.kind || "");
+            if (targetPlace && engine.state.mode === "browse") {
+              map.focusedPoi = targetPlace;
+              map.draw();
+            }
+            renderRecoBanner();
+            requestAnimationFrame(layoutHud);
+          },
+          "venue-reco-pill" + (isSelected ? " selected" : ""),
+        );
+        pillBtn.setAttribute("role", "tab");
+        pillBtn.setAttribute("aria-selected", String(isSelected));
+      }
+    }
+
+    const actions = node("div", recoBanner, null, "venue-reco-actions");
+    const cta = labelButton(
+      actions,
+      plotted
+        ? loc("Показать маршрут", "Show route")
+        : loc("Отметить маршрут", "Plot route"),
+      "ya_route",
+      async () => {
+        await routeToPoiInternal(
+          active.poiId,
+          active.title || active.poiLabel,
+          { kind: active.kind || "" },
+        );
+      },
+      "venue-reco-cta" + (plotted ? " is-active" : ""),
+    );
+    cta.dataset.routePoi = active.poiId;
+    cta.dataset.routeLabel = active.title || active.poiLabel;
+
+    recoBanner.hidden = false;
+    status.hidden = true;
+  }
+
+  on(document, "sbs:route-suggestions-changed", () => {
+    if (!disposed) {
+      renderRecoBanner();
+      requestAnimationFrame(layoutHud);
+    }
+  });
 
   voice.setSettings({ mode: engine.settings.voice });
   voiceUnsubscribe = voice.subscribe((state) => {
@@ -1276,17 +1517,17 @@ export async function renderVenue(
   });
   unsubscribe = engine.subscribe(renderState);
   panelObserver = new ResizeObserver(layoutHud);
-  for (const el of [root, browse, planPanel, etaPanel])
+  for (const el of [root, browse, planPanel, etaPanel, recoBanner])
     panelObserver.observe(el);
   map.onFit = () => map.fit(info.footprint, freeRect());
   loading.remove();
   root.dataset.ready = "true";
 
-  const focusPoiInternal = (poiRef) => {
+  const focusPoiInternal = (poiRef, kind = "") => {
     if (disposed) return false;
-    const place = floor2.resolvePoi(poiRef);
+    const place = floor2.resolvePoi(poiRef, kind);
     if (!place) {
-      toast("Локация не найдена на 2 этаже");
+      toast(loc("Локация не найдена на 2 этаже", "Location not found on Floor 2"));
       return false;
     }
     closeOverlay();
@@ -1301,13 +1542,94 @@ export async function renderVenue(
     return true;
   };
 
-  activeController = { root, focusPoi: focusPoiInternal };
-  const initialFocus = focusPoi || pendingFocusPoi;
+  const routeToPoiInternal = async (poiRef, label = "", opts = {}) => {
+    if (disposed) return false;
+    const targetPlace = floor2.resolvePoi(poiRef, opts?.kind || "");
+    if (!targetPlace) {
+      toast(loc("Локация не найдена на 2 этаже", "Location not found on Floor 2"));
+      return false;
+    }
+    closeOverlay();
+    closeSheet();
+
+    // Pick start point: explicit opts.from -> user's selected start (if distinct) -> Вход № 1
+    let startPlace = opts?.from ? floor2.resolvePoi(opts.from) : null;
+    if (
+      !startPlace &&
+      engine.state.from &&
+      engine.state.from.key &&
+      engine.state.from.key !== targetPlace.key
+    ) {
+      startPlace = floor2.resolvePoi(engine.state.from.key) || engine.state.from;
+    }
+    if (!startPlace || startPlace.key === targetPlace.key) {
+      startPlace =
+        targetPlace.key !== "entrance_1"
+          ? floor2.resolvePoi("entrance_1")
+          : floor2.resolvePoi("kpp_1_registration") ||
+            floor2.resolvePoi("entrance_2");
+    }
+
+    activeRouteContext = String(label || "").trim();
+    map.focusedPoi = targetPlace;
+    engine.state.from = startPlace;
+    engine.state.to = targetPlace;
+    await plan();
+
+    const plotted = engine.state.routes[engine.state.active] || null;
+    renderRecoBanner();
+    if (plotted) {
+      const destLabel = activeRouteContext || targetPlace.shortTitle || targetPlace.title;
+      toast(
+        `${loc("Маршрут", "Route")}: ${destLabel} · ${fmtDist(plotted.walk)} (${fmtMin(plotted.time)})`,
+      );
+      return {
+        ok: true,
+        poiId: targetPlace.key,
+        title: targetPlace.title,
+        from: startPlace?.key || null,
+        walk: plotted.walk,
+        time: plotted.time,
+      };
+    }
+    return {
+      ok: true,
+      poiId: targetPlace.key,
+      title: targetPlace.title,
+      from: startPlace?.key || null,
+      walk: 0,
+      time: 0,
+    };
+  };
+
+  activeController = {
+    root,
+    focusPoi: focusPoiInternal,
+    routeToPoi: routeToPoiInternal,
+    refreshSuggestions: renderRecoBanner,
+  };
+  const initialRoute = routePoi
+    ? { poiId: routePoi, label: routeLabel || "", opts: routeOpts || {} }
+    : pendingRouteRequest;
+  pendingRouteRequest = null;
+  const initialFocus = !initialRoute ? focusPoi || pendingFocusPoi : null;
   pendingFocusPoi = null;
+
+  renderRecoBanner();
 
   requestAnimationFrame(() => {
     if (disposed) return;
-    if (initialFocus) {
+    if (initialRoute) {
+      routeToPoiInternal(
+        initialRoute.poiId,
+        initialRoute.label,
+        initialRoute.opts,
+      ).then((res) => {
+        if (!res && !disposed && !engine.state.camera) {
+          map.fit(info.footprint, freeRect());
+        }
+      });
+    } else if (initialFocus) {
       if (!focusPoiInternal(initialFocus) && !engine.state.camera) {
         map.fit(info.footprint, freeRect());
       }
@@ -1346,6 +1668,12 @@ export async function renderVenue(
     if (landscape && r.width < w * 0.7)
       left = Math.max(left, r.right - rr.left + 16);
     else bottom = r.top - rr.top - 12;
+    if (!recoBanner.hidden) {
+      const br = recoBanner.getBoundingClientRect();
+      if (br.height > 0 && br.bottom - rr.top + 8 < bottom - 120) {
+        top = Math.max(top, br.bottom - rr.top + 8);
+      }
+    }
     return {
       x: left,
       y: top,
@@ -1405,6 +1733,7 @@ export async function renderVenue(
     });
     if (state.mode === "plan") fillPlan();
     if (state.mode === "guide") updateEta();
+    renderRecoBanner();
     map.draw();
     requestAnimationFrame(layoutHud);
   }
@@ -1533,6 +1862,7 @@ export async function renderVenue(
     overlay?.remove();
     overlay = null;
     searchTicket++;
+    renderRecoBanner();
     map.canvas.focus({ preventScroll: true });
   }
   async function openSearch(editFrom) {
@@ -1540,6 +1870,7 @@ export async function renderVenue(
     closeOverlay();
     const current = node("section", root, null, "venue-search-screen");
     overlay = current;
+    renderRecoBanner();
     const head = node("div", overlay, null, "venue-search-header");
     button(head, "Назад", closeOverlay, "venue-close", "ya_back");
     node("h2", head, "Маршрут");
@@ -1696,7 +2027,7 @@ export async function renderVenue(
       ? "Выберите, куда идти: поиск или точка на карте → «Сюда»"
       : !state.from
         ? "Укажите, откуда идти: поиск, карта → «Отсюда» или «От Входа № 1»"
-        : "Строим A* маршрут…";
+        : "Строим маршрут…";
     engine.notify();
     if (!state.from || !state.to) {
       if (state.to)
@@ -1789,7 +2120,9 @@ export async function renderVenue(
         (m) => !["START", "FINISH"].includes(m.type),
       ).length;
     planInfo.hidden = false;
+    const contextPrefix = activeRouteContext ? `${activeRouteContext} · ` : "";
     planInfo.textContent =
+      contextPrefix +
       (route.unreachable
         ? "Прямого прохода нет — маршрут ведёт как можно ближе"
         : (engine.settings.accessible ? "Без лестниц и эскалаторов · " : "") +
@@ -1873,6 +2206,7 @@ export async function renderVenue(
   }
   function closePlan() {
     engine.planSequence++;
+    activeRouteContext = "";
     engine.state.mode = "browse";
     engine.state.routes = [];
     engine.state.from = engine.state.to = null;
@@ -1949,7 +2283,7 @@ export async function renderVenue(
       },
     );
     note(
-      "Сириус.Биотех 2027 · 2 этаж НТУ «Сириус». Все залы 1–8, Зал пленарных заседаний, Зал «Атом», Библиотека и Стенды 9–31 с живым A* маршрутизатором.",
+      "Сириус.Биотех 2027 · 2 этаж НТУ «Сириус». Залы, стенды партнёров и сервисные зоны площадки.",
     );
   }
   return dispose;

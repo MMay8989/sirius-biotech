@@ -59,6 +59,7 @@ import kotlinx.coroutines.launch
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.BOOKING_TIME_SLOTS
 import ru.siriusbiotech.app.data.BOOKING_UNAVAILABLE_TABLES
+import ru.siriusbiotech.app.data.MapVenueData
 import ru.siriusbiotech.app.data.Meeting
 import ru.siriusbiotech.app.data.MeetingOptions
 import ru.siriusbiotech.app.data.Person
@@ -313,6 +314,30 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
             onClick = { state.openMeetingFromSuccess(meetingId) },
             height = 52.dp,
         )
+        val meetingPoiId = remember(meeting.location, meeting.title) {
+            MapVenueData.resolvePoiForVenue(
+                location = meeting.location.ifBlank { meeting.title },
+                fallbackKind = "meeting",
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        SiriusButton(
+            text = "Маршрут к зоне встречи",
+            onClick = {
+                state.openMapWithRouteTo(
+                    poiId = meetingPoiId,
+                    title = meeting.title,
+                    subtitle = listOf(
+                        meeting.dayLabel,
+                        "${meeting.startClock}–${meeting.endClock}",
+                        meeting.location,
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    tableNumber = tableNumber,
+                )
+            },
+            kind = SiriusButtonKind.Secondary,
+            height = 48.dp,
+        )
         Spacer(Modifier.height(28.dp))
     }
 }
@@ -448,6 +473,83 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                     BookingSummaryRow("Время", "${meeting.startClock}–${meeting.endClock} МСК")
                     BookingDivider()
                     BookingSummaryRow("Место", meeting.location)
+                }
+                if (meeting.status in setOf("accepted", "confirmed", "pending")) {
+                    val meetingPoiId = remember(meeting.location, meeting.title) {
+                        MapVenueData.resolvePoiForVenue(
+                            location = meeting.location.ifBlank { meeting.title },
+                            fallbackKind = "meeting",
+                        )
+                    }
+                    val meetingPoiTitle = MapVenueData.poiMetaById(meetingPoiId)?.shortName
+                        ?: MapVenueData.zoneById(meetingPoiId)?.name
+                        ?: "Партнеринг"
+                    val tableNumber = parseTableNumber(meeting.location)
+                    Spacer(Modifier.height(12.dp))
+                    AppCard(
+                        background = SiriusColors.TealTint,
+                        borderColor = SiriusColors.Teal.copy(alpha = 0.45f),
+                        padding = PaddingValues(14.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(SiriusShape)
+                                    .background(SiriusColors.Surface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = WireIcons.Map,
+                                    contentDescription = null,
+                                    tint = SiriusColors.TealDark,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f)) {
+                                WireText(
+                                    text = if (meeting.status == "accepted" || meeting.status == "confirmed") {
+                                        "Встреча подтверждена · 2 этаж"
+                                    } else {
+                                        "Предстоящая встреча · 2 этаж"
+                                    },
+                                    size = 13.sp,
+                                    lineHeight = 16.sp,
+                                    weight = FontWeight.Bold,
+                                    color = SiriusColors.Ink,
+                                )
+                                WireText(
+                                    text = buildString {
+                                        append(meetingPoiTitle)
+                                        if (tableNumber != null) append(" · Стол $tableNumber")
+                                    },
+                                    size = 12.sp,
+                                    lineHeight = 15.sp,
+                                    color = SiriusColors.TealDeep,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        SiriusButton(
+                            text = "Маршрут к зоне встречи",
+                            onClick = {
+                                state.openMapWithRouteTo(
+                                    poiId = meetingPoiId,
+                                    title = meeting.title,
+                                    subtitle = listOf(
+                                        meeting.dayLabel,
+                                        "${meeting.startClock}–${meeting.endClock}",
+                                        meeting.location,
+                                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                                    tableNumber = tableNumber,
+                                )
+                            },
+                            height = 44.dp,
+                        )
+                    }
                 }
                 if (meeting.message.isNotBlank()) {
                     Spacer(Modifier.height(12.dp))

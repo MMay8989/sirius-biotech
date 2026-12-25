@@ -65,7 +65,7 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
         AppCard(padding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             WireText("Поддержка", size = 12.sp, lineHeight = 15.sp, weight = FontWeight.Bold, color = SiriusColors.Muted)
             Spacer(Modifier.height(5.dp))
-            WireText("support@example.ru", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.SemiBold, color = SiriusColors.TealDark)
+            WireText("support@siriusbiotech.ru", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.SemiBold, color = SiriusColors.TealDark)
             Spacer(Modifier.height(4.dp))
             WireText("Напишите нам, если проблема не исчезнет.", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
         }

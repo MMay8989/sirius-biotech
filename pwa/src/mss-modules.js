@@ -32,6 +32,252 @@ const STAR_SVG_PATH =
   'M18.4712,4.2802C19.0966,3.0176 20.9034,3.0176 21.5288,4.2802L25.6159,12.5315C25.8642,13.0329 26.3442,13.3804 26.8995,13.4608L36.0384,14.784C37.4368,14.9864 37.9952,16.6987 36.9833,17.6814L30.3703,24.1042C29.9685,24.4945 29.7851,25.0568 29.88,25.6078L31.4411,34.677C31.68,36.0646 30.2182,37.1229 28.9674,36.4677L20.7933,32.1858C20.2967,31.9256 19.7033,31.9256 19.2067,32.1858L11.0326,36.4677C9.7818,37.1229 8.32,36.0646 8.5589,34.677L10.12,25.6078C10.2149,25.0568 10.0315,24.4945 9.6297,24.1042L3.0167,17.6814C2.0048,16.6987 2.5632,14.9864 3.9616,14.784L13.1005,13.4608C13.6558,13.3804 14.1358,13.0329 14.3841,12.5315L18.4712,4.2802Z';
 
 // ---------------------------------------------------------------------------
+// Deterministic Venue / Hall / Meeting / Booth -> Floor-2 POI Resolver
+// Synchronized 1:1 with assets/map/places.json & assets/map/event-map.json
+// ---------------------------------------------------------------------------
+
+function normalizeVenueQuery(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[«»"'`№]/g, ' ')
+    .replace(/[.,;:()[\]{}/\\|_–—-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export const VENUE_FLOOR2_POIS = Object.freeze([
+  // Biotech 2026/2027 Halls 1-8
+  { poiId: 'hall_1', label: '1. Зал «Мишень»', shortLabel: 'Зал «Мишень»', category: 'hall', hallNumber: 1, aliases: ['hall_1', 'hall-1', 'hall 1', 'зал 1', '1 зал', 'мишень', 'зал мишень', '1 зал мишень', 'mishen', 'target', 'зал технологии', 'технологии'] },
+  { poiId: 'hall_2', label: '2. Зал «Зима»', shortLabel: 'Зал «Зима»', category: 'hall', hallNumber: 2, aliases: ['hall_2', 'hall-2', 'hall 2', 'зал 2', '2 зал', 'зима', 'зал зима', '2 зал зима', 'zima', 'winter', 'зал стартапы', 'стартапы'] },
+  { poiId: 'hall_3', label: '3. Зал «Молекула»', shortLabel: 'Зал «Молекула»', category: 'hall', hallNumber: 3, aliases: ['hall_3', 'hall-3', 'hall 3', 'зал 3', '3 зал', 'молекула', 'зал молекула', '3 зал молекула', 'molekula', 'molecule'] },
+  { poiId: 'hall_4', label: '4. Зал «Геном»', shortLabel: 'Зал «Геном»', category: 'hall', hallNumber: 4, aliases: ['hall_4', 'hall-4', 'hall 4', 'зал 4', '4 зал', 'геном', 'зал геном', '4 зал геном', 'genom', 'genome'] },
+  { poiId: 'hall_5', label: '5. Зал «Вектор»', shortLabel: 'Зал «Вектор»', category: 'hall', hallNumber: 5, aliases: ['hall_5', 'hall-5', 'hall 5', 'зал 5', '5 зал', 'вектор', 'зал вектор', '5 зал вектор', 'vektor', 'vector', 'зал биотех', 'биотех'] },
+  { poiId: 'hall_6', label: '6. Зал «Лиганд»', shortLabel: 'Зал «Лиганд»', category: 'hall', hallNumber: 6, aliases: ['hall_6', 'hall-6', 'hall 6', 'зал 6', '6 зал', 'лиганд', 'зал лиганд', '6 зал лиганд', 'ligand', 'зал инвестор', 'инвестор'] },
+  { poiId: 'hall_7', label: '7. Зал «Динамика»', shortLabel: 'Зал «Динамика»', category: 'hall', hallNumber: 7, aliases: ['hall_7', 'hall-7', 'hall 7', 'зал 7', '7 зал', 'динамика', 'зал динамика', '7 зал динамика', 'dinamika', 'dynamics'] },
+  { poiId: 'hall_8', label: '8. Комната спикеров', shortLabel: 'Комната спикеров', category: 'hall', hallNumber: 8, aliases: ['hall_8', 'hall-8', 'hall 8', 'зал 8', '8 зал', 'комната спикеров', '8 комната спикеров', 'спикерская', 'спикеры', 'speakers', 'speaker room'] },
+  // Plenary, Atom, Library, Shelter
+  { poiId: 'plenary', label: 'Зал пленарных заседаний', shortLabel: 'Зал пленарных заседаний', category: 'hall', aliases: ['plenary', 'plenary hall', 'зал пленарных заседаний', 'пленарный зал', 'пленарное заседание', 'пленарная сессия', 'пленарный', 'главный зал', 'main hall'] },
+  { poiId: 'atom', label: 'Зал «Атом»', shortLabel: 'Зал «Атом»', category: 'hall', aliases: ['atom', 'atom hall', 'зал атом', 'атом', 'лекционный зал'] },
+  { poiId: 'library', label: 'Библиотека', shortLabel: 'Библиотека', category: 'hall', aliases: ['library', 'библиотека', 'читальный зал'] },
+  { poiId: 'ukrytie', label: 'Укрытие', shortLabel: 'Укрытие', category: 'shelter', aliases: ['ukrytie', 'укрытие', 'shelter', 'безопасное помещение'] },
+  // Entrances, Registration & Event Service Zones
+  { poiId: 'entrance_1', label: 'Вход № 1', shortLabel: 'Вход № 1', category: 'entrance', aliases: ['entrance_1', 'entrance-1', 'entrance 1', 'вход 1', 'эскалатор 1', 'главный вход'] },
+  { poiId: 'entrance_2', label: 'Вход № 2', shortLabel: 'Вход № 2', category: 'entrance', aliases: ['entrance_2', 'entrance-2', 'entrance 2', 'вход 2', 'эскалатор 2', 'восточный вход'] },
+  { poiId: 'kpp_1_registration', label: 'КПП 1 · Регистрация', shortLabel: 'КПП 1 · Регистрация', category: 'registration', aliases: ['kpp_1_registration', 'kpp-1-registration', 'registration', 'кпп 1', 'кпп 1 регистрация', 'кпп', 'регистрация', 'стойка регистрации', 'бейджи', 'аккредитация'] },
+  { poiId: 'partnering', label: 'Партнеринг', shortLabel: 'Партнеринг', category: 'service', aliases: ['partnering', 'partner', 'partnering zone', 'партнеринг', 'зона партнеринга', 'зона партнерства', 'партнерство', 'деловые встречи', 'биржа контактов'] },
+  { poiId: 'poster_session', label: 'Постерная сессия', shortLabel: 'Постерная сессия', category: 'service', aliases: ['poster_session', 'poster-session', 'poster-1', 'poster-2', 'постерная сессия', 'постерная', 'постерные доклады', 'постеры', 'стендовые доклады', 'posters'] },
+  { poiId: 'consultations', label: 'Консультации по биопроцессам', shortLabel: 'Консультации по биопроцессам', category: 'service', aliases: ['consultations', 'консультации по биопроцессам', 'консультации', 'биопроцессы', 'bioprocess consultations'] },
+  { poiId: 'coffee_break', label: 'Кофе-брейк', shortLabel: 'Кофе-брейк', category: 'service', aliases: ['coffee_break', 'coffee-break', 'cafe', 'кофе брейк', 'кофе', 'приветственный кофе', 'перерыв', 'обед', 'питание', 'фуршет', 'coffee', 'lunch'] },
+  { poiId: 'wardrobe', label: 'Гардероб', shortLabel: 'Гардероб', category: 'service', aliases: ['wardrobe', 'гардероб', 'раздевалка'] },
+  { poiId: 'info_1', label: 'Информационно-сервисный пункт (Вход № 1)', shortLabel: 'Инфопункт · Вход № 1', category: 'info', aliases: ['info_1', 'info-1', 'инфопункт вход 1', 'информационно сервисный пункт вход 1', 'место сбора на экскурсию', 'экскурсия'] },
+  { poiId: 'info_2', label: 'Информационно-сервисный пункт (Библиотека)', shortLabel: 'Инфопункт · Библиотека', category: 'info', aliases: ['info_2', 'info-2', 'инфопункт библиотека', 'информационно сервисный пункт библиотека', 'стойка информации'] },
+  { poiId: 'photozone_1', label: 'Фотозона (у зала «Мишень»)', shortLabel: 'Фотозона · Север', category: 'photozone', aliases: ['photozone_1', 'photozone-1', 'фотозона север', 'фотозона у зала мишень'] },
+  { poiId: 'photozone_2', label: 'Фотозона (у Входа № 1)', shortLabel: 'Фотозона · Атриум', category: 'photozone', aliases: ['photozone_2', 'photozone-2', 'фотозона атриум', 'фотозона', 'photozone'] },
+  { poiId: 'escalator_mini', label: 'Эскалатор (Постерная сессия)', shortLabel: 'Эскалатор · Постеры', category: 'escalator', aliases: ['escalator_mini', 'escalator-mini', 'эскалатор постеры', 'эскалатор'] },
+  { poiId: 'wc_1', label: 'Туалеты (конференц-залы)', shortLabel: 'Туалеты · Залы 1–8', category: 'wc', aliases: ['wc_1', 'wc-1', 'туалеты конференц залы', 'туалеты залы 1 8'] },
+  { poiId: 'wc_2', label: 'Туалеты (выставочная зона)', shortLabel: 'Туалеты · Выставка', category: 'wc', aliases: ['wc_2', 'wc-2', 'туалеты выставочная зона', 'туалеты выставка'] },
+  { poiId: 'wc_3', label: 'Туалеты (зал «Атом»)', shortLabel: 'Туалеты · Атом', category: 'wc', aliases: ['wc_3', 'wc-3', 'туалеты зал атом', 'туалеты атом'] },
+  // All 23 Exhibition Booths 9-31 (synchronized with places.json & PARTNERS_BOOTHS_9_31)
+  { poiId: 'booth_9', label: 'Стенд 9 · ТД ХИММЕД', shortLabel: 'Стенд 9 · ТД ХИММЕД', category: 'booth', boothNumber: 9, aliases: ['booth_9', 'stand-9', 'stand 9', 'booth 9', 'стенд 9', 'тд химмед', 'химмед', 'td chimmed', 'chimmed'] },
+  { poiId: 'booth_10', label: 'Стенд 10 · Eminence', shortLabel: 'Стенд 10 · Eminence', category: 'booth', boothNumber: 10, aliases: ['booth_10', 'stand-10', 'stand 10', 'booth 10', 'стенд 10', 'eminence', 'эминенс', 'епитопе', 'epitope'] },
+  { poiId: 'booth_11', label: 'Стенд 11 · Компания Хеликон', shortLabel: 'Стенд 11 · Хеликон', category: 'booth', boothNumber: 11, aliases: ['booth_11', 'stand-11', 'stand 11', 'booth 11', 'стенд 11', 'компания хеликон', 'хеликон', 'helicon', 'helicon company'] },
+  { poiId: 'booth_12', label: 'Стенд 12 · ДИАЭМ', shortLabel: 'Стенд 12 · ДИАЭМ', category: 'booth', boothNumber: 12, aliases: ['booth_12', 'stand-12', 'stand 12', 'booth 12', 'стенд 12', 'диаэм', 'diaem', 'dia m', 'dia-m'] },
+  { poiId: 'booth_13', label: 'Стенд 13 · BioEngine', shortLabel: 'Стенд 13 · BioEngine', category: 'booth', boothNumber: 13, aliases: ['booth_13', 'stand-13', 'stand 13', 'booth 13', 'стенд 13', 'bioengine', 'биоэнджин'] },
+  { poiId: 'booth_14', label: 'Стенд 14 · Озон фармацевтика / Мабскейл', shortLabel: 'Стенд 14 · Озон / Мабскейл', category: 'booth', boothNumber: 14, aliases: ['booth_14', 'stand-14', 'stand 14', 'booth 14', 'стенд 14', 'озон фармацевтика', 'мабскейл', 'озон', 'ozon', 'ozon pharma', 'mabscale'] },
+  { poiId: 'booth_15', label: 'Стенд 15 · Физлабприбор', shortLabel: 'Стенд 15 · Физлабприбор', category: 'booth', boothNumber: 15, aliases: ['booth_15', 'stand-15', 'stand 15', 'booth 15', 'стенд 15', 'физлабприбор', 'физлаб', 'fizlabpribor'] },
+  { poiId: 'booth_16', label: 'Стенд 16 · Лакопа', shortLabel: 'Стенд 16 · Лакопа', category: 'booth', boothNumber: 16, aliases: ['booth_16', 'stand-16', 'stand 16', 'booth 16', 'стенд 16', 'лакопа', 'lakopa', 'лакока', 'lakoka'] },
+  { poiId: 'booth_17', label: 'Стенд 17 · Артбиолент', shortLabel: 'Стенд 17 · Артбиолент', category: 'booth', boothNumber: 17, aliases: ['booth_17', 'stand-17', 'stand 17', 'booth 17', 'стенд 17', 'артбиолент', 'artbiolent'] },
+  { poiId: 'booth_18', label: 'Стенд 18 · АстраЗенека', shortLabel: 'Стенд 18 · АстраЗенека', category: 'booth', boothNumber: 18, aliases: ['booth_18', 'stand-18', 'stand 18', 'booth 18', 'стенд 18', 'астразенека', 'astrazeneca'] },
+  { poiId: 'booth_19', label: 'Стенд 19 · Генериум', shortLabel: 'Стенд 19 · Генериум', category: 'booth', boothNumber: 19, aliases: ['booth_19', 'stand-19', 'stand 19', 'booth 19', 'стенд 19', 'генериум', 'generium'] },
+  { poiId: 'booth_20', label: 'Стенд 20 · Биолайн', shortLabel: 'Стенд 20 · Биолайн', category: 'booth', boothNumber: 20, aliases: ['booth_20', 'stand-20', 'stand 20', 'booth 20', 'стенд 20', 'биолайн', 'bioline', 'биолаф', 'biolaf'] },
+  { poiId: 'booth_21', label: 'Стенд 21 · НИИ ХимРар', shortLabel: 'Стенд 21 · НИИ ХимРар', category: 'booth', boothNumber: 21, aliases: ['booth_21', 'stand-21', 'stand 21', 'booth 21', 'стенд 21', 'нии химрар', 'химрар', 'chemrar', 'chemrar research institute'] },
+  { poiId: 'booth_22', label: 'Стенд 22 · Биомирикс', shortLabel: 'Стенд 22 · Биомирикс', category: 'booth', boothNumber: 22, aliases: ['booth_22', 'stand-22', 'stand 22', 'booth 22', 'стенд 22', 'биомирикс', 'biomirix', 'биомикрик', 'biomikrik'] },
+  { poiId: 'booth_23', label: 'Стенд 23 · Владисарт', shortLabel: 'Стенд 23 · Владисарт', category: 'booth', boothNumber: 23, aliases: ['booth_23', 'stand-23', 'stand 23', 'booth 23', 'стенд 23', 'владисарт', 'vladisart'] },
+  { poiId: 'booth_24', label: 'Стенд 24 · Биолабмикс', shortLabel: 'Стенд 24 · Биолабмикс', category: 'booth', boothNumber: 24, aliases: ['booth_24', 'stand-24', 'stand 24', 'booth 24', 'стенд 24', 'биолабмикс', 'biolabmix'] },
+  { poiId: 'booth_25', label: 'Стенд 25 · Компания Пущинские Лаборатории', shortLabel: 'Стенд 25 · Пущинские Лаб.', category: 'booth', boothNumber: 25, aliases: ['booth_25', 'stand-25', 'stand 25', 'booth 25', 'стенд 25', 'компания пущинские лаборатории', 'пущинские лаборатории', 'пущинские', 'pushchino laboratories', 'pushchino'] },
+  { poiId: 'booth_26', label: 'Стенд 26 · АлианБио', shortLabel: 'Стенд 26 · АлианБио', category: 'booth', boothNumber: 26, aliases: ['booth_26', 'stand-26', 'stand 26', 'booth 26', 'стенд 26', 'алианбио', 'alianbio', 'алиантбио', 'aliantbio'] },
+  { poiId: 'booth_27', label: 'Стенд 27 · Гринвэн', shortLabel: 'Стенд 27 · Гринвэн', category: 'booth', boothNumber: 27, aliases: ['booth_27', 'stand-27', 'stand 27', 'booth 27', 'стенд 27', 'гринвэн', 'greenvan', 'гринвиск', 'greenvisk'] },
+  { poiId: 'booth_28', label: 'Стенд 28 · Техноинфо', shortLabel: 'Стенд 28 · Техноинфо', category: 'booth', boothNumber: 28, aliases: ['booth_28', 'stand-28', 'stand 28', 'booth 28', 'стенд 28', 'техноинфо', 'technoinfo'] },
+  { poiId: 'booth_29', label: 'Стенд 29 · Фармсервис', shortLabel: 'Стенд 29 · Фармсервис', category: 'booth', boothNumber: 29, aliases: ['booth_29', 'stand-29', 'stand 29', 'booth 29', 'стенд 29', 'фармсервис', 'pharmservice', 'фармасирвис', 'pharmaservice'] },
+  { poiId: 'booth_30', label: 'Стенд 30 · БМК Групп', shortLabel: 'Стенд 30 · БМК Групп', category: 'booth', boothNumber: 30, aliases: ['booth_30', 'stand-30', 'stand 30', 'booth 30', 'стенд 30', 'бмк групп', 'бмк', 'bmk', 'bmk group'] },
+  { poiId: 'booth_31', label: 'Стенд 31 · Информац. партнер', shortLabel: 'Стенд 31 · Медиа-партнёр', category: 'booth', boothNumber: 31, aliases: ['booth_31', 'stand-31', 'stand 31', 'booth 31', 'стенд 31', 'информац партнер', 'информационный партнер', 'информ партнер', 'медиапартнер', 'media partner', 'media partner hub', 'gxp news', 'пцр новости', 'биомолекула'] },
+]);
+
+const VENUE_POI_BY_ID = new Map();
+const VENUE_POI_BY_EXACT_ALIAS = new Map();
+const VENUE_POI_SUBSTRING_INDEX = [];
+
+for (const entry of VENUE_FLOOR2_POIS) {
+  VENUE_POI_BY_ID.set(entry.poiId, entry);
+  const allAliases = new Set([
+    normalizeVenueQuery(entry.poiId),
+    normalizeVenueQuery(entry.label),
+    normalizeVenueQuery(entry.shortLabel),
+    ...(entry.aliases || []).map(normalizeVenueQuery),
+  ]);
+  for (const alias of allAliases) {
+    if (!alias) continue;
+    if (!VENUE_POI_BY_EXACT_ALIAS.has(alias)) VENUE_POI_BY_EXACT_ALIAS.set(alias, entry);
+    if (alias.length >= 3 && !/^\d+$/.test(alias)) {
+      VENUE_POI_SUBSTRING_INDEX.push({ alias, entry });
+    }
+  }
+}
+// Longest aliases first so specific names always beat generic prefixes
+VENUE_POI_SUBSTRING_INDEX.sort((a, b) => b.alias.length - a.alias.length);
+
+function formatResolvedPoi(entry, matchedBy) {
+  if (!entry) return null;
+  return {
+    poiId: entry.poiId,
+    label: entry.label,
+    shortLabel: entry.shortLabel,
+    category: entry.category,
+    floor: 2,
+    boothNumber: entry.boothNumber ?? null,
+    hallNumber: entry.hallNumber ?? null,
+    matchedBy,
+  };
+}
+
+function matchVenueTextStrict(rawText) {
+  const raw = String(rawText || '').trim();
+  if (!raw) return null;
+
+  // 1. Direct canonical ID (e.g. "hall_6", "booth_18", "partnering")
+  if (VENUE_POI_BY_ID.has(raw)) return formatResolvedPoi(VENUE_POI_BY_ID.get(raw), 'id');
+  const normRawId = raw.toLowerCase().replace(/-/g, '_');
+  if (VENUE_POI_BY_ID.has(normRawId)) return formatResolvedPoi(VENUE_POI_BY_ID.get(normRawId), 'id');
+
+  const q = normalizeVenueQuery(raw);
+  if (!q) return null;
+
+  // 2. Explicit booth/stand number (9..31)
+  const boothMatch = /(?:^|\s)(?:стенд|stand|booth)\s*(\d{1,2})(?:\s|$)/i.exec(q);
+  if (boothMatch) {
+    const n = Number(boothMatch[1]);
+    if (n >= 9 && n <= 31 && VENUE_POI_BY_ID.has(`booth_${n}`)) {
+      return formatResolvedPoi(VENUE_POI_BY_ID.get(`booth_${n}`), 'booth_number');
+    }
+  }
+  if (/^\d{1,2}$/.test(q)) {
+    const n = Number(q);
+    if (n >= 9 && n <= 31 && VENUE_POI_BY_ID.has(`booth_${n}`)) {
+      return formatResolvedPoi(VENUE_POI_BY_ID.get(`booth_${n}`), 'booth_number');
+    }
+    if (n >= 1 && n <= 8 && VENUE_POI_BY_ID.has(`hall_${n}`)) {
+      return formatResolvedPoi(VENUE_POI_BY_ID.get(`hall_${n}`), 'hall_number');
+    }
+  }
+
+  // 3. Explicit hall number (1..8)
+  const hallMatch = /(?:^|\s)(?:зал|hall)\s*([1-8])(?:\s|$)/i.exec(q) || /^([1-8])\s+зал\b/i.exec(q);
+  if (hallMatch && VENUE_POI_BY_ID.has(`hall_${hallMatch[1]}`)) {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get(`hall_${hallMatch[1]}`), 'hall_number');
+  }
+
+  // 4. Exact normalized alias match
+  if (VENUE_POI_BY_EXACT_ALIAS.has(q)) {
+    return formatResolvedPoi(VENUE_POI_BY_EXACT_ALIAS.get(q), 'exact_alias');
+  }
+
+  // 5. Longest substring alias match (with word boundaries for short tokens <= 4 chars)
+  for (const { alias, entry } of VENUE_POI_SUBSTRING_INDEX) {
+    if (alias.length <= 4) {
+      const padded = ` ${q} `;
+      if (padded.includes(` ${alias} `)) {
+        return formatResolvedPoi(entry, 'token_alias');
+      }
+    } else if (q.includes(alias)) {
+      return formatResolvedPoi(entry, 'substring_alias');
+    }
+  }
+
+  // 6. Meeting table references (e.g. "Стол 7", "Столик №3", "TABLE-12") -> Partnering zone
+  if (/(?:^|\s)(?:стол(?:ик)?|table)\s*\d+/i.test(q) || /\b1\s*1\b/.test(q)) {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('partnering'), 'meeting_table');
+  }
+
+  return null;
+}
+
+export function resolveVenuePoi(locationText, kind = '') {
+  let primaryText = '';
+  let secondaryTitle = '';
+  let effectiveKind = String(kind || '').trim().toLowerCase();
+  let trackHint = '';
+
+  if (locationText && typeof locationText === 'object') {
+    if (locationText.poiId && VENUE_POI_BY_ID.has(String(locationText.poiId))) {
+      return formatResolvedPoi(VENUE_POI_BY_ID.get(String(locationText.poiId)), 'id');
+    }
+    if (locationText.boothNumber != null || locationText.booth != null) {
+      const bn = Number(locationText.boothNumber ?? locationText.booth);
+      if (bn >= 9 && bn <= 31 && VENUE_POI_BY_ID.has(`booth_${bn}`)) {
+        return formatResolvedPoi(VENUE_POI_BY_ID.get(`booth_${bn}`), 'booth_number');
+      }
+    }
+    primaryText = String(locationText.location || locationText.room || locationText.zoneId || locationText.name || '').trim();
+    secondaryTitle = String(locationText.title || '').trim();
+    if (!effectiveKind) effectiveKind = String(locationText.kind || '').trim().toLowerCase();
+    trackHint = String(locationText.track_id || locationText.track || '').trim().toLowerCase();
+  } else {
+    primaryText = String(locationText || '').trim();
+  }
+
+  const direct = matchVenueTextStrict(primaryText);
+  if (direct) return direct;
+
+  if (secondaryTitle) {
+    const titleHit = matchVenueTextStrict(secondaryTitle);
+    if (titleHit) return { ...titleHit, matchedBy: 'title_keyword' };
+  }
+
+  // Deterministic kind / track fallback (synchronized with recsys_engine.resolve_room_zone)
+  const k = effectiveKind;
+  if (k === 'meeting' || k === '1:1' || k === 'partnering' || k === 'table' || k === 'networking') {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('partnering'), 'kind_fallback');
+  }
+  if (k === 'plenary' || k === 'closing' || k === 'social') {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('plenary'), 'kind_fallback');
+  }
+  if (k === 'poster' || k === 'posters') {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('poster_session'), 'kind_fallback');
+  }
+  if (k === 'coffee' || k === 'break' || k === 'lunch' || k === 'catering') {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('coffee_break'), 'kind_fallback');
+  }
+  if (k === 'registration') {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('kpp_1_registration'), 'kind_fallback');
+  }
+  if (k === 'consultations') {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('consultations'), 'kind_fallback');
+  }
+
+  const track = trackHint || k;
+  const trackMap = {
+    biotech: 'hall_5',
+    delivery: 'hall_4',
+    'small-molecules': 'hall_1',
+    small_molecules: 'hall_1',
+    partners: 'hall_6',
+  };
+  if (trackMap[track]) {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get(trackMap[track]), 'track_fallback');
+  }
+  if (k === 'session' || k === 'discussion' || k === 'seminar') {
+    return formatResolvedPoi(VENUE_POI_BY_ID.get('hall_3'), 'session_fallback');
+  }
+
+  return null;
+}
+
+if (typeof window !== 'undefined') {
+  window.SBSResolveVenuePoi = resolveVenuePoi;
+}
+
+// ---------------------------------------------------------------------------
 // Global Theme & Language State (Reactive across all mounted modules)
 // ---------------------------------------------------------------------------
 
@@ -146,6 +392,28 @@ function createStarSvg() {
   const path = document.createElementNS(ns, 'path');
   path.setAttribute('d', STAR_SVG_PATH);
   svg.append(path);
+  return svg;
+}
+
+export function createRoutePinSvg(cls = 'mss-route-pill-icon') {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', 'M6 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0V9a4 4 0 0 1 8 0v6a4 4 0 0 0 4 4');
+  p.setAttribute('fill', 'none');
+  p.setAttribute('stroke', 'currentColor');
+  p.setAttribute('stroke-width', '2.2');
+  p.setAttribute('stroke-linecap', 'round');
+  p.setAttribute('stroke-linejoin', 'round');
+  const c = document.createElementNS(ns, 'circle');
+  c.setAttribute('cx', '18');
+  c.setAttribute('cy', '6');
+  c.setAttribute('r', '2.5');
+  c.setAttribute('fill', 'currentColor');
+  svg.append(p, c);
   return svg;
 }
 
@@ -1208,7 +1476,7 @@ export function mountTopMatchesDeck(container, options = {}) {
                 { class: 'mss-match-name-row' },
                 h('strong', { class: 'mss-card-title' }, c.name || c.fullName || item.id),
                 item.tier === 'explore'
-                  ? h('span', { class: 'mss-pill mss-pill-explore' }, tr('Новый ракурс · Explore', 'Explore', lang))
+                  ? h('span', { class: 'mss-pill mss-pill-explore' }, tr('Рекомендация', 'Suggested', lang))
                   : h('span', { class: 'mss-pill mss-pill-teal' }, tr(rRu, rEn, lang)),
               ),
               h('p', { class: 'mss-meta' }, [c.position || c.positionStatus, c.company || c.organization].filter(Boolean).join(' · ')),
@@ -1236,7 +1504,7 @@ export function mountTopMatchesDeck(container, options = {}) {
                 disabled: isIntroSent,
                 dataset: { action: 'open-intro', id: item.id },
               },
-              isIntroSent ? tr('Интро отправлено', 'Intro sent', lang) : tr('Тёплое интро', 'Warm intro', lang),
+              isIntroSent ? tr('Отправлено', 'Sent', lang) : tr('Написать', 'Message', lang),
             ),
             h(
               'button',
@@ -1303,7 +1571,7 @@ export function mountTopMatchesDeck(container, options = {}) {
       ];
       const drawer = h(
         'div',
-        { class: 'mss-sheet-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Тёплое интро', 'Warm intro', lang) },
+        { class: 'mss-sheet-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Начать диалог', 'Start conversation', lang) },
         h(
           'div',
           { class: 'mss-sheet mss-drawer' },
@@ -1311,13 +1579,13 @@ export function mountTopMatchesDeck(container, options = {}) {
           h(
             'div',
             { class: 'mss-row-between' },
-            h('h4', { class: 'mss-sheet-title' }, tr(`Тёплое интро · ${target.candidate.name}`, `Warm Intro · ${target.candidate.name}`, lang)),
+            h('h4', { class: 'mss-sheet-title' }, tr(`Сообщение · ${target.candidate.name}`, `Message · ${target.candidate.name}`, lang)),
             h('button', { type: 'button', class: 'mss-btn-ghost', dataset: { action: 'close-modals' }, 'aria-label': tr('Закрыть', 'Close', lang) }, '×'),
           ),
           h(
             'div',
             { class: 'mss-badge-row' },
-            h('span', { class: 'mss-pill mss-pill-safe' }, tr('15 мин · Non-confidential intro (без NDA)', '15 min · Non-confidential intro (no NDA)', lang)),
+            h('span', { class: 'mss-pill mss-pill-safe' }, tr('Ознакомительная встреча · 15 мин', 'Intro meeting · 15 min', lang)),
           ),
           h(
             'div',
@@ -1367,7 +1635,7 @@ export function mountTopMatchesDeck(container, options = {}) {
             h('h4', { class: 'mss-sheet-title' }, tr(`15 мин · ${state.bookTarget.candidate.name}`, `15 min · ${state.bookTarget.candidate.name}`, lang)),
             h('button', { type: 'button', class: 'mss-btn-ghost', dataset: { action: 'close-modals' }, 'aria-label': tr('Закрыть', 'Close', lang) }, '×'),
           ),
-          h('span', { class: 'mss-pill mss-pill-safe' }, tr('Ознакомительный слот · Non-confidential intro', 'Introductory slot · Non-confidential intro', lang)),
+          h('span', { class: 'mss-pill mss-pill-safe' }, tr('Ознакомительная встреча · 15 мин', 'Intro meeting · 15 min', lang)),
           h(
             'div',
             { class: 'mss-chip-grid mss-mt-12' },
@@ -1468,7 +1736,7 @@ export function mountTopMatchesDeck(container, options = {}) {
       recsys.recordLocalSignal(target.candidate, { type: 'warm_intro' });
       if (typeof options.onSendIntro === 'function') options.onSendIntro(target.candidate, text, state.introTone);
       state.introTarget = null;
-      showToast(tr(`Тёплое интро отправлено: ${target.candidate.name}`, `Warm intro sent to ${target.candidate.name}`));
+      showToast(tr(`Сообщение отправлено: ${target.candidate.name}`, `Message sent to ${target.candidate.name}`));
     } else if (action === 'open-book' && id) {
       state.bookTarget = findItemById(id);
       render();
@@ -2021,6 +2289,19 @@ export function mountPartnersCatalog(container, options = {}) {
     { id: 'saved', ru: 'Избранные ★', en: 'Saved ★' },
   ];
 
+  const initialConfirmed = new Map();
+  if (Array.isArray(options.bookings)) {
+    for (const b of options.bookings) {
+      const pid = b.partnerId || b.zoneId || (b.booth != null ? `stand-${b.booth}` : '');
+      if (!pid) continue;
+      const dayNum = String(b.day || '').slice(8) || '20';
+      initialConfirmed.set(
+        pid,
+        tr(`Слот подтверждён: ${dayNum} мая · ${b.slot || '11:00'} (15 мин)`, `Booked: May ${dayNum} · ${b.slot || '11:00'} (15 min)`),
+      );
+    }
+  }
+
   const state = {
     partners: Array.isArray(options.partners) && options.partners.length ? options.partners : [...PARTNERS_BOOTHS_9_31],
     query: '',
@@ -2031,8 +2312,9 @@ export function mountPartnersCatalog(container, options = {}) {
     bookingSlot: '11:00',
     bookingTrack: 'bd', // 'bd' | 'rd' | 'gmp'
     bookingNote: '',
-    confirmedBookings: new Map(), // partnerId -> summary
+    confirmedBookings: initialConfirmed, // partnerId -> summary
     notice: '',
+    noticeRoute: null, // { poiId, label }
   };
 
   function filteredPartners() {
@@ -2099,6 +2381,18 @@ export function mountPartnersCatalog(container, options = {}) {
           'div',
           { class: 'mss-inline-toast', role: 'status' },
           h('span', null, state.notice),
+          state.noticeRoute
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'mss-route-pill mss-route-pill-primary',
+                  dataset: { action: 'route-notice', routePoi: state.noticeRoute.poiId, routeLabel: state.noticeRoute.label },
+                },
+                createRoutePinSvg(),
+                h('span', null, tr('Маршрут', 'Route', lang)),
+              )
+            : null,
           h('button', { type: 'button', class: 'mss-btn-link', dataset: { action: 'dismiss-notice' }, 'aria-label': tr('Закрыть', 'Close', lang) }, '×'),
         ),
       );
@@ -2143,7 +2437,26 @@ export function mountPartnersCatalog(container, options = {}) {
               ...(p.tags || []).map(tag => h('span', { class: 'mss-tag' }, tag)),
             ),
             booked
-              ? h('p', { class: 'mss-pill mss-pill-safe mss-mt-8' }, booked)
+              ? h(
+                  'div',
+                  { class: 'mss-partner-booked-row mss-mt-8' },
+                  h('p', { class: 'mss-pill mss-pill-safe' }, booked),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'mss-route-pill mss-route-pill-primary',
+                      dataset: {
+                        action: 'route-map',
+                        id: p.id,
+                        routePoi: `booth_${p.booth}`,
+                        routeLabel: `${tr(`Стенд №${p.booth}`, `Booth #${p.booth}`, lang)} · ${lang === 'en' ? (p.nameEn || p.name) : p.name}`,
+                      },
+                    },
+                    createRoutePinSvg(),
+                    h('span', null, tr('Маршрут на карте', 'Route on map', lang)),
+                  ),
+                )
               : null,
             h(
               'div',
@@ -2262,7 +2575,27 @@ export function mountPartnersCatalog(container, options = {}) {
       render();
     } else if (action === 'dismiss-notice') {
       state.notice = '';
+      state.noticeRoute = null;
       render();
+    } else if (action === 'route-notice') {
+      const poiId = btn.dataset.routePoi;
+      const label = btn.dataset.routeLabel || '';
+      if (poiId) {
+        if (typeof options.onRouteToPoi === 'function') options.onRouteToPoi(poiId, label);
+        else if (typeof window !== 'undefined' && typeof window.SBSRouteToPoi === 'function') {
+          window.SBSRouteToPoi(poiId, label);
+        }
+      }
+    } else if (action === 'route-map' && id) {
+      const partner = state.partners.find(p => p.id === id);
+      if (!partner) return;
+      const resolved = resolveVenuePoi(partner, 'booth');
+      const poiId = resolved?.poiId || `booth_${partner.booth}`;
+      const label = `${tr(`Стенд №${partner.booth}`, `Booth #${partner.booth}`)} · ${partner.name}`;
+      if (typeof options.onRouteToPoi === 'function') options.onRouteToPoi(poiId, label);
+      else if (typeof window !== 'undefined' && typeof window.SBSRouteToPoi === 'function') {
+        window.SBSRouteToPoi(poiId, label);
+      }
     } else if (action === 'bookmark' && id) {
       if (state.bookmarks.has(id)) state.bookmarks.delete(id);
       else state.bookmarks.add(id);
@@ -2313,6 +2646,10 @@ export function mountPartnersCatalog(container, options = {}) {
       }
       state.bookingPartner = null;
       state.notice = `${bp.name}: ${summary}`;
+      state.noticeRoute = {
+        poiId: `booth_${bp.booth}`,
+        label: `${tr(`Стенд №${bp.booth}`, `Booth #${bp.booth}`)} · ${bp.name}`,
+      };
       render();
     }
   }
@@ -3010,7 +3347,169 @@ export function mountThemeAndLangControls(container, options = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 9. Unified Mountable Hub (Hosts all 7 modules cleanly with Theme/Lang bar)
+// 9. Contextual "Where to Next · Route" Card (Home / Hub)
+// ---------------------------------------------------------------------------
+
+export function mountNextRouteCard(container, options = {}) {
+  if (!container) throw new Error('mountNextRouteCard requires a container element');
+  let selectedId = null;
+
+  const getItems = () => {
+    try {
+      const raw = typeof options.getSuggestions === 'function'
+        ? options.getSuggestions()
+        : (typeof window !== 'undefined' && typeof window.SBSGetUpcomingRouteSuggestions === 'function'
+            ? window.SBSGetUpcomingRouteSuggestions()
+            : []);
+      return Array.isArray(raw) ? raw.filter(item => item && item.poiId) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  function kindBadge(item, lang) {
+    if (item.kind === 'meeting') {
+      return item.status === 'accepted'
+        ? tr('Встреча 1:1 · Подтверждена', '1:1 Meeting · Confirmed', lang)
+        : tr('Встреча 1:1', '1:1 Meeting', lang);
+    }
+    if (item.kind === 'booth') return tr('Слот на стенде · 15 мин', 'Booth Slot · 15 min', lang);
+    return tr('Вы записаны · Сессия', 'Enrolled · Session', lang);
+  }
+
+  function render() {
+    const lang = getLanguage();
+    const items = getItems();
+    if (!items.length) {
+      container.replaceChildren();
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+    let active = items.find(it => it.id === selectedId) || items[0];
+    selectedId = active.id;
+
+    const card = h(
+      'section',
+      {
+        class: 'mss-card mss-next-route-card',
+        'aria-label': tr('Куда идти дальше · Маршрут', 'Where to next · Route', lang),
+      },
+      h(
+        'div',
+        { class: 'mss-next-route-head' },
+        h(
+          'span',
+          { class: 'mss-next-route-eyebrow' },
+          createRoutePinSvg('mss-next-route-pin'),
+          h('span', null, tr('Куда идти дальше · Маршрут', 'Where to next · Route', lang)),
+        ),
+        h(
+          'span',
+          { class: 'mss-pill ' + (active.kind === 'meeting' ? 'mss-pill-safe' : 'mss-pill-teal') },
+          kindBadge(active, lang),
+        ),
+      ),
+      h('h3', { class: 'mss-next-route-title' }, active.title || active.poiLabel),
+      h(
+        'div',
+        { class: 'mss-next-route-meta' },
+        active.timeLabel ? h('span', { class: 'mss-next-route-time mss-tnum' }, active.timeLabel) : null,
+        h('span', { class: 'mss-next-route-zone' }, `${active.poiShortLabel || active.poiLabel} · ${tr('2 этаж', 'Floor 2', lang)}`),
+      ),
+    );
+
+    if (items.length > 1) {
+      const pills = h('div', { class: 'mss-chip-scroll mss-next-route-pills', role: 'tablist', 'aria-label': tr('Ближайшие события', 'Upcoming events', lang) });
+      for (const item of items.slice(0, 6)) {
+        const isSel = item.id === active.id;
+        const shortTime = item.shortTime || (item.timeLabel ? String(item.timeLabel).split('·').pop().trim() : '');
+        const label = [shortTime, item.title].filter(Boolean).join(' · ');
+        pills.append(
+          h(
+            'button',
+            {
+              type: 'button',
+              role: 'tab',
+              'aria-selected': String(isSel),
+              class: 'mss-chip mss-next-route-pill' + (isSel ? ' is-selected' : ''),
+              dataset: { action: 'pick-route-item', id: item.id },
+            },
+            label.length > 32 ? label.slice(0, 31) + '…' : label,
+          ),
+        );
+      }
+      card.append(pills);
+    }
+
+    card.append(
+      h(
+        'div',
+        { class: 'mss-next-route-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'mss-btn-primary mss-wide mss-next-route-cta',
+            dataset: {
+              action: 'plot-route',
+              routePoi: active.poiId,
+              routeLabel: active.title || active.poiLabel,
+              routeKind: active.kind || 'session',
+            },
+          },
+          createRoutePinSvg(),
+          h('span', null, tr('Отметить маршрут на карте', 'Plot route on map', lang)),
+        ),
+      ),
+    );
+
+    container.replaceChildren(card);
+  }
+
+  function onClick(event) {
+    const btn = event.target.closest('button[data-action]');
+    if (!btn || !container.contains(btn)) return;
+    const action = btn.dataset.action;
+    if (action === 'pick-route-item' && btn.dataset.id) {
+      selectedId = btn.dataset.id;
+      render();
+    } else if (action === 'plot-route' && btn.dataset.routePoi) {
+      event.preventDefault();
+      event.stopPropagation();
+      const poiId = btn.dataset.routePoi;
+      const label = btn.dataset.routeLabel || '';
+      const kind = btn.dataset.routeKind || '';
+      if (typeof options.onRouteToPoi === 'function') {
+        options.onRouteToPoi(poiId, label, kind);
+      } else if (typeof window !== 'undefined' && typeof window.SBSRouteToPoi === 'function') {
+        window.SBSRouteToPoi(poiId, label);
+      }
+    }
+  }
+
+  const onSuggestionsChanged = () => render();
+  container.addEventListener('click', onClick);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('sbs:route-suggestions-changed', onSuggestionsChanged);
+  }
+  langListeners.add(render);
+  render();
+
+  return {
+    rerender: render,
+    destroy() {
+      container.removeEventListener('click', onClick);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('sbs:route-suggestions-changed', onSuggestionsChanged);
+      }
+      langListeners.delete(render);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 10. Unified Mountable Hub (Hosts all 7 modules cleanly with Theme/Lang bar)
 // ---------------------------------------------------------------------------
 
 export function mountMssHub(container, options = {}) {
@@ -3025,7 +3524,7 @@ export function mountMssHub(container, options = {}) {
     { id: 'onboarding', ru: 'Онбординг', en: 'Onboarding' },
     { id: 'polls', ru: 'Опросы', en: 'Polls' },
     { id: 'session', ru: 'Q&A / ★', en: 'Q&A / ★' },
-    { id: 'partners', ru: 'Стенды 9–31', en: 'Booths 9–31' },
+    { id: 'partners', ru: 'Партнёры', en: 'Partners' },
     { id: 'qr', ru: 'QR-бейдж', en: 'QR Badge' },
     { id: 'availability', ru: 'Слоты', en: 'Slots' },
   ];
@@ -3131,7 +3630,10 @@ export const SBSMssModules = Object.freeze({
   mountQrBadgeDrawer,
   mountAvailabilityGrid,
   mountThemeAndLangControls,
+  mountNextRouteCard,
   mountMssHub,
+  resolveVenuePoi,
+  createRoutePinSvg,
   generateQrMatrix,
   renderQrToCanvas,
   slotsToApiIntervals,
@@ -3139,6 +3641,7 @@ export const SBSMssModules = Object.freeze({
   setTheme,
   getLanguage,
   setLanguage,
+  VENUE_FLOOR2_POIS,
   ONBOARDING_SCHEMA,
   PARTNERS_BOOTHS_9_31,
 });

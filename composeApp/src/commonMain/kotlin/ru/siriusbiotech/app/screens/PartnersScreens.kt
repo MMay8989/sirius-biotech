@@ -739,7 +739,7 @@ fun BoothMeetingBookingSheet(
 
         Spacer(Modifier.height(10.dp))
         Tag(
-            text = "15 мин · Non-confidential triage (без NDA) · автоподбор профильного специалиста",
+            text = "15 мин · Ознакомительная встреча на стенде",
             background = SiriusColors.TealTint,
             color = SiriusColors.TealDeep,
         )

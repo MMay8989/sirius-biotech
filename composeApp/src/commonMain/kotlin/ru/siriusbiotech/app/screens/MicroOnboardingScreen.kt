@@ -378,11 +378,9 @@ fun MicroOnboardingScreen(
             Spacer(Modifier.height(5.dp))
             WireText(
                 text = if (ru) {
-                    val greet = userDisplayName.trim().takeIf { it.isNotEmpty() }?.let { "$it, профиль" } ?: "Профиль"
-                    "$greet уже готов на 35% из регистрации — осталось до 15 секунд"
+                    "Уточните профессиональные интересы для точного подбора встреч"
                 } else {
-                    val greet = userDisplayName.trim().takeIf { it.isNotEmpty() }?.let { "$it, your profile" } ?: "Your profile"
-                    "$greet is already 35% ready from registration — takes <=15 sec"
+                    "Select your professional focus for relevant meetings"
                 },
                 size = 11.5.sp,
                 lineHeight = 15.sp,

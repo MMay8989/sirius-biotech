@@ -4,12 +4,12 @@ import {sessionScene} from './session-scenes.js';
 import {preparePhoto, SOURCE_LIMIT} from './photo-upload.js';
 import {messageRoute, allMessages, mergeMessagePage, recordMessage, messagePage} from './chat-cache.js';
 import {SBSEdgeRecSys} from './edge-recsys.js';
-import {SBSMssModules} from './mss-modules.js';
+import {SBSMssModules, resolveVenuePoi, createRoutePinSvg} from './mss-modules.js';
 const root = document.querySelector('#app');
 const languageKey = 'sbs-language';
 let language = localStorage.getItem(languageKey) || 'ru';
 let token = localStorage.getItem('sbs-token') || '';
-let profile = null, data = {}, favorites = [], config = {}, page = 'menu', activeChat = null, resumeChat = null;
+let profile = null, data = {}, favorites = [], meetingsList = [], config = {}, page = 'menu', activeChat = null, resumeChat = null;
 let generation = 0, pollTimer, cacheScope = '', offlineRead = false, venueDispose = null;
 let reconnectPending = false, reconnectNeeded = false;
 let edgeRecSys = null, recsysProfile = null, vectorPackEtag = '';
@@ -185,17 +185,213 @@ async function syncRecSysAfterAuth(usedToken) {
     }
   } catch { /* Non-fatal offline fallback */ }
 }
+function boothBookingsKey(uid = profile?.id) {
+  return 'sbs-booth-bookings:' + String(uid || 'anon');
+}
+function loadBoothBookings(uid = profile?.id) {
+  if (!uid) return [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(boothBookingsKey(uid)) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+function saveBoothBooking(entry) {
+  const uid = profile?.id;
+  if (!uid || !entry) return;
+  const list = loadBoothBookings(uid).filter(
+    b => !(b.partnerId === entry.partnerId && b.day === entry.day && b.slot === entry.slot),
+  );
+  list.push(entry);
+  try { localStorage.setItem(boothBookingsKey(uid), JSON.stringify(list)); } catch { /* ignore */ }
+}
+function clearBoothBookings(uid) {
+  if (!uid) return;
+  try { localStorage.removeItem(boothBookingsKey(uid)); } catch { /* ignore */ }
+}
+function notifyRouteSuggestionsChanged() {
+  if (typeof document !== 'undefined') {
+    document.dispatchEvent(new CustomEvent('sbs:route-suggestions-changed'));
+  }
+}
+function syncMeetingsCache(rows) {
+  if (!Array.isArray(rows)) return;
+  meetingsList = rows.slice();
+  notifyRouteSuggestionsChanged();
+}
+async function refreshMeetingsCache(usedToken = token) {
+  if (!usedToken || usedToken !== token) return;
+  try {
+    const rows = await api('/meetings');
+    if (usedToken === token && Array.isArray(rows)) syncMeetingsCache(rows);
+  } catch {
+    try {
+      const saved = await savedRead('/meetings');
+      if (usedToken === token && Array.isArray(saved)) syncMeetingsCache(saved);
+    } catch { /* Offline without cached meetings */ }
+  }
+}
+function formatSuggestionDate(ms, fallbackDate, fallbackTime) {
+  const loc = language === 'en' ? 'en-GB' : 'ru-RU';
+  if (Number.isFinite(ms)) {
+    const d = new Date(ms);
+    const dayStr = d.toLocaleDateString(loc, {day: 'numeric', month: 'short'});
+    const timeStr = d.toLocaleTimeString(loc, {hour: '2-digit', minute: '2-digit'});
+    return {timeLabel: `${dayStr} · ${timeStr}`, shortTime: timeStr};
+  }
+  if (fallbackDate) {
+    const parsed = new Date(fallbackDate + 'T12:00:00');
+    const dayStr = Number.isNaN(parsed.getTime())
+      ? fallbackDate
+      : parsed.toLocaleDateString(loc, {day: 'numeric', month: 'short'});
+    return {
+      timeLabel: [dayStr, fallbackTime].filter(Boolean).join(' · '),
+      shortTime: fallbackTime || dayStr,
+    };
+  }
+  return {timeLabel: fallbackTime || '', shortTime: fallbackTime || ''};
+}
+function parseSessionStartMs(s) {
+  if (!s?.date) return NaN;
+  const hm = s.start_time && /^\d{1,2}:\d{2}/.test(s.start_time) ? s.start_time.slice(0, 5) : '09:00';
+  return Date.parse(`${s.date}T${hm}:00+03:00`);
+}
+function parseSessionEndMs(s, startMs) {
+  if (s?.date && s?.end_time && /^\d{1,2}:\d{2}/.test(s.end_time)) {
+    const endMs = Date.parse(`${s.date}T${s.end_time.slice(0, 5)}:00+03:00`);
+    if (Number.isFinite(endMs)) return endMs;
+  }
+  return Number.isFinite(startMs) ? startMs + 60 * 60 * 1000 : NaN;
+}
+function getUpcomingRouteSuggestions() {
+  if (!token) return [];
+  const now = Date.now();
+  const seenIds = new Set();
+  const upcoming = [];
+  const archived = [];
+
+  const pushItem = (item, endMs) => {
+    if (!item || !item.poiId || seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    if (!Number.isFinite(endMs) || endMs >= now - 15 * 60 * 1000) upcoming.push(item);
+    else archived.push(item);
+  };
+
+  // 1. Enrolled / saved sessions
+  for (const s of data.sessions || []) {
+    if (!isFavorite('sessions', s.id)) continue;
+    const poi = resolveVenuePoi(s.room || s, s.kind || s.track_id || 'session');
+    if (!poi) continue;
+    const startMs = parseSessionStartMs(s);
+    const endMs = parseSessionEndMs(s, startMs);
+    const fmt = formatSuggestionDate(startMs, s.date, [s.start_time, s.end_time].filter(Boolean).join('–'));
+    pushItem({
+      id: `session:${s.id}`,
+      kind: 'session',
+      sourceId: String(s.id),
+      title: s.title || poi.label,
+      timeLabel: fmt.timeLabel,
+      shortTime: s.start_time || fmt.shortTime,
+      startsAtMs: Number.isFinite(startMs) ? startMs : Number.MAX_SAFE_INTEGER,
+      locationRaw: s.room || poi.label,
+      poiId: poi.poiId,
+      poiLabel: poi.label,
+      poiShortLabel: poi.shortLabel || poi.label,
+      status: 'enrolled',
+      priority: 1,
+    }, endMs);
+  }
+
+  // 2. Confirmed & upcoming active 1:1 meetings
+  const peopleById = new Map((data.people || []).map(p => [String(p.id), p]));
+  for (const m of meetingsList || []) {
+    if (!m || ['declined', 'cancelled'].includes(m.status)) continue;
+    const poi = resolveVenuePoi(m.location || '', 'meeting');
+    if (!poi) continue;
+    const peerId = String(m.owner_id === profile?.id ? m.person_id : m.owner_id);
+    const peerPerson = peopleById.get(peerId);
+    const peerName = peerPerson?.name || m.participant_name || '';
+    const startMs = Date.parse(m.starts_at || '');
+    const endMs = Number.isFinite(startMs) ? startMs + 30 * 60 * 1000 : NaN;
+    const fmt = formatSuggestionDate(startMs, '', '');
+    const title = peerName && m.title && !String(m.title).includes(peerName)
+      ? `${m.title} · ${peerName}`
+      : (m.title || peerName || t('Встреча 1:1', '1:1 Meeting'));
+    pushItem({
+      id: `meeting:${m.id}`,
+      kind: 'meeting',
+      sourceId: String(m.id),
+      title,
+      peerName,
+      timeLabel: fmt.timeLabel,
+      shortTime: fmt.shortTime,
+      startsAtMs: Number.isFinite(startMs) ? startMs : Number.MAX_SAFE_INTEGER,
+      locationRaw: m.location || poi.label,
+      poiId: poi.poiId,
+      poiLabel: poi.label,
+      poiShortLabel: poi.shortLabel || poi.label,
+      status: m.status || 'pending',
+      priority: m.status === 'accepted' ? 0 : 2,
+    }, endMs);
+  }
+
+  // 3. Booked 15-min partner booth slots
+  for (const b of loadBoothBookings()) {
+    const poi = resolveVenuePoi(b.poiId || b.zoneId || (b.booth != null ? `booth_${b.booth}` : b.partnerName), 'booth');
+    if (!poi) continue;
+    const startMs = Date.parse(`${b.day || '2027-05-20'}T${b.slot || '11:00'}:00+03:00`);
+    const endMs = Number.isFinite(startMs) ? startMs + 15 * 60 * 1000 : NaN;
+    const fmt = formatSuggestionDate(startMs, b.day, b.slot);
+    pushItem({
+      id: `booth:${b.partnerId || poi.poiId}:${b.day || ''}:${b.slot || ''}`,
+      kind: 'booth',
+      sourceId: String(b.partnerId || poi.poiId),
+      title: b.partnerName ? `${t(`Стенд №${b.booth}`, `Booth #${b.booth}`)} · ${b.partnerName}` : poi.label,
+      timeLabel: fmt.timeLabel,
+      shortTime: b.slot || fmt.shortTime,
+      startsAtMs: Number.isFinite(startMs) ? startMs : Number.MAX_SAFE_INTEGER,
+      locationRaw: poi.label,
+      poiId: poi.poiId,
+      poiLabel: poi.label,
+      poiShortLabel: poi.shortLabel || poi.label,
+      status: 'booked',
+      priority: 1,
+    }, endMs);
+  }
+
+  upcoming.sort((a, b) => (a.startsAtMs - b.startsAtMs) || (a.priority - b.priority));
+  archived.sort((a, b) => (b.startsAtMs - a.startsAtMs) || (a.priority - b.priority));
+  return [...upcoming, ...archived].slice(0, 10);
+}
+
 async function focusVenuePoi(poiId) {
   if (!poiId || !token) return false;
+  const resolved = resolveVenuePoi(poiId);
+  const target = resolved?.poiId || poiId;
   if (page === 'venue') {
     const mod = await import('./venue.js');
-    return mod.focusMapPoi(poiId);
+    return mod.focusMapPoi(target);
   }
-  await render('venue', {focusPoi: poiId});
+  await render('venue', {focusPoi: target});
+  return true;
+}
+async function routeToVenuePoi(poiId, label = '', opts = {}) {
+  if (!poiId || !token) return false;
+  const resolved = resolveVenuePoi(poiId, opts?.kind || '');
+  const target = resolved?.poiId || poiId;
+  if (page === 'venue') {
+    const mod = await import('./venue.js');
+    return mod.routeToPoi(target, label, opts);
+  }
+  await render('venue', {routePoi: target, routeLabel: label || '', routeOpts: opts || null});
   return true;
 }
 if (typeof window !== 'undefined') {
+  window.SBSResolveVenuePoi = resolveVenuePoi;
   window.SBSFocusMapPoi = focusVenuePoi;
+  window.SBSRouteToPoi = routeToVenuePoi;
+  window.SBSGetUpcomingRouteSuggestions = getUpcomingRouteSuggestions;
 }
 if (typeof document !== 'undefined') {
   document.addEventListener('sbs:show-on-map', (event) => {
@@ -403,9 +599,11 @@ async function logout() {
   if (venueDispose) { venueDispose(); venueDispose = null; }
   const prevUserId = profile?.id ? String(profile.id) : (edgeRecSys?.userId || '');
   const prevEngine = edgeRecSys;
-  token = ''; cacheScope = ''; profile = null; data = {}; favorites = []; activeChat = null;
+  clearBoothBookings(prevUserId);
+  token = ''; cacheScope = ''; profile = null; data = {}; favorites = []; meetingsList = []; activeChat = null;
   edgeRecSys = null; recsysProfile = null; vectorPackEtag = '';
   offlineRead = false; reconnectNeeded = false;
+  notifyRouteSuggestionsChanged();
   localStorage.removeItem('sbs-token'); clearTimeout(pollTimer); generation++;
   if (prevEngine) {
     await prevEngine.clearAccount(prevUserId).catch(() => {});
@@ -570,16 +768,19 @@ async function load(entryTicket) {
   if (!cacheScope) cacheScope = await scopeFor(token);
   const usedToken = token;
   const ticket=typeof entryTicket==='number'?entryTicket:generation;
-  const saved=await Promise.all(['/profile','/bootstrap','/favorites'].map(path=>savedRead(path).catch(()=>undefined)));
+  const saved=await Promise.all(['/profile','/bootstrap','/favorites','/meetings'].map(path=>savedRead(path).catch(()=>undefined)));
   if (!usedToken || usedToken!==token || ticket!==generation) return;
   let displayed=false,menuTicket;
-  if(saved.every(Boolean)){profile=saved[0];data=saved[1];favorites=saved[2].items||[];ensureEdgeRecSys();await render('menu');displayed=true;menuTicket=generation;}
+  if (Array.isArray(saved[3])) meetingsList = saved[3];
+  if(saved[0]&&saved[1]&&saved[2]){profile=saved[0];data=saved[1];favorites=saved[2].items||[];ensureEdgeRecSys();await render('menu');displayed=true;menuTicket=generation;}
   try{
     const [loadedProfile,loadedData,loadedFavorites]=await Promise.all([api('/profile'),api('/bootstrap'),api('/favorites')]);
     if(!usedToken||usedToken!==token||(!displayed&&ticket!==generation)||(displayed&&menuTicket!==generation))return;
     profile=loadedProfile;data=loadedData;favorites=loadedFavorites.items;
     ensureEdgeRecSys();
     if(!displayed || (page==='menu' && menuTicket===generation))await render('menu');
+    notifyRouteSuggestionsChanged();
+    refreshMeetingsCache(usedToken).catch(()=>{});
     syncRecSysAfterAuth(usedToken).catch(()=>{});
   }catch(error){if(!displayed)throw error;}
 }
@@ -615,9 +816,16 @@ async function render(id, opts = {}) {
     else if (id === 'venue') {
       main.replaceChildren();
       const {renderVenue, registerVenueLauncher} = await import('./venue.js');
-      registerVenueLauncher((poiId) => render('venue', {focusPoi: poiId}));
+      registerVenueLauncher((arg) => render('venue', typeof arg === 'string' ? {focusPoi: arg} : (arg || {})));
       if (ticket === generation) {
-        const cleanup = await renderVenue(main, {language, onBack: () => render('menu'), focusPoi: opts?.focusPoi || null});
+        const cleanup = await renderVenue(main, {
+          language,
+          onBack: () => render('menu'),
+          focusPoi: opts?.focusPoi || null,
+          routePoi: opts?.routePoi || null,
+          routeLabel: opts?.routeLabel || '',
+          routeOpts: opts?.routeOpts || null,
+        });
         if (ticket === generation) venueDispose = typeof cleanup === 'function' ? cleanup : cleanup?.dispose?.bind(cleanup);
         else if (typeof cleanup === 'function') cleanup();
         else cleanup?.dispose?.();
@@ -648,7 +856,7 @@ function menu(main) {
   const triggerItems = [
     ['matches', 'Лучшие 3 знакомства', 'Top 3 Matches'],
     ['polls', 'Опросы', 'Live Polls'],
-    ['partners', 'Стенды 9–31', 'Booths 9–31'],
+    ['partners', 'Партнёры', 'Partners'],
     ['qr', 'Мой QR', 'My QR'],
     ['availability', 'Слоты', 'Slots'],
     ['interests', 'Интересы', 'Interests'],
@@ -685,14 +893,23 @@ function menu(main) {
     }));
   }
 
+  // Contextual "Where to next · Route" card for nearest upcoming enrolled session / 1:1 meeting / booked booth
+  const nextRouteSlot = node('div', {class: 'mss-next-route-slot'});
+  if (mss?.mountNextRouteCard) {
+    trackMss(mss.mountNextRouteCard(nextRouteSlot, {
+      getSuggestions: getUpcomingRouteSuggestions,
+      onRouteToPoi: (poiId, label, kind) => routeToVenuePoi(poiId, label, {kind}).catch(report),
+    }));
+  }
+
   const events=button(node('span',{class:'menu-item'},node('span',{class:'menu-icon','aria-hidden':'true'},assetImage('exit.svg','section-icon')),node('span',{},t('Мероприятия','Events'))),()=>entryView('events'),'android-menu-events');
-  main.replaceChildren(node('div',{class:'android-menu-brand'},brand),grid,hubSection,...(onboardingWrap.childElementCount ? [onboardingWrap] : []),events);
+  main.replaceChildren(node('div',{class:'android-menu-brand'},brand),nextRouteSlot,grid,hubSection,...(onboardingWrap.childElementCount ? [onboardingWrap] : []),events);
 }
 function isFavorite(kind, id) { return favorites.some(f => f.kind === kind && f.item_id === id); }
 function favoriteButton(kind, id) {
   const b = button(isFavorite(kind, id) ? '★' : '☆', safeAction(async () => {
     b.disabled = true;
-    try { const items = isFavorite(kind, id) ? favorites.filter(f => !(f.kind === kind && f.item_id === id)) : [...favorites, {kind, item_id: id}]; const result = await api('/favorites', 'PUT', {items}); favorites = result.items; b.textContent = isFavorite(kind, id) ? '★' : '☆'; b.setAttribute('aria-pressed', String(isFavorite(kind, id))); b.dispatchEvent(new Event('favorite-changed')); }
+    try { const items = isFavorite(kind, id) ? favorites.filter(f => !(f.kind === kind && f.item_id === id)) : [...favorites, {kind, item_id: id}]; const result = await api('/favorites', 'PUT', {items}); favorites = result.items; b.textContent = isFavorite(kind, id) ? '★' : '☆'; b.setAttribute('aria-pressed', String(isFavorite(kind, id))); b.dispatchEvent(new Event('favorite-changed')); notifyRouteSuggestionsChanged(); }
     finally { b.disabled = false; }
   }), 'favorite');
   b.setAttribute('aria-label', t('Избранное', 'Favorite')); b.setAttribute('aria-pressed', String(isFavorite(kind, id))); return b;
@@ -785,6 +1002,7 @@ async function matchesView(main, ticket) {
             starts_at: new Date(iso).toISOString(),
             location: t('Партнеринг · 2 этаж', 'Partnering Zone · Floor 2'),
           });
+          refreshMeetingsCache(token).catch(() => {});
         } catch { /* Non-fatal if slot conflicts or offline */ }
       }
     },
@@ -829,7 +1047,7 @@ async function pollsView(main, ticket) {
 }
 async function partnersCatalogView(main, ticket) {
   const mss = getMssLib();
-  native.title(t('Стенды 9–31 · Партнёры', 'Booths 9–31 · Partners'), () => render('menu'));
+  native.title(t('Партнёры', 'Partners'), () => render('menu'));
   if (!mss?.mountPartnersCatalog) { editorialPartners(main); return; }
   const host = node('div', {class: 'mss-view-host'});
   main.replaceChildren(host);
@@ -866,9 +1084,13 @@ async function partnersCatalogView(main, ticket) {
   trackMss(mss.mountPartnersCatalog(host, {
     partners: partnersList,
     bookmarks,
+    bookings: loadBoothBookings(),
     onShowOnMap: (partner) => {
       const poiRef = partner.zoneId || ('stand-' + partner.booth);
       focusVenuePoi(poiRef).catch(report);
+    },
+    onRouteToPoi: (poiId, label) => {
+      routeToVenuePoi(poiId, label, {kind: 'booth'}).catch(report);
     },
     onBookmark: (id) => {
       api('/partners/' + enc(id) + '/bookmark', 'POST').catch(() => {});
@@ -876,6 +1098,17 @@ async function partnersCatalogView(main, ticket) {
     onBookBooth: ({partner, day, slot, track, note}) => {
       const targetId = partner.apiId || partner.zoneId || partner.id;
       const topicMap = {bd: 'BD', rd: 'R&D', gmp: 'GMP'};
+      saveBoothBooking({
+        partnerId: partner.id,
+        booth: partner.booth,
+        zoneId: partner.zoneId || ('stand-' + partner.booth),
+        poiId: 'booth_' + partner.booth,
+        partnerName: partner.name,
+        day,
+        slot,
+        track,
+      });
+      notifyRouteSuggestionsChanged();
       api('/partners/' + enc(targetId) + '/book-slot', 'POST', {
         slot_start: `${day}T${slot}:00+03:00`,
         topic: topicMap[track] || 'BD',
@@ -955,7 +1188,7 @@ async function sessionView(item,fromPage) {
   const returnPage=fromPage||(page==='favorites'?'favorites':'schedule');
   disposeMss();
   nativeDetail=true; currentRoute=()=>sessionView(item,returnPage); page='schedule'; const ticket=++generation; clearTimeout(pollTimer); const main=shell('schedule');
-  sessionScene({item,main,n:node,b:button,t,api,title:native.title,action:native.action,back:()=>render(returnPage),toSession:()=>sessionView(item,returnPage),isCurrent:()=>ticket===generation,report,notice,favoriteButton,avatar,people:data.people||[],personView,venue:()=>render('venue'),language,profile});
+  sessionScene({item,main,n:node,b:button,t,api,title:native.title,action:native.action,back:()=>render(returnPage),toSession:()=>sessionView(item,returnPage),isCurrent:()=>ticket===generation,report,notice,favoriteButton,isFavorite,avatar,people:data.people||[],personView,venue:()=>render('venue'),language,profile});
 }
 function avatar(person, large = false) {
   const initials = (person.name || '?').trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
@@ -1002,6 +1235,13 @@ function personView(person) {
   if(!isSelf){const menu=button('⋮',()=>{const d=node('dialog',{class:'mss-person-menu'});const save=button(isFavorite('people',person.id)?t('Убрать из избранного','Remove favorite'):t('В избранное','Favorite'),()=>{const star=favoriteButton('people',person.id);star.addEventListener('favorite-changed',()=>d.close());star.click();},'link');d.append(save);document.body.append(d);makeDismissible(d);d.addEventListener('close',()=>d.remove(),{once:true});d.showModal();},'mss-person-more');menu.setAttribute('aria-label',t('Дополнительно','More'));header.append(menu);}
   native.title(t('Участник','Attendee'),()=>render('people'));main.classList.add('mss-person');main.replaceChildren(node('div',{class:'mss-person-card'},header,tabbar,content));
   const section=(label,value)=>value?node('div',{class:'mss-person-field'},node('small',{},label),node('span',{},value)):null;
+  content.addEventListener('click', (event) => {
+    const routeBtn = event.target.closest('button[data-route-poi]');
+    if (!routeBtn || !content.contains(routeBtn)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    routeToVenuePoi(routeBtn.dataset.routePoi, routeBtn.dataset.routeLabel || '', {kind: routeBtn.dataset.routeKind || 'meeting'}).catch(report);
+  });
   async function draw(){
     tabbar.replaceChildren(...tabs.map(([id,label])=>{const b=button(label,()=>{active=id;draw();},'mss-person-tab');b.setAttribute('role','tab');b.setAttribute('aria-selected',String(id===active));return b;}));
     if(active==='info'){
@@ -1012,7 +1252,17 @@ function personView(person) {
     else if(active==='messages'){content.replaceChildren(node('p',{class:'mss-attendee-empty'},t('Откройте переписку с участником','Open conversation with attendee')),button(t('Написать','Message'),safeAction(async()=>{const chat=await api('/chats','POST',{person_id:person.id});if(ticket===generation)await openChat(chat);}), 'primary'));}
     else if(active==='meetings'){
       content.replaceChildren(node('p',{class:'mss-attendee-empty'},t('Загрузка…','Loading…')));
-      try{const rows=(await api('/meetings')).filter(m=>m.person_id===person.id||m.owner_id===person.id);if(ticket!==generation||active!=='meetings')return;content.replaceChildren(...rows.map(m=>node('div',{class:'mss-person-session'},node('strong',{},m.title),node('small',{},[formatDate(m.starts_at),m.location].filter(Boolean).join(' · ')))),button(t('Назначить встречу','Request meeting'),()=>native.meetingEditor(person),'primary'));}catch(error){if(ticket===generation)content.replaceChildren(node('p',{class:'error'},error.message),button(t('Повторить','Retry'),draw));}
+      try{
+        const allMeetings=await api('/meetings');
+        syncMeetingsCache(allMeetings);
+        const rows=allMeetings.filter(m=>m.person_id===person.id||m.owner_id===person.id);
+        if(ticket!==generation||active!=='meetings')return;
+        content.replaceChildren(...rows.map(m=>{
+          const poi=!['declined','cancelled'].includes(m.status)?resolveVenuePoi(m.location||'','meeting'):null;
+          const routeBtn=poi?node('button',{type:'button',class:'mss-route-pill','data-route-poi':poi.poiId,'data-route-label':`${m.title} · ${person.name}`,'data-route-kind':'meeting'},createRoutePinSvg(),t('Маршрут на карте','Route on map')):null;
+          return node('div',{class:'mss-person-session mss-person-meeting-row'},node('span',{class:'mss-person-meeting-info'},node('strong',{},m.title),node('small',{},[formatDate(m.starts_at),m.location||poi?.label].filter(Boolean).join(' · '))),routeBtn);
+        }),button(t('Назначить встречу','Request meeting'),()=>native.meetingEditor(person),'primary'));
+      }catch(error){if(ticket===generation)content.replaceChildren(node('p',{class:'error'},error.message),button(t('Повторить','Retry'),draw));}
     }
   }
   draw();
@@ -1191,6 +1441,8 @@ async function reconnect() {
     if (owner !== token || offlineRead) return;
     reconnectNeeded = false;
     profile = p; data = d; favorites = f.items;
+    refreshMeetingsCache(owner).catch(() => {});
+    notifyRouteSuggestionsChanged();
     if (!detail && route === page && ['menu','schedule','people','news','partners','favorites'].includes(route)) await render(route);
     else if (route === page && activeChat && resumeChat) await resumeChat();
     else if (!detail && route === page && ['inbox','meetings'].includes(route)) await render(route);
@@ -1239,6 +1491,9 @@ async function finishLaunchSplash() {
   splash.remove();
 }
 const native=createNativeScenes({node,button,t,api,savedRead,avatar,field,input,report,notice,render,shell,sessionView,favoriteButton,isFavorite,formatDate,profileView,schedulePoll,safeAction,languageControl,logout,openChat,refreshInstallButtons,
+  syncMeetings: syncMeetingsCache,
+  refreshMeetings: () => refreshMeetingsCache(token),
+  createRoutePinSvg,
   getTheme:()=>getMssLib()?.getTheme?.()||'light',
   toggleTheme:()=>{const mss=getMssLib();if(!mss?.setTheme)return 'light';const next=mss.getTheme()==='dark'?'light':'dark';return mss.setTheme(next);},
   state:()=>({language,token,profile,data,generation}),

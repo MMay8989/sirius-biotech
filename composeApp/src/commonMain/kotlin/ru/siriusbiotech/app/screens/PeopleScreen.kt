@@ -699,7 +699,7 @@ internal fun CuratedMatchCard(
             Spacer(Modifier.width(8.dp))
             if (card.isExploratory) {
                 Tag(
-                    text = if (ru) "Новое" else "Explore",
+                    text = if (ru) "Рекомендация" else "Suggested",
                     background = SiriusColors.AccentPurpleSoft,
                     color = SiriusColors.OnAccentPurpleSoft,
                 )
@@ -779,7 +779,7 @@ internal fun CuratedMatchCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     WireText(
-                        text = if (ru) "Интро без NDA · ${previewDraft.displayTone}" else "Warm intro · ${previewDraft.displayTone}",
+                        text = if (ru) "Сообщение · ${previewDraft.displayTone}" else "Message · ${previewDraft.displayTone}",
                         size = 11.sp,
                         lineHeight = 14.sp,
                         weight = FontWeight.Bold,
@@ -826,7 +826,7 @@ internal fun CuratedMatchCard(
                 fontSize = if (compact) 11.5.sp else 12.sp,
             )
             PillButton(
-                text = if (ru) "Интро" else "Intro",
+                text = if (ru) "Написать" else "Message",
                 onClick = onOpenIntro,
                 primary = false,
                 height = 36.dp,
@@ -998,7 +998,7 @@ internal fun WarmIntroIcebreakerSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 WireText(
-                    text = if (ru) "Тёплое интро" else "Warm-Intro Icebreaker",
+                    text = if (ru) "Начать диалог" else "Start conversation",
                     size = 19.sp,
                     lineHeight = 23.sp,
                     weight = FontWeight.Bold,
@@ -1019,7 +1019,7 @@ internal fun WarmIntroIcebreakerSheet(
 
         Spacer(Modifier.height(10.dp))
         Tag(
-            text = if (ru) "Без NDA · Non-confidential triage" else "Non-confidential triage · NDA-free",
+            text = if (ru) "Ознакомительная встреча · 15 мин" else "Intro meeting · 15 min",
             background = SiriusColors.InfoSoft,
             color = SiriusColors.OnInfoSoft,
         )
@@ -1037,7 +1037,7 @@ internal fun WarmIntroIcebreakerSheet(
 
         Spacer(Modifier.height(12.dp))
         if (state.icebreakersLoading[card.personId] == true && drafts.isEmpty()) {
-            LoadingBlock(text = if (ru) "Готовим варианты интро…" else "Generating warm intros…")
+            LoadingBlock(text = if (ru) "Подбираем варианты приветствия…" else "Preparing greeting drafts…")
         } else {
             SiriusTextField(
                 label = if (ru) "Текст сообщения (можно отредактировать)" else "Message draft (editable)",

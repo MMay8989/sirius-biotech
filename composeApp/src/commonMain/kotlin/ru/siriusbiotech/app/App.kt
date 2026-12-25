@@ -257,7 +257,24 @@ private fun MainTabs(state: AppState) {
         MainTab.Schedule -> ScheduleScreen(state)
         MainTab.People -> PeopleScreen(state)
         MainTab.Chats -> ChatsScreen(state)
-        MainTab.Map -> MapScreen(state)
+        MainTab.Map -> {
+            val mapSuggestions = remember(
+                state.sessions,
+                state.favorites,
+                state.meetings,
+                state.bookedPartnerSlots,
+                state.people,
+                state.partners,
+                state.profile,
+            ) { state.upcomingRouteSuggestions() }
+            MapScreen(
+                state = state,
+                initialPoiId = state.selectedMapPoiId,
+                suggestions = mapSuggestions,
+                autoRoutePoiId = state.pendingAutoRoutePoiId,
+                onAutoRouteConsumed = { state.consumePendingAutoRoute() },
+            )
+        }
     }
 }
 
@@ -389,6 +406,9 @@ private fun PartnersRoute(state: AppState) {
                 date = request.dateIso,
                 time = request.slotLabel.substringBefore('–'),
                 topic = topic,
+                partnerName = request.partnerName,
+                boothNumber = request.boothNumber,
+                zoneId = request.zoneId,
             )
         },
         onBack = { state.handleBack() },

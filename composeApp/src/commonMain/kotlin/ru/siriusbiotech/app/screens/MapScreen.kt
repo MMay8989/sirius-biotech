@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.MapFocusRequest
 import ru.siriusbiotech.app.data.MapVenueData
 import ru.siriusbiotech.app.data.MapZone
+import ru.siriusbiotech.app.data.UpcomingRouteSuggestion
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.PillButton
@@ -57,6 +59,7 @@ import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireBottomSheet
+import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
 
 private data class MapCategoryTab(
@@ -67,7 +70,7 @@ private data class MapCategoryTab(
 private val MAP_CATEGORIES = listOf(
     MapCategoryTab(null, "Все"),
     MapCategoryTab("hall", "Залы"),
-    MapCategoryTab("stand", "Стенды 9–31"),
+    MapCategoryTab("stand", "Стенды"),
     MapCategoryTab("service", "Сервисы"),
 )
 
@@ -75,6 +78,9 @@ private val MAP_CATEGORIES = listOf(
 fun MapScreen(
     state: AppState,
     initialPoiId: String? = null,
+    suggestions: List<UpcomingRouteSuggestion> = state.upcomingRouteSuggestions(),
+    autoRoutePoiId: String? = state.pendingAutoRoutePoiId,
+    onAutoRouteConsumed: () -> Unit = { state.consumePendingAutoRoute() },
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var categoryFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -82,6 +88,15 @@ fun MapScreen(
     var legendQuery by rememberSaveable { mutableStateOf("") }
     var selectedZoneId by rememberSaveable { mutableStateOf<String?>(initialPoiId?.let(MapVenueData::canonicalId)) }
     var selectedTable by rememberSaveable { mutableStateOf<Int?>(null) }
+    var detailSheetOpen by rememberSaveable { mutableStateOf(initialPoiId != null) }
+
+    // Contextual route recommendation state
+    var activeSuggestionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var dismissedSuggestionsKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val suggestionsKey = remember(suggestions) { suggestions.joinToString("|") { it.id } }
+    val activeSuggestion = remember(suggestions, activeSuggestionId) {
+        suggestions.firstOrNull { it.id == activeSuggestionId } ?: suggestions.firstOrNull()
+    }
 
     // A* routing state (Floor 2 nav2.u16)
     var routeFromId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,6 +136,10 @@ fun MapScreen(
             routeComputing = false
             return
         }
+        if (routeFromId == canonicalFrom && routeToId == canonicalTo && routeDistanceMeters != null) {
+            routeComputing = false
+            return
+        }
         routeFromId = canonicalFrom
         routeToId = canonicalTo
         routeDistanceMeters = null
@@ -128,9 +147,19 @@ fun MapScreen(
         routeComputing = true
     }
 
-    fun selectZone(zone: MapZone) {
+    fun defaultOriginFor(targetZoneId: String): String {
+        val canonical = MapVenueData.canonicalId(targetZoneId)
+        return when {
+            routeFromId != null && routeFromId != canonical -> routeFromId!!
+            canonical == MapVenueData.ENTRANCE_1_ID -> MapVenueData.ENTRANCE_2_ID
+            else -> MapVenueData.ENTRANCE_1_ID
+        }
+    }
+
+    fun selectZone(zone: MapZone, openDetails: Boolean = true) {
         selectedZoneId = zone.id
         selectedTable = null
+        detailSheetOpen = openDetails
         if (routeToId != null && routeToId != zone.id) {
             clearRoute()
         }
@@ -139,6 +168,7 @@ fun MapScreen(
     fun closeSelection() {
         selectedZoneId = null
         selectedTable = null
+        detailSheetOpen = false
         clearRoute()
     }
 
@@ -146,6 +176,7 @@ fun MapScreen(
         val id = initialPoiId ?: return@LaunchedEffect
         val zone = MapVenueData.zoneById(id) ?: return@LaunchedEffect
         selectedZoneId = zone.id
+        detailSheetOpen = true
     }
 
     LaunchedEffect(focus?.nonce) {
@@ -153,7 +184,23 @@ fun MapScreen(
         val zone = MapVenueData.zoneById(target.zoneId) ?: return@LaunchedEffect
         selectedZoneId = zone.id
         selectedTable = target.tableNumber
-        clearRoute()
+        detailSheetOpen = true
+        if (autoRoutePoiId == null && state.pendingAutoRoutePoiId == null) {
+            clearRoute()
+        }
+    }
+
+    LaunchedEffect(autoRoutePoiId) {
+        val rawId = autoRoutePoiId ?: return@LaunchedEffect
+        val resolvedId = MapVenueData.zoneById(rawId)?.id
+            ?: MapVenueData.resolvePoiForVenue(rawId)
+        val zone = MapVenueData.zoneById(resolvedId)
+        if (zone != null) {
+            selectedZoneId = zone.id
+            suggestions.firstOrNull { it.poiId == zone.id }?.let { activeSuggestionId = it.id }
+            startRoute(defaultOriginFor(zone.id), zone.id)
+        }
+        onAutoRouteConsumed()
     }
 
     val searchMatches = remember(query, categoryFilter) {
@@ -207,6 +254,8 @@ fun MapScreen(
                 onEmptyTap = {
                     if (routeToId == null) {
                         closeSelection()
+                    } else {
+                        detailSheetOpen = false
                     }
                 },
             )
@@ -346,6 +395,41 @@ fun MapScreen(
                     }
                 }
 
+                // Compact switcher pill when user is inspecting a zone sheet but has upcoming enrolled routes
+                if (detailSheetOpen && activeSuggestion != null && dismissedSuggestionsKey != suggestionsKey && query.isBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .shadow(3.dp, RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(SiriusColors.TealTint.copy(alpha = 0.97f))
+                            .border(1.dp, SiriusColors.Teal.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                            .clickable { detailSheetOpen = false }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = WireIcons.Map,
+                            contentDescription = null,
+                            tint = SiriusColors.TealDark,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        WireText(
+                            text = if (suggestions.size > 1) {
+                                "Вы записаны · ${routeCountLabel(suggestions.size)}"
+                            } else {
+                                "Вы записаны · ${activeSuggestion.poiTitle}"
+                            },
+                            size = 11.5.sp,
+                            lineHeight = 14.sp,
+                            weight = FontWeight.Bold,
+                            color = SiriusColors.TealDeep,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
                 // Search suggestions dropdown
                 if (query.isNotBlank() && searchMatches.isNotEmpty()) {
                     AppCard(
@@ -424,8 +508,8 @@ fun MapScreen(
                 MapControlButton("⟲") { issueCamera(NavigatorCameraAction.ResetView) }
             }
 
-            // POI Detail Bottom Sheet Card with live A* routing controls
-            if (selectedZone != null) {
+            // POI Detail Bottom Sheet Card OR Floating Upcoming Route Recommendation Card
+            if (selectedZone != null && detailSheetOpen) {
                 MapZoneCard(
                     state = state,
                     zone = selectedZone,
@@ -445,6 +529,39 @@ fun MapScreen(
                         }
                         closeSelection()
                     },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            } else if (activeSuggestion != null && dismissedSuggestionsKey != suggestionsKey && query.isBlank()) {
+                MapRouteSuggestionCard(
+                    suggestions = suggestions,
+                    active = activeSuggestion,
+                    routeFromId = routeFromId,
+                    routeToId = routeToId,
+                    routeDistanceMeters = routeDistanceMeters,
+                    routeEtaMinutes = routeEtaMinutes,
+                    routeComputing = routeComputing,
+                    onSelectSuggestion = { picked ->
+                        activeSuggestionId = picked.id
+                        selectedZoneId = picked.poiId
+                        if (routeToId != null) {
+                            startRoute(defaultOriginFor(picked.poiId), picked.poiId)
+                        }
+                    },
+                    onPlotRoute = { target ->
+                        selectedZoneId = target.poiId
+                        startRoute(defaultOriginFor(target.poiId), target.poiId)
+                    },
+                    onRouteFromEntrance = { entranceId, target ->
+                        selectedZoneId = target.poiId
+                        startRoute(entranceId, target.poiId)
+                    },
+                    onOpenDetails = { target ->
+                        selectedZoneId = target.poiId
+                        detailSheetOpen = true
+                    },
+                    onDismiss = { dismissedSuggestionsKey = suggestionsKey },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -786,7 +903,7 @@ private fun MapZoneCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     val routeStatus = when {
-                        routeComputing -> "Вычисляем кратчайший путь A*…"
+                        routeComputing -> "Прокладываем маршрут…"
                         routeDistanceMeters != null && routeEtaMinutes != null ->
                             "Кратчайший маршрут: ${routeDistanceMeters} м (~${routeEtaMinutes} мин)"
                         else -> "Маршрут построен"
@@ -821,6 +938,239 @@ private fun MapZoneCard(
                     kind = SiriusButtonKind.Secondary,
                     height = 46.dp,
                 )
+            }
+        }
+    }
+}
+
+private fun routeCountLabel(count: Int): String {
+    val word = when {
+        count % 10 == 1 && count % 100 != 11 -> "маршрут"
+        count % 10 in 2..4 && count % 100 !in 12..14 -> "маршрута"
+        else -> "маршрутов"
+    }
+    return "$count $word"
+}
+
+private fun suggestionKindLabel(kind: String): String = when (kind) {
+    "meeting" -> "Встреча"
+    "booth" -> "Стенд"
+    else -> "Сессия"
+}
+
+@Composable
+private fun MapRouteSuggestionCard(
+    suggestions: List<UpcomingRouteSuggestion>,
+    active: UpcomingRouteSuggestion,
+    routeFromId: String?,
+    routeToId: String?,
+    routeDistanceMeters: Int?,
+    routeEtaMinutes: Int?,
+    routeComputing: Boolean,
+    onSelectSuggestion: (UpcomingRouteSuggestion) -> Unit,
+    onPlotRoute: (UpcomingRouteSuggestion) -> Unit,
+    onRouteFromEntrance: (entranceId: String, target: UpcomingRouteSuggestion) -> Unit,
+    onOpenDetails: (UpcomingRouteSuggestion) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isRoutedHere = routeToId == MapVenueData.canonicalId(active.poiId)
+    val kindLabel = suggestionKindLabel(active.kind)
+    val metaLine = listOf(
+        kindLabel,
+        active.timeLabel.takeIf { it.isNotBlank() },
+        active.venueLabel.ifBlank { active.poiTitle }.takeIf { it.isNotBlank() },
+    ).filterNotNull().joinToString(" • ")
+
+    AppCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(8.dp, SiriusShape),
+        padding = PaddingValues(0.dp),
+        background = SiriusColors.Surface.copy(alpha = 0.98f),
+        borderColor = SiriusColors.Teal.copy(alpha = 0.55f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(SiriusShape)
+                        .background(SiriusColors.TealTint),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.Map,
+                        contentDescription = null,
+                        tint = SiriusColors.TealDark,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                WireText(
+                    text = "Вы записаны · Предлагаем маршрут",
+                    size = 12.sp,
+                    lineHeight = 15.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.TealDark,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(SiriusShape)
+                        .background(SiriusColors.SoftBg)
+                        .border(1.dp, SiriusColors.Line, SiriusShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WireText("×", size = 16.sp, lineHeight = 18.sp, color = SiriusColors.Muted, softWrap = false)
+                }
+            }
+
+            Spacer(Modifier.height(7.dp))
+            WireText(
+                text = metaLine,
+                size = 11.5.sp,
+                lineHeight = 15.sp,
+                weight = FontWeight.SemiBold,
+                color = SiriusColors.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            WireText(
+                text = active.title,
+                size = 14.5.sp,
+                lineHeight = 18.5.sp,
+                weight = FontWeight.Bold,
+                color = SiriusColors.Ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+
+            if (isRoutedHere) {
+                Spacer(Modifier.height(7.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val badgeText = when {
+                        routeComputing -> "Строим маршрут по 2 этажу…"
+                        routeDistanceMeters != null && routeEtaMinutes != null ->
+                            "${routeDistanceMeters} м · ~${routeEtaMinutes} мин пешком"
+                        else -> "Маршрут отмечен"
+                    }
+                    Tag(
+                        text = badgeText,
+                        background = SiriusColors.OkBg,
+                        color = SiriusColors.OkInk,
+                    )
+                    Tag(
+                        text = active.poiTitle,
+                        background = SiriusColors.TealTint,
+                        color = SiriusColors.TealDeep,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!isRoutedHere) {
+                    PillButton(
+                        text = "Отметить маршрут",
+                        onClick = { onPlotRoute(active) },
+                        primary = true,
+                        height = 42.dp,
+                        horizontalPadding = 14.dp,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.weight(1.4f),
+                    )
+                } else {
+                    val altEntranceId = if (routeFromId == MapVenueData.ENTRANCE_1_ID) {
+                        MapVenueData.ENTRANCE_2_ID
+                    } else {
+                        MapVenueData.ENTRANCE_1_ID
+                    }
+                    val altLabel = if (altEntranceId == MapVenueData.ENTRANCE_2_ID) "От Входа № 2" else "От Входа № 1"
+                    PillButton(
+                        text = altLabel,
+                        onClick = { onRouteFromEntrance(altEntranceId, active) },
+                        primary = true,
+                        height = 42.dp,
+                        horizontalPadding = 12.dp,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1.25f),
+                    )
+                }
+                PillButton(
+                    text = "О месте",
+                    onClick = { onOpenDetails(active) },
+                    primary = false,
+                    height = 42.dp,
+                    horizontalPadding = 12.dp,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(0.85f),
+                )
+            }
+
+            if (suggestions.size > 1) {
+                Spacer(Modifier.height(9.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    suggestions.take(8).forEach { item ->
+                        val selected = item.id == active.id
+                        val shortTime = item.timeLabel.substringAfter(", ", item.timeLabel).substringBefore('–').trim()
+                        val pillLabel = listOf(
+                            suggestionKindLabel(item.kind),
+                            shortTime.takeIf { it.isNotBlank() },
+                            item.poiTitle.takeIf { it.isNotBlank() },
+                        ).filterNotNull().joinToString(" · ")
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (selected) SiriusColors.TealDark else SiriusColors.SoftBg)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) SiriusColors.TealDark else SiriusColors.LineStrong,
+                                    shape = RoundedCornerShape(18.dp),
+                                )
+                                .clickable { onSelectSuggestion(item) }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                        ) {
+                            WireText(
+                                text = pillLabel,
+                                size = 11.sp,
+                                lineHeight = 14.sp,
+                                weight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) Color.White else SiriusColors.Ink,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

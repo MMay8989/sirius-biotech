@@ -21,8 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -122,7 +120,7 @@ fun WelcomeScreen(state: AppState) {
                         modifier = Modifier.padding(top = 16.dp).widthIn(max = 310.dp),
                     )
                     WireText(
-                        text = "17–21 мая 2027",
+                        text = "20–22 мая 2027",
                         size = if (compact) 13.sp else 14.sp,
                         lineHeight = if (compact) 17.sp else 18.5.sp,
                         weight = FontWeight.Normal,
@@ -279,7 +277,7 @@ fun SplashScreen() {
             )
             Column(modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
                 WireText(
-                    text = "17–21 МАЯ",
+                    text = "20–22 МАЯ",
                     size = if (compact) 20.sp else 23.sp,
                     lineHeight = if (compact) 24.sp else 27.sp,
                     weight = FontWeight.Light,
@@ -332,7 +330,6 @@ fun LoginScreen(state: AppState) {
     var participantCode by rememberSaveable { mutableStateOf("") }
     var consentChecked by rememberSaveable { mutableStateOf(false) }
     var showConsent by remember { mutableStateOf(false) }
-    var showServerDialog by remember { mutableStateOf(false) }
     val selectedIndex = LoginMethod.entries.indexOf(state.loginMethod)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SiriusColors.Background)) {
@@ -491,7 +488,7 @@ fun LoginScreen(state: AppState) {
                 LoginMethod.ParticipantCode -> {
                     Spacer(Modifier.height(18.dp))
                     WireText(
-                        text = "Введите шестизначный код, который выдал организатор. Этот способ временный — для работы с demo backend.",
+                        text = "Введите шестизначный код участника, который вы получили от организаторов саммита.",
                         size = 14.sp,
                         lineHeight = 20.sp,
                         color = SiriusColors.Muted,
@@ -523,45 +520,12 @@ fun LoginScreen(state: AppState) {
                             color = SiriusColors.Danger,
                         )
                     }
-                    Spacer(Modifier.height(18.dp))
-                    DemoCodesNote()
+                    LoginLink("Продолжить без входа", topPadding = 8.dp, onClick = { state.enterGuest() })
                 }
             }
 
             Spacer(Modifier.height(24.dp))
-            WireText(
-                text = "Сервер: ${state.serverUrl}",
-                size = 11.sp,
-                lineHeight = 14.sp,
-                color = SiriusColors.Muted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(SiriusShape)
-                    .clickable { showServerDialog = true }
-                    .padding(vertical = 8.dp),
-            )
-            WireText(
-                text = "Нажмите, чтобы изменить адрес backend",
-                size = 10.sp,
-                lineHeight = 13.sp,
-                color = SiriusColors.Placeholder,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().clickable { showServerDialog = true }.padding(bottom = 18.dp),
-            )
         }
-    }
-
-    if (showServerDialog) {
-        ServerAddressDialog(
-            current = state.serverUrl,
-            suggestions = state.getSuggestedServerUrls(),
-            onDismiss = { showServerDialog = false },
-            onConfirm = {
-                state.updateServerUrl(it)
-                showServerDialog = false
-            },
-        )
     }
 
     if (showConsent) {
@@ -656,82 +620,4 @@ private fun LoginLink(text: String, topPadding: Dp = 0.dp, onClick: () -> Unit) 
             textAlign = TextAlign.Center,
         )
     }
-}
-
-@Composable
-private fun DemoCodesNote() {
-    val shape = SiriusShape
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Color(0xFFF6F8F8))
-            .border(1.5.dp, SiriusColors.LineStrong, shape)
-            .padding(12.dp),
-    ) {
-        WireText("Демо-коды для теста", size = 12.sp, lineHeight = 15.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-        WireText(
-            text = "111111 — Анна Петрова\n222222 — Марк Левин\n333333 — Дмитрий Волков\n444444 — Елена Соколова\n555555 — Игорь Смирнов\n666666 — Ольга Кузнецова\n777777 — Мария Ким",
-            size = 12.sp,
-            lineHeight = 17.sp,
-            color = SiriusColors.Muted,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-    }
-}
-
-@Composable
-private fun ServerAddressDialog(
-    current: String,
-    suggestions: List<String>,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var value by remember(current) { mutableStateOf(current) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { WireText("Адрес backend", size = 19.sp, lineHeight = 23.sp, weight = FontWeight.Bold, color = SiriusColors.Ink) },
-        text = {
-            Column {
-                SiriusTextField(
-                    label = "Базовый URL",
-                    value = value,
-                    onValueChange = { value = it },
-                    placeholder = "http://10.0.2.2:8080",
-                    keyboardType = KeyboardType.Uri,
-                )
-                WireText(
-                    text = "Эмулятор: http://10.0.2.2:8080\nТелефон по USB (adb reverse): http://127.0.0.1:8080\nТелефон по Wi-Fi: http://<IP компьютера>:8080",
-                    size = 11.sp,
-                    lineHeight = 16.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-                suggestions.forEach { suggestion ->
-                    if (suggestion != value) {
-                        WireText(
-                            text = suggestion,
-                            size = 12.5.sp,
-                            lineHeight = 16.sp,
-                            weight = FontWeight.SemiBold,
-                            color = SiriusColors.TealDark,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(SiriusShape)
-                                .clickable { value = suggestion }
-                                .padding(vertical = 8.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            DialogActionButton("Сохранить", SiriusColors.TealDark, onClick = { onConfirm(value) })
-        },
-        dismissButton = {
-            DialogActionButton("Отмена", SiriusColors.Muted, onDismiss)
-        },
-        containerColor = SiriusColors.Surface,
-        shape = SiriusShape,
-    )
 }

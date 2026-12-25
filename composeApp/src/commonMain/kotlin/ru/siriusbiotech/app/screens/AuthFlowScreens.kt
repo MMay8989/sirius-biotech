@@ -168,22 +168,6 @@ fun OtpScreen(state: AppState) {
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.otpDemoCode.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SiriusShape)
-                            .background(SiriusColors.TealTint)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        WireText(
-                            text = "Демо-код: ${state.otpDemoCode}",
-                            size = 12.sp,
-                            lineHeight = 15.sp,
-                            weight = FontWeight.SemiBold,
-                            color = SiriusColors.TealDark,
-                        )
-                    }
-                }
                 Spacer(Modifier.weight(1f))
                 if (secondsLeft > 0) {
                     WireText(
@@ -260,7 +244,15 @@ fun NoAccessScreen(state: AppState) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(58.dp))
-            WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+            Box(
+                modifier = Modifier
+                    .clip(SiriusShape)
+                    .background(SiriusColors.TealTint)
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                WireText("!", size = 28.sp, lineHeight = 30.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+            }
             Spacer(Modifier.height(14.dp))
             WireText(
                 text = "Участник не найден",
@@ -272,7 +264,7 @@ fun NoAccessScreen(state: AppState) {
             )
             Spacer(Modifier.height(8.dp))
             WireText(
-                text = "Проверьте написание почты. Если вы регистрировались на Саммит, но доступ ещё не открыт, напишите организаторам: support@example.ru",
+                text = "Проверьте написание почты. Если вы регистрировались на Саммит, но доступ ещё не открыт, напишите организаторам: support@siriusbiotech.ru",
                 size = 14.sp,
                 lineHeight = 20.sp,
                 color = SiriusColors.Muted,
@@ -345,24 +337,6 @@ fun RecoveryScreen(state: AppState) {
                             lineHeight = 18.sp,
                             color = SiriusColors.TealDark,
                         )
-                        if (state.recoveryDemoCode.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            AppCard(
-                                background = SiriusColors.TealTint,
-                                borderColor = Color(0xFFBFDCDC),
-                                padding = androidx.compose.foundation.layout.PaddingValues(14.dp),
-                            ) {
-                                WireText("Демо-режим доставки", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.TealDark)
-                                WireText(
-                                    text = "Демо-код: ${state.recoveryDemoCode}",
-                                    size = 14.5.sp,
-                                    lineHeight = 18.sp,
-                                    weight = FontWeight.Bold,
-                                    color = SiriusColors.Ink,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                        }
                         Spacer(Modifier.height(12.dp))
                         SiriusTextField(
                             label = "Код из письма",

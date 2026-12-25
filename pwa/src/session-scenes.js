@@ -1,10 +1,10 @@
 import {mountSessionRating,ratingStars} from './session-rating.js';
-import {SBSMssModules} from './mss-modules.js';
+import {SBSMssModules, resolveVenuePoi, createRoutePinSvg} from './mss-modules.js';
 
 // The structure and dimensions follow session_view, session_header_view,
 // session_info_view, session_questions_view and poll_view from MSS.
 export function sessionScene(env) {
- const {item,main,n,b,t,api,title,action,back,toSession,isCurrent,report,notice,favoriteButton,avatar,people,personView,venue,language,profile}=env;
+ const {item,main,n,b,t,api,title,action,back,toSession,isCurrent,report,notice,favoriteButton,isFavorite,avatar,people,personView,venue,language,profile}=env;
  const mss=(typeof window!=='undefined'&&window.SBSMssModules)||SBSMssModules;
  const path='/sessions/'+encodeURIComponent(item.id), card=n('div',{class:'mss-session-card'});
  const header=n('div',{class:'mss-session-heading'},n('h2',{},item.title||''));
@@ -19,16 +19,46 @@ export function sessionScene(env) {
  title(t('Сессия','Session'),back,[favorite,calendar]);
  const date=()=>{if(!item.date)return '';let d=new Date(item.date+'T12:00:00');return Number.isNaN(d.getTime())?item.date:d.toLocaleDateString(language==='ru'?'ru-RU':'en-GB',{day:'numeric',month:'long',year:'numeric'});};
  function row(icon,body,click){const child=n('span',{},body);const parts=[n('img',{src:'/app/assets/native-'+icon+'.svg',alt:''}),child];if(click)parts.push(n('span',{class:'mss-row-chevron','aria-hidden':'true'},'›'));return click?b(parts,click,'mss-session-metadata'):n('div',{class:'mss-session-metadata'},...parts);}
- const openRoomOnMap=()=>{
-  if(item.room && typeof window!=='undefined' && typeof window.SBSFocusMapPoi==='function'){
-   window.SBSFocusMapPoi(item.room);
+ const resolvedPoi=(typeof window!=='undefined'&&typeof window.SBSResolveVenuePoi==='function'
+  ?window.SBSResolveVenuePoi(item.room||item,item.kind||item.track_id||'session')
+  :resolveVenuePoi(item.room||item,item.kind||item.track_id||'session'));
+ const routeToRoom=(poiId=resolvedPoi?.poiId||item.room,label=item.title||resolvedPoi?.label||'')=>{
+  if(poiId && typeof window!=='undefined' && typeof window.SBSRouteToPoi==='function'){
+   Promise.resolve(window.SBSRouteToPoi(poiId,label,{kind:'session'})).catch(report);
+  }else if(poiId && typeof window!=='undefined' && typeof window.SBSFocusMapPoi==='function'){
+   window.SBSFocusMapPoi(poiId);
   }else{
    venue();
   }
  };
+ const openRoomOnMap=()=>routeToRoom();
  const information=n('div',{class:'mss-session-information'});
+ information.addEventListener('click',e=>{
+  const routeBtn=e.target.closest('button[data-route-poi]');
+  if(!routeBtn||!information.contains(routeBtn))return;
+  e.preventDefault();
+  e.stopPropagation();
+  routeToRoom(routeBtn.dataset.routePoi,routeBtn.dataset.routeLabel||item.title||'');
+ });
  const period=[item.start_time,item.end_time].filter(Boolean).join('–');if(item.date||period)information.append(row('clock',[date(),period].filter(Boolean).join(' · ')));
- if(item.room)information.append(row('pin',item.room,openRoomOnMap));
+ const displayRoom=item.room||(resolvedPoi?`${resolvedPoi.label} · ${t('2 этаж','Floor 2')}`:'');
+ if(displayRoom)information.append(row('pin',displayRoom,openRoomOnMap));
+ if(resolvedPoi){
+  const routeBar=n('div',{class:'mss-session-route-bar'});
+  const renderRouteBar=()=>{
+   const enrolled=typeof isFavorite==='function'?isFavorite('sessions',item.id):favorite.getAttribute('aria-pressed')==='true';
+   routeBar.classList.toggle('is-enrolled',enrolled);
+   const copy=n('div',{class:'mss-session-route-copy'},
+    n('strong',{},enrolled?t('★ Вы записаны · Построить маршрут','★ You are enrolled · Plot route'):`${resolvedPoi.shortLabel||resolvedPoi.label} · ${t('2 этаж','Floor 2')}`),
+    n('small',{},enrolled?`${resolvedPoi.label} · ${t('пешком от Входа № 1','walk from Entrance 1')}`:t('Отметить A* маршрут на карте площадки','Plot A* route on venue map')),
+   );
+   const pill=n('button',{type:'button',class:'mss-route-pill'+(enrolled?' mss-route-pill-primary':''),'data-route-poi':resolvedPoi.poiId,'data-route-label':item.title||resolvedPoi.label,'data-route-kind':'session'},createRoutePinSvg(),n('span',{},t('Маршрут на карте','Route on map')));
+   routeBar.replaceChildren(copy,pill);
+  };
+  renderRouteBar();
+  favorite.addEventListener('favorite-changed',renderRouteBar);
+  information.append(routeBar);
+ }
  if(item.track)information.append(n('div',{class:'mss-session-tag'},item.track));
  if(item.description)information.append(n('p',{class:'mss-session-description'},item.description));
  const speakerNames=(Array.isArray(item.speakers)?item.speakers:[]).map(s=>typeof s==='string'?s:s?.name).filter(Boolean);

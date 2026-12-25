@@ -566,7 +566,7 @@ fun SupportScreen(state: AppState) {
                 modifier = Modifier.padding(top = 9.dp),
             )
             WireText(
-                "Даты Саммита: 17–21 мая 2027 года.",
+                "Даты Саммита: 20–22 мая 2027 года.",
                 size = 14.sp,
                 lineHeight = 20.sp,
                 color = SiriusColors.Muted,
@@ -680,13 +680,6 @@ fun AboutAppScreen(state: AppState) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     WireText("Версия", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted, modifier = Modifier.weight(1f))
                     WireText(state.appVersionName(), size = 13.sp, lineHeight = 17.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                }
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    WireText("Сборка", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted, modifier = Modifier.weight(1f))
-                    WireText(state.appVersionCode().toString(), size = 13.sp, lineHeight = 17.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
                 }
             }
             WireText(
@@ -898,16 +891,6 @@ fun DeleteAccountScreen(state: AppState) {
                         textAlign = TextAlign.Center,
                     )
                 }
-                if (challenge.demoCode.isNotBlank()) {
-                    WireText(
-                        "Демо-код: ${challenge.demoCode}",
-                        size = 12.sp,
-                        lineHeight = 16.sp,
-                        color = SiriusColors.Muted,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
             val generalError = state.deleteError
             if (challenge == null && !generalError.isNullOrBlank()) {
@@ -1055,16 +1038,6 @@ fun PasswordSetupScreen(state: AppState) {
                         lineHeight = 17.sp,
                         color = SiriusColors.TealDark,
                     )
-                    if (!challenge?.demoCode.isNullOrBlank()) {
-                        WireText(
-                            text = "Демо-код: ${challenge?.demoCode.orEmpty()}",
-                            size = 12.5.sp,
-                            lineHeight = 17.sp,
-                            weight = FontWeight.SemiBold,
-                            color = SiriusColors.Ink,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
                 }
             }
 

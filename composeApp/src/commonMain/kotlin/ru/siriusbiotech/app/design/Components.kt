@@ -518,7 +518,15 @@ fun GuestPromptCard(
         modifier = modifier.fillMaxWidth().padding(vertical = 26.dp, horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+        Box(
+            modifier = Modifier
+                .clip(SiriusShape)
+                .background(SiriusColors.TealTint)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            WireText("•", size = 24.sp, lineHeight = 24.sp, weight = FontWeight.Bold, color = SiriusColors.TealDark)
+        }
         Spacer(Modifier.height(12.dp))
         WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, textAlign = TextAlign.Center)
         Spacer(Modifier.height(7.dp))
@@ -1107,7 +1115,15 @@ fun EmptyState(
         modifier = modifier.fillMaxWidth().padding(vertical = 30.dp, horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+        Box(
+            modifier = Modifier
+                .clip(SiriusShape)
+                .background(SiriusColors.TealTint)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            WireText("•", size = 24.sp, lineHeight = 24.sp, weight = FontWeight.Bold, color = SiriusColors.TealDark)
+        }
         Spacer(Modifier.height(14.dp))
         WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))

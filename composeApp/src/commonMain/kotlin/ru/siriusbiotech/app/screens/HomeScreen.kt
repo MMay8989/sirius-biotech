@@ -43,6 +43,7 @@ import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.Greeting
 import ru.siriusbiotech.app.data.PostItem
 import ru.siriusbiotech.app.data.SessionItem
+import ru.siriusbiotech.app.data.UpcomingRouteSuggestion
 import ru.siriusbiotech.app.data.formatEventCountdown
 import ru.siriusbiotech.app.data.meetingTargetMillis
 import ru.siriusbiotech.app.data.summitSubtitle
@@ -68,7 +69,6 @@ import ru.siriusbiotech.app.parseMoscowDateTimeMillis
 fun HomeScreen(state: AppState) {
     var filterOpen by remember { mutableStateOf(false) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
-    var recsHidden by rememberSaveable { mutableStateOf(false) }
     val ru = state.lang != "en"
 
     val categories = remember(state.posts) {
@@ -93,6 +93,16 @@ fun HomeScreen(state: AppState) {
         state.people,
         state.profile,
     ) { pickHomeUpcoming(state, nowMs) }
+    val routeSuggestions = remember(
+        nowMs / 60_000,
+        state.sessions,
+        state.favorites,
+        state.meetings,
+        state.bookedPartnerSlots,
+        state.people,
+        state.partners,
+        state.profile,
+    ) { state.upcomingRouteSuggestions() }
 
     Column(
         modifier = Modifier
@@ -193,6 +203,25 @@ fun HomeScreen(state: AppState) {
                             )
                             Spacer(Modifier.height(12.dp))
                         }
+                        if (routeSuggestions.isNotEmpty()) {
+                            val nextRoute = routeSuggestions.first()
+                            HomeNextRouteCard(
+                                suggestion = nextRoute,
+                                totalCount = routeSuggestions.size,
+                                compact = compact,
+                                ru = ru,
+                                onPlotRoute = {
+                                    state.openMapWithRouteTo(
+                                        poiId = nextRoute.poiId,
+                                        title = nextRoute.title,
+                                        subtitle = listOf(nextRoute.timeLabel, nextRoute.venueLabel)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · "),
+                                    )
+                                },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
                         if (state.incomingPending.isNotEmpty()) {
                             RequestCard(
                                 count = state.incomingPending.size,
@@ -205,56 +234,13 @@ fun HomeScreen(state: AppState) {
                         AdaptiveHubStrip(state = state, compact = compact, ru = ru)
                         Spacer(Modifier.height(18.dp))
 
-                        // Live Curated "Лучшие 3 знакомства на сегодня" deck
-                        if (!recsHidden) {
-                            CuratedMatchDeck(
-                                state = state,
-                                compact = compact,
-                                showHeader = true,
-                                showViewAll = true,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                WireText(
-                                    text = if (ru) "Свернуть подборку" else "Collapse matches",
-                                    size = 11.5.sp,
-                                    lineHeight = 15.sp,
-                                    weight = FontWeight.SemiBold,
-                                    color = SiriusColors.Muted,
-                                    modifier = Modifier
-                                        .clip(SiriusShape)
-                                        .clickable { recsHidden = true }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                                )
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(SiriusShape)
-                                    .background(SiriusColors.Surface)
-                                    .border(1.5.dp, SiriusColors.Line, SiriusShape)
-                                    .clickable { recsHidden = false }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                WireText(
-                                    text = if (ru) "Лучшие 3 знакомства скрыты" else "Top 3 matches collapsed",
-                                    size = 13.sp,
-                                    lineHeight = 16.sp,
-                                    color = SiriusColors.Muted,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                WireText(
-                                    text = if (ru) "Показать" else "Show",
-                                    size = 12.5.sp,
-                                    lineHeight = 16.sp,
-                                    weight = FontWeight.Bold,
-                                    color = SiriusColors.TealDark,
-                                    softWrap = false,
-                                )
-                            }
-                        }
+                        // Curated "Рекомендуем познакомиться"
+                        CuratedMatchDeck(
+                            state = state,
+                            compact = compact,
+                            showHeader = true,
+                            showViewAll = true,
+                        )
                     }
 
                     Spacer(Modifier.height(20.dp))
@@ -403,36 +389,36 @@ private fun AdaptiveHubStrip(
     val tiles = listOf(
         HubTileSpec(
             title = if (ru) "Опросы" else "Polls",
-            subtitle = if (ru) "Live-голосования" else "Live voting",
+            subtitle = if (ru) "Голосования саммита" else "Summit polls",
             icon = WireIcons.News,
-            badge = if (activePollsCount > 0) "LIVE" else null,
-            liveBadge = activePollsCount > 0,
+            badge = if (activePollsCount > 0) activePollsCount.toString() else null,
+            liveBadge = false,
             onClick = { state.openPolls() },
         ),
         HubTileSpec(
-            title = if (ru) "Стенды 9–31" else "Booths 9–31",
-            subtitle = if (ru) "2-й этаж · карта" else "Floor 2 · map",
+            title = if (ru) "Партнёры" else "Partners",
+            subtitle = if (ru) "Стенды и компании" else "Booths & companies",
             icon = WireIcons.Map,
             badge = boothsCount.toString(),
             onClick = { state.openPartners() },
         ),
         HubTileSpec(
             title = if (ru) "Мой QR" else "My QR",
-            subtitle = if (ru) "Бейдж и обмен" else "Badge & scan",
+            subtitle = if (ru) "Бейдж участника" else "Attendee badge",
             icon = WireIcons.Person,
             onClick = { state.openQrBadge() },
         ),
         HubTileSpec(
-            title = if (ru) "Слоты встреч" else "Meeting slots",
-            subtitle = if (ru) "До ${state.availabilityDailyCap}/день" else "Up to ${state.availabilityDailyCap}/day",
+            title = if (ru) "Слоты встреч" else "Availability",
+            subtitle = if (ru) "До ${state.availabilityDailyCap} в день" else "Up to ${state.availabilityDailyCap}/day",
             icon = WireIcons.Calendar,
             onClick = { state.openMeetingAvailability() },
         ),
         HubTileSpec(
-            title = if (ru) "Подбор интересов" else "Match setup",
-            subtitle = if (ru) "Чипсы за 15 сек" else "15s chip setup",
+            title = if (ru) "Интересы" else "Interests",
+            subtitle = if (ru) "Настройка подбора" else "Match preferences",
             icon = WireIcons.People,
-            badge = if (!state.interestProfile.onboardingCompleted && !state.isGuest) "NEW" else null,
+            badge = null,
             onClick = { state.openMicroOnboarding() },
         ),
     )
@@ -670,6 +656,121 @@ private fun HomeEventCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeNextRouteCard(
+    suggestion: UpcomingRouteSuggestion,
+    totalCount: Int,
+    compact: Boolean,
+    ru: Boolean,
+    onPlotRoute: () -> Unit,
+) {
+    val kindBadge = when (suggestion.kind) {
+        "meeting" -> if (ru) "Встреча 1:1" else "1:1 Meeting"
+        "booth" -> if (ru) "Стенд" else "Booth"
+        else -> if (ru) "Сессия" else "Session"
+    }
+    val venueSummary = buildString {
+        if (suggestion.timeLabel.isNotBlank()) append(suggestion.timeLabel)
+        val venue = suggestion.venueLabel.ifBlank { suggestion.poiTitle }
+        if (venue.isNotBlank()) {
+            if (isNotEmpty()) append(" · ")
+            append(venue)
+        }
+    }
+    AppCard(
+        background = SiriusColors.Surface,
+        borderColor = SiriusColors.Teal.copy(alpha = 0.45f),
+        padding = PaddingValues(if (compact) 14.dp else 16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(SiriusShape)
+                    .background(SiriusColors.TealTint),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = WireIcons.Map,
+                    contentDescription = null,
+                    tint = SiriusColors.TealDark,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+            WireText(
+                text = if (ru) "Куда идти дальше" else "Where to go next",
+                size = if (compact) 13.5.sp else 14.5.sp,
+                lineHeight = 18.sp,
+                weight = FontWeight.Bold,
+                color = SiriusColors.Ink,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+            Tag(
+                text = kindBadge,
+                background = SiriusColors.TealTint,
+                color = SiriusColors.TealDeep,
+            )
+        }
+        Spacer(Modifier.height(9.dp))
+        WireText(
+            text = suggestion.title,
+            size = if (compact) 14.5.sp else 15.5.sp,
+            lineHeight = 19.sp,
+            weight = FontWeight.Bold,
+            color = SiriusColors.Ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (venueSummary.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            WireText(
+                text = venueSummary,
+                size = 12.sp,
+                lineHeight = 16.sp,
+                color = SiriusColors.Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier.padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            WireText(
+                text = if (ru) "2 этаж · ${suggestion.poiTitle}" else "Floor 2 · ${suggestion.poiTitle}",
+                size = 11.5.sp,
+                lineHeight = 15.sp,
+                weight = FontWeight.SemiBold,
+                color = SiriusColors.TealDark,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (totalCount > 1) {
+                WireText(
+                    text = if (ru) "• ещё ${totalCount - 1}" else "• +${totalCount - 1} more",
+                    size = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = SiriusColors.Muted,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        Spacer(Modifier.height(11.dp))
+        SiriusButton(
+            text = if (ru) "Маршрут на карте" else "Route on map",
+            onClick = onPlotRoute,
+            height = 44.dp,
+        )
     }
 }
 

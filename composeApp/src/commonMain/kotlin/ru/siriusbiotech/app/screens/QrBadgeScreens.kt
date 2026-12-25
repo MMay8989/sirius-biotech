@@ -859,7 +859,7 @@ private fun QrScanAndCheckInSheet(
                 label = "Код бейджа участника",
                 value = contactToken,
                 onValueChange = { contactToken = it.uppercase().take(24) },
-                placeholder = "Например: SBS27-A4K9-7M2P",
+                placeholder = "Введите код с бейджа",
             )
             Spacer(Modifier.height(12.dp))
             SiriusButton(
@@ -904,14 +904,14 @@ private fun QrScanAndCheckInSheet(
             DividerLine()
             Spacer(Modifier.height(10.dp))
             SiriusTextField(
-                label = "Код QR-таблички на столе",
+                label = "Код на табличке стола",
                 value = tableToken,
                 onValueChange = { tableToken = it.uppercase().take(24) },
-                placeholder = "TABLE-05",
+                placeholder = "Номер стола",
             )
             Spacer(Modifier.height(12.dp))
             SiriusButton(
-                text = "Подтвердить Check-in (Стол №$selectedTableNum)",
+                text = "Подтвердить встречу · Стол №$selectedTableNum",
                 onClick = {
                     val code = tableToken.trim().ifBlank { "TABLE-${selectedTableNum.toString().padStart(2, '0')}" }
                     onSubmitTableCheckIn(code, selectedTableNum)

@@ -377,13 +377,187 @@ object MapVenueData {
 
     fun poiByRoomId(roomId: Int): MapZone? = roomIdToPoiId[roomId]?.let(::zoneById)
 
+    private val boothNumberRegex = Regex("""(?:стенд|stand|booth|экспо|павильон)\s*(?:№|#)?\s*(\d{1,2})(?:\b|[^\d])""")
+    private val pureNumberRegex = Regex("""^(?:№|#)?\s*(\d{1,2})$""")
+    private val hallNumberRegex = Regex("""(?:^|[^\d])(?:зал|hall|room|ауд\.?|аудитория|конференц[-\s]?зал)\s*(?:№|#)?\s*([1-8])(?:\b|[^\d])""")
+    private val leadingHallNumRegex = Regex("""^([1-8])\.\s*""")
+    private val atomRoomRegex = Regex("""(?:^|[^\d])816(?:\b|[^\d])""")
+
+    private val extraBoothMatchTokens: Map<Int, List<String>> = mapOf(
+        9 to listOf("химмед", "himmed", "chimmed"),
+        10 to listOf("eminence", "эминенс", "епитопе", "epitope"),
+        11 to listOf("хеликон", "helicon"),
+        12 to listOf("диаэм", "diaem", "dia-m"),
+        13 to listOf("bioengine", "биоэнджин"),
+        14 to listOf("озон фармацевтика", "озон", "ozon", "мабскейл", "mabscale"),
+        15 to listOf("физлабприбор", "fizlabpribor"),
+        16 to listOf("лакопа", "лакока", "lakopa"),
+        17 to listOf("артбиолент", "artbiolent"),
+        18 to listOf("астразенека", "астра зенека", "astrazeneca"),
+        19 to listOf("генериум", "generium"),
+        20 to listOf("биолайн", "биолаф", "bioline"),
+        21 to listOf("химрар", "chemrar", "himrar"),
+        22 to listOf("биомирикс", "биомикрик", "biomirix"),
+        23 to listOf("владисарт", "vladisart"),
+        24 to listOf("биолабмикс", "biolabmix"),
+        25 to listOf("пущинские", "pushchino"),
+        26 to listOf("алианбио", "алиантбио", "alianbio"),
+        27 to listOf("гринвэн", "гринвен", "гринвиск", "greenvan"),
+        28 to listOf("техноинфо", "technoinfo"),
+        29 to listOf("фармсервис", "фармасирвис", "pharmservice"),
+        30 to listOf("бмк групп", "бмк", "bmk"),
+        31 to listOf("информац. партнер", "информ. партнер", "информационный партнер"),
+    )
+
+    private val boothSearchIndex: List<Pair<String, List<String>>> = boothSpecs.map { b ->
+        val tokens = buildList {
+            val fullName = normRoom(b.name)
+            if (fullName.isNotBlank()) add(fullName)
+            b.name.split('/').forEach { part ->
+                val p = normRoom(part)
+                if (p.length >= 3 && p != "партнер") add(p)
+            }
+            b.extraAliases.forEach { alias ->
+                val a = normRoom(alias)
+                if (a.length >= 3 && a != "партнер") add(a)
+            }
+            extraBoothMatchTokens[b.number].orEmpty().forEach { token ->
+                val t = normRoom(token)
+                if (t.isNotBlank()) add(t)
+            }
+        }.distinct()
+        "stand-${b.number}" to tokens
+    }
+
+    /**
+     * Resolves a venue/hall/booth/meeting location string into a canonical Floor-2 POI ID,
+     * or returns `null` if no deterministic venue token is present.
+     */
+    private fun resolvePoiIdOrNull(location: String?, fallbackKind: String = "session"): String? {
+        val raw = location.orEmpty().trim()
+        if (raw.isBlank()) return null
+        val lowerRaw = raw.lowercase()
+        val clean = normRoom(raw)
+
+        // 1. Direct canonical or legacy POI ID match (e.g. "hall-4", "booth_18", "partnering")
+        legacyToCanonicalId[lowerRaw]?.let { return it }
+        legacyToCanonicalId[clean]?.let { return it }
+
+        // 2. Explicit exhibition booth number 9..31
+        boothNumberRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { num ->
+            if (num in 9..31) return "stand-$num"
+        }
+        val kindLower = fallbackKind.trim().lowercase()
+        if (kindLower in setOf("booth", "stand", "exhibitor", "partner_booth")) {
+            pureNumberRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { num ->
+                if (num in 9..31) return "stand-$num"
+            }
+        }
+
+        // 3. Exhibition company name / alias substring (booths 9..31)
+        boothSearchIndex.firstOrNull { (_, tokens) ->
+            tokens.any { token -> token.length >= 3 && clean.contains(token) }
+        }?.let { return it.first }
+
+        // 4. Conference halls 1..8 (Russian & English names, aliases, room numbers, nav IDs)
+        val explicitHallNum = hallNumberRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        when {
+            explicitHallNum == 1 || clean.contains("мишен") || clean.contains("mishen") || clean.contains("target") ||
+                clean == "технологии" || clean.contains("зал технолог") || clean.contains("1245") -> return "hall-1"
+            explicitHallNum == 2 || clean.contains("зим") || clean.contains("zima") || clean.contains("winter") ||
+                clean == "стартапы" || clean.contains("зал стартап") || clean.contains("1579") -> return "hall-2"
+            explicitHallNum == 3 || clean.contains("молекул") || clean.contains("molekul") || clean.contains("molecule") ||
+                clean.contains("1139") -> return "hall-3"
+            explicitHallNum == 4 || clean.contains("геном") || clean.contains("genom") ||
+                clean.contains("1067") -> return "hall-4"
+            explicitHallNum == 5 || clean.contains("вектор") || clean.contains("vektor") || clean.contains("vector") ||
+                clean == "биотех" || clean.contains("зал биотех") || clean.contains("1141") -> return "hall-5"
+            explicitHallNum == 6 || clean.contains("лиганд") || clean.contains("ligand") ||
+                clean == "инвестор" || clean.contains("зал инвестор") || clean.contains("1138") -> return "hall-6"
+            explicitHallNum == 7 || clean.contains("динамик") || clean.contains("dinamik") || clean.contains("dynamic") ||
+                clean.contains("1162") -> return "hall-7"
+            explicitHallNum == 8 || clean.contains("спикер") || clean.contains("speaker") ||
+                clean.contains("1066") -> return "hall-8"
+        }
+
+        // 5. Major halls & conference zones
+        when {
+            clean.contains("пленар") || clean.contains("plenary") || clean.contains("главн") ||
+                clean.contains("main hall") || clean.contains("большой зал") || clean.contains("1055") -> return "plenary"
+            clean.contains("атом") || clean.contains("atom") || clean.contains("росатом") ||
+                clean.contains("rosatom") || atomRoomRegex.containsMatchIn(clean) || clean.contains("1165") -> return "atom"
+            clean.contains("библиотек") || clean.contains("library") || clean.contains("читальн") ||
+                clean.contains("1325") -> return "library"
+            clean.contains("постер") || clean.contains("poster") || clean.contains("стендов") -> return "poster-1"
+            clean.contains("биопроцесс") || clean.contains("bioprocess") ||
+                clean.contains("консультац") || clean.contains("consult") -> return "consult"
+            clean.contains("кофе") || clean.contains("coffee") || clean.contains("фуршет") ||
+                clean.contains("обед") || clean.contains("lunch") || clean.contains("питани") ||
+                clean.contains("кафе") || clean.contains("cafe") -> return "cafe"
+            clean.contains("партнер") || clean.contains("partner") || clean.contains("стол") ||
+                clean.contains("table") || clean.contains("переговор") || clean.contains("meeting") ||
+                clean.contains("1:1") || clean.contains("лаунж") || clean.contains("lounge") ||
+                clean.contains("биржа контакт") || clean.contains("нетворк") || clean.contains("network") -> return "partner"
+            clean.contains("регистрац") || clean.contains("кпп") || clean.contains("бейдж") ||
+                clean.contains("аккредитац") || clean.contains("registration") -> return "registration"
+            clean.contains("гардероб") || clean.contains("wardrobe") || clean.contains("раздевалк") -> return "wardrobe"
+            clean.contains("укрыти") || clean.contains("shelter") -> return "shelter"
+            clean.contains("вход 2") || clean.contains("вход № 2") || clean.contains("вход №2") ||
+                clean.contains("entrance 2") || clean.contains("восточн") -> return "entrance-2"
+            clean.contains("вход 1") || clean.contains("вход № 1") || clean.contains("вход №1") ||
+                clean.contains("entrance 1") -> return "entrance-1"
+            clean.contains("инфо") && clean.contains("библиотек") -> return "info-2"
+            clean.contains("инфо") || clean.contains("экскурс") -> return "info"
+            clean.contains("фото") && (clean.contains("атриум") || clean.contains("вход") || clean.contains("2")) -> return "photozone-2"
+            clean.contains("фото") || clean.contains("photo") -> return "photozone"
+            clean.contains("туалет") || clean.contains("санузел") || clean == "wc" || clean.contains("уборн") -> return "toilet-1"
+        }
+
+        // 6. Exact name or alias match across all 51 Floor-2 zones
+        zones.firstOrNull { zone ->
+            normRoom(zone.name) == clean || zone.aliases.any { normRoom(it) == clean }
+        }?.let { return it.id }
+
+        // 7. Numbered hall list prefix like "1. Мишень" / "4. Геном" (never matches "2 этаж")
+        leadingHallNumRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { num ->
+            if (num in 1..8) return "hall-$num"
+        }
+
+        return null
+    }
+
+    /**
+     * Deterministic Venue/Hall/Booth/Meeting -> Floor-2 POI ID resolver.
+     * Always returns a valid canonical POI ID present in [allPoiMeta] and [zones].
+     */
+    fun resolvePoiForVenue(location: String?, fallbackKind: String = "session"): String {
+        resolvePoiIdOrNull(location, fallbackKind)?.let { return it }
+        return when (fallbackKind.trim().lowercase()) {
+            "meeting", "1:1", "partner", "partnering", "workshop" -> "partner"
+            "booth", "stand", "exhibitor", "partner_booth" -> "stand-9"
+            "registration" -> "registration"
+            "break", "lunch", "coffee", "cafe" -> "cafe"
+            "poster" -> "poster-1"
+            "consult", "consultation" -> "consult"
+            "plenary", "closing", "social" -> "plenary"
+            "business" -> "hall-6"
+            "tech" -> "hall-5"
+            else -> "plenary"
+        }
+    }
+
+    fun resolveZoneForVenue(location: String?, fallbackKind: String = "session"): MapZone =
+        zoneById(resolvePoiForVenue(location, fallbackKind)) ?: zones.first()
+
     fun zoneForRoom(room: String?, kind: String = "", category: String = ""): MapZone {
-        val clean = normRoom(room.orEmpty())
+        resolvePoiIdOrNull(room, kind.ifBlank { "session" })?.let { resolved ->
+            zoneById(resolved)?.let { return it }
+        }
         val fallback = when (kind.lowercase()) {
             "registration" -> "registration"
             "break", "lunch" -> "cafe"
             "plenary", "closing", "social" -> "plenary"
-            "workshop" -> "partner"
+            "workshop", "meeting" -> "partner"
             "business" -> "hall-6"
             "tech" -> "hall-5"
             else -> when {
@@ -393,15 +567,6 @@ object MapVenueData {
                 category.contains("Практик", true) -> "partner"
                 else -> "hall-4"
             }
-        }
-        if (clean.isNotEmpty()) {
-            zones.firstOrNull { zone ->
-                normRoom(zone.name) == clean || zone.aliases.any { normRoom(it) == clean }
-            }?.let { return it }
-            if (clean.contains("партнер") || clean.contains("партнёр")) return zoneById("partner")!!
-            if (clean.contains("главн") || clean.contains("пленар")) return zoneById("plenary")!!
-            if (clean.contains("атом")) return zoneById("atom")!!
-            if (clean.contains("библиотек")) return zoneById("library")!!
         }
         return zoneById(fallback) ?: zones.first()
     }

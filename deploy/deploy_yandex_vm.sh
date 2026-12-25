@@ -422,8 +422,8 @@ REMOTE_DEPLOY
 log "Verifying live endpoints (/health, /app/, /admin, /api/v1/polls, /api/v1/partners, /api/v1/recsys/vector-pack)..."
 run_ssh bash -s -- "$PUBLIC_HOST" "$AUTH_TOKEN" <<'REMOTE_VERIFY'
 set -euo pipefail
-PUBLIC_HOST="$1"
-AUTH_TOKEN="$2"
+PUBLIC_HOST="${1:-158.160.205.107}"
+AUTH_TOKEN="${2:-}"
 
 CURL_HTTPS=(curl --resolve "${PUBLIC_HOST}:443:127.0.0.1" --max-time 10 -sS)
 

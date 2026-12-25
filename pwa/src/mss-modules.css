@@ -974,12 +974,297 @@
   color: var(--mss-teal-text);
 }
 
+/* 9. Contextual Event & Meeting Route Recommendation Cards & Pills */
+.mss-next-route-slot {
+  margin: 0 12px 14px;
+}
+
+.mss-next-route-slot[hidden] {
+  display: none;
+}
+
+.mss-next-route-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--mss-teal);
+  border-radius: var(--mss-radius-lg);
+  background: var(--mss-card);
+  box-shadow: 0 6px 18px rgba(15, 109, 114, 0.12);
+}
+
+.mss-next-route-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mss-next-route-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.15px;
+  color: var(--mss-teal-text);
+}
+
+.mss-next-route-pin {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+
+.mss-next-route-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.32;
+  color: var(--mss-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mss-next-route-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--mss-muted);
+}
+
+.mss-next-route-time {
+  font-weight: 700;
+  color: var(--mss-ink-secondary);
+}
+
+.mss-next-route-zone {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--mss-elevated);
+  color: var(--mss-ink-secondary);
+  font-weight: 600;
+}
+
+.mss-next-route-pills {
+  margin-top: 2px;
+  padding-bottom: 2px;
+}
+
+.mss-next-route-pill {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 12px;
+}
+
+.mss-next-route-actions {
+  margin-top: 2px;
+}
+
+.mss-next-route-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  border-radius: var(--mss-radius-md);
+  background: var(--mss-cta-bg);
+  color: var(--mss-cta-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* Crisp "Маршрут на карте" Pill Button (Schedule, Session Detail, Meetings, Partners) */
+.mss-route-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 5px 11px;
+  border: 1px solid var(--mss-teal);
+  border-radius: 999px;
+  background: var(--mss-teal-tint);
+  color: var(--mss-teal-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.15;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 80ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.mss-route-pill:active {
+  transform: scale(0.97);
+}
+
+.mss-route-pill-primary {
+  background: var(--mss-cta-bg);
+  border-color: var(--mss-cta-bg);
+  color: var(--mss-cta-text);
+}
+
+.mss-route-pill-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  pointer-events: none;
+}
+
+/* Schedule Card Footer with Route Pill */
+.native-session-room.has-route-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  padding: 6px 8px;
+}
+
+.native-session-room-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Session Detail Contextual Route Bar */
+.mss-session-route-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 12px 12px;
+  padding: 10px 12px;
+  border-radius: var(--mss-radius-md);
+  border: 1px solid var(--mss-border);
+  background: var(--mss-elevated);
+}
+
+.mss-session-route-bar.is-enrolled {
+  border-color: var(--mss-teal);
+  background: var(--mss-teal-tint);
+}
+
+.mss-session-route-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mss-session-route-copy strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--mss-ink);
+}
+
+.mss-session-route-bar.is-enrolled .mss-session-route-copy strong {
+  color: var(--mss-teal-text);
+}
+
+.mss-session-route-copy small {
+  font-size: 12px;
+  color: var(--mss-muted);
+}
+
+/* Meetings List & Editor Route Row */
+.native-meeting-card {
+  border-bottom: 1px solid var(--mss-border);
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+}
+
+.native-meeting-card:last-child {
+  border-bottom: 0;
+}
+
+.native-meeting-route-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0 6px 68px;
+}
+
+.native-meeting-location-chip {
+  font-size: 12px;
+  color: var(--mss-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.native-meeting-editor-route {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: -6px 0 18px;
+  padding: 10px 12px;
+  border-radius: var(--mss-radius-md);
+  background: var(--mss-teal-tint);
+  border: 1px solid var(--mss-teal);
+}
+
+.native-meeting-editor-route span {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mss-teal-text);
+  min-width: 0;
+}
+
+.mss-partner-booked-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mss-person-meeting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mss-person-meeting-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+[data-theme="dark"] .mss-next-route-card {
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+}
+
 @media (max-width: 440px) {
   .mss-slot-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .mss-hide-chips {
     grid-template-columns: 1fr;
+  }
+  .native-meeting-route-row {
+    padding-left: 0;
   }
 }
 
