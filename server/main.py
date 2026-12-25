@@ -1,4 +1,4 @@
-"""Single-instance event API. No third-party services or AI integration."""
+"""Single-instance event API with optional local news ranking."""
 import hashlib
 import hmac
 import json
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
+import news
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, Query
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -627,7 +628,8 @@ def bootstrap(user=Depends(current)):
         result = {kind:[item for item in content(c,kind) if item.get('label') in ('PUBLISHED','ARCHIVE2026','ADAPTED2027') and not(kind=='sessions' and item.get('label')=='ARCHIVE2026' and c.execute("SELECT 1 FROM metadata WHERE key='adapted_programme_2027'").fetchone())] for kind in ('sessions','posts','partners')}
         result['people'] = [profile(r) for r in c.execute("SELECT * FROM people WHERE active=1 AND id NOT IN ('admin','admin_viewer') ORDER BY name")]
         result['people'].extend({'id':x['id'],'name':x['name'],'role':'speaker_archive2026','position':x['description'],'bio':x['description'],'company':'Сириус.Биотех 2026','avatar_url':SPEAKER_PHOTOS.get(x['id'],x.get('avatar_url','')),'archive':True,'year':2026,'source_url':x['source_url']} for x in content(c,'speakers'))
-        return result
+    result["posts"] = news.feed(result["posts"], user["id"])
+    return result
 
 
 def require_chat(c, chat_id, user):
