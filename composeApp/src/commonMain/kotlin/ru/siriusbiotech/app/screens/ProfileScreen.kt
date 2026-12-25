@@ -1190,6 +1190,19 @@ fun ProfileScreen(state: AppState) {
             val effectiveInterests = remember(interests, state.interestProfile) {
                 collectEffectiveUserInterests(interests, state.interestProfile)
             }
+            val displayedInterests = remember(effectiveInterests, interests, ru) {
+                buildDisplayedInterestTags(
+                    effectiveInterests = effectiveInterests,
+                    editableInterests = interests,
+                    ru = ru,
+                )
+            }
+            val activePollsCount = remember(state.polls) {
+                state.polls.count { poll ->
+                    val status = poll.status.trim().lowercase()
+                    !poll.isVoted && status !in setOf("closed", "completed", "pending")
+                }
+            }
             val hasLocalProfileEdits = company.trim() != profile.company.trim() ||
                 position.trim() != profile.position.trim() ||
                 bio.trim() != profile.bio.trim() ||
@@ -1318,7 +1331,7 @@ fun ProfileScreen(state: AppState) {
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (effectiveInterests.isEmpty()) {
+                        if (displayedInterests.isEmpty()) {
                             WireText(
                                 text = if (ru) "Интересы не выбраны" else "No topics selected",
                                 size = 14.sp,
@@ -1332,8 +1345,8 @@ fun ProfileScreen(state: AppState) {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                effectiveInterests.forEach { tag ->
-                                    val editableTag = tag in interests
+                                displayedInterests.forEach { item ->
+                                    val editableTag = item.editableRawTags.isNotEmpty()
                                     Row(
                                         modifier = Modifier
                                             .clip(ProfileMssChipShape)
@@ -1351,11 +1364,11 @@ fun ProfileScreen(state: AppState) {
                                             modifier = Modifier
                                                 .size(8.dp)
                                                 .clip(CircleShape)
-                                                .background(mssTagDotColor(tag)),
+                                                .background(mssTagDotColor(item.label)),
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         WireText(
-                                            text = localizeTaxonomyTag(tag, ru),
+                                            text = item.label,
                                             size = 13.sp,
                                             lineHeight = 16.sp,
                                             weight = FontWeight.Medium,
@@ -1372,7 +1385,8 @@ fun ProfileScreen(state: AppState) {
                                                     .clip(CircleShape)
                                                     .mssMenuViewPress()
                                                     .clickable {
-                                                        val updated = interests - tag
+                                                        val toRemove = item.editableRawTags.toSet()
+                                                        val updated = interests.filterNot { it.trim() in toRemove }
                                                         interests = updated
                                                         if (!state.profileSaving) {
                                                             state.saveOwnProfile(
@@ -1418,8 +1432,8 @@ fun ProfileScreen(state: AppState) {
                     // Summit utility rows
                     ProfileMssSoftRow(
                         title = if (ru) "Интересы для подбора" else "Matching interests",
-                        value = if (effectiveInterests.isNotEmpty()) {
-                            if (ru) "${effectiveInterests.size} тем" else "${effectiveInterests.size} topics"
+                        value = if (displayedInterests.isNotEmpty()) {
+                            formatTopicsCount(displayedInterests.size, ru)
                         } else {
                             if (ru) "Выбрать" else "Set up"
                         },
@@ -1428,6 +1442,15 @@ fun ProfileScreen(state: AppState) {
                     ProfileMssSoftRow(
                         title = if (ru) "Мой QR-бейдж" else "My QR badge",
                         onClick = { state.openQrBadge() },
+                    )
+                    ProfileMssSoftRow(
+                        title = if (ru) "Опросы" else "Polls",
+                        value = if (activePollsCount > 0) {
+                            formatActivePollsCount(activePollsCount, ru)
+                        } else {
+                            null
+                        },
+                        onClick = { state.openPolls() },
                     )
                     ProfileMssSoftRow(
                         title = if (ru) "Время для встреч" else "Meeting availability",
@@ -1497,11 +1520,15 @@ fun ProfileScreen(state: AppState) {
                     ru = ru,
                     onDismiss = { tagsSelectionOpen = false },
                     onConfirm = { chosen ->
-                        interests = chosen
+                        val deduped = chosen
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinctBy { localizeTaxonomyTag(it, ru).trim().lowercase() }
+                        interests = deduped
                         tagsSelectionOpen = false
                         if (!state.profileSaving) {
                             state.saveOwnProfile(
-                                OwnProfilePatch(interests = chosen),
+                                OwnProfilePatch(interests = deduped),
                                 successMessage = if (ru) "Интересы сохранены" else "Interests saved",
                             ) {}
                         }
@@ -1564,6 +1591,58 @@ fun ProfileScreen(state: AppState) {
             shape = MssShapes.InfoDialog,
         )
     }
+}
+
+private data class DisplayedInterestTag(
+    val label: String,
+    val editableRawTags: List<String>,
+)
+
+private fun buildDisplayedInterestTags(
+    effectiveInterests: List<String>,
+    editableInterests: List<String>,
+    ru: Boolean,
+): List<DisplayedInterestTag> {
+    val editableSet = editableInterests.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    val byKey = linkedMapOf<String, Pair<String, MutableList<String>>>()
+    effectiveInterests.forEach { raw ->
+        val cleanRaw = raw.trim()
+        val label = localizeTaxonomyTag(cleanRaw, ru).trim()
+        if (label.isNotBlank()) {
+            val key = label.lowercase()
+            val entry = byKey.getOrPut(key) { label to mutableListOf() }
+            if (cleanRaw in editableSet) {
+                entry.second.add(cleanRaw)
+            }
+        }
+    }
+    return byKey.values.map { (label, editableRaws) ->
+        DisplayedInterestTag(
+            label = label,
+            editableRawTags = editableRaws.distinct(),
+        )
+    }
+}
+
+private fun formatTopicsCount(count: Int, ru: Boolean): String {
+    if (!ru) return if (count == 1) "1 topic" else "$count topics"
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val suffix = when {
+        mod100 in 11..14 -> "тем"
+        mod10 == 1 -> "тема"
+        mod10 in 2..4 -> "темы"
+        else -> "тем"
+    }
+    return "$count $suffix"
+}
+
+private fun formatActivePollsCount(count: Int, ru: Boolean): String {
+    if (!ru) return "$count active"
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val suffix = if (mod10 == 1 && mod100 != 11) "активный" else "активных"
+    return "$count $suffix"
 }
 
 private fun visibilityLabel(raw: String, ru: Boolean): String = when (raw) {

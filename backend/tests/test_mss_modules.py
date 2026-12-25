@@ -443,7 +443,7 @@ def test_all_23_partners_seeded_searchable_and_bookmarkable(env):
         assert partner["floor2_place_id"] == f"booth_{booth_num}"
         assert partner["category"] in {"pharma", "biotech", "cro_cdmo", "equipment", "reagents", "media"}
         rep_specialties = {r["specialty"] for r in partner["reps"]}
-        assert {"BD", "R&D", "GMP"}.issubset(rep_specialties)
+        assert {"BD", "R&D", "HR"}.issubset(rep_specialties)
 
     # Search Cyrillic case-insensitively
     q_res = client.get("/api/v1/partners", params={"q": "астразенека"}, headers=h_alice).json()
@@ -487,7 +487,7 @@ def test_partner_skill_based_round_robin_slot_booking(env):
     h_alice = env["alice"]["headers"]
     h_bob = env["bob"]["headers"]
     h_charlie = env["charlie"]["headers"]
-    pid = "partner-booth-18"  # АстраЗенека (2 BD, 2 R&D, 2 GMP reps)
+    pid = "partner-booth-18"  # АстраЗенека (2 BD, 2 R&D, 2 HR reps)
 
     # 1) Alice books BD slot -> gets rep-18-bd-1 (15 min slot)
     b1 = client.post(
@@ -524,7 +524,7 @@ def test_partner_skill_based_round_robin_slot_booking(env):
     assert b3.status_code == 201
     assert b3.json()["assigned_rep"]["id"] == rep_bd_1
 
-    # 4) Skill-based routing: R&D and GMP topics route strictly to R&D and GMP reps
+    # 4) Skill-based routing: R&D and HR topics route strictly to R&D and HR reps; legacy GMP still routes cleanly
     b_rd = client.post(
         f"/api/v1/partners/{pid}/book-slot",
         headers=h_alice,
@@ -533,13 +533,21 @@ def test_partner_skill_based_round_robin_slot_booking(env):
     assert b_rd.status_code == 201
     assert b_rd.json()["assigned_rep"]["specialty"] == "R&D"
 
-    b_gmp = client.post(
+    b_hr = client.post(
         f"/api/v1/partners/{pid}/book-slot",
         headers=h_bob,
+        json={"slot_start": "2027-05-19T12:00:00+03:00", "topic": "HR / Карьера и стажировки"},
+    )
+    assert b_hr.status_code == 201
+    assert b_hr.json()["assigned_rep"]["specialty"] == "HR"
+
+    b_gmp_legacy = client.post(
+        f"/api/v1/partners/{pid}/book-slot",
+        headers=h_charlie,
         json={"slot_start": "2027-05-19T12:00:00+03:00", "topic": "GMP-производство и валидация"},
     )
-    assert b_gmp.status_code == 201
-    assert b_gmp.json()["assigned_rep"]["specialty"] == "GMP"
+    assert b_gmp_legacy.status_code == 201
+    assert b_gmp_legacy.json()["assigned_rep"]["specialty"] in {"R&D", "BD", "HR"}
 
     # 5) Same-slot capacity exhaustion: 2 BD reps booked at 14:00, 3rd gets 409 Conflict
     assert (
@@ -759,6 +767,9 @@ def test_init_tables_idempotency_and_edge_cases(env):
     assert partners_router.resolve_topic_specialty("lambda phage study") is None
     assert partners_router.resolve_topic_specialty("BD / Лицензирование") == "BD"
     assert partners_router.resolve_topic_specialty("R&D доклиника") == "R&D"
+    assert partners_router.resolve_topic_specialty("HR / Карьера и стажировки") == "HR"
+    assert partners_router.resolve_topic_specialty("Поиск работы и вакансии") == "HR"
+    assert partners_router.resolve_topic_specialty("Совместная разработка") == "R&D"
     assert partners_router.resolve_topic_specialty("GMP валидация") == "GMP"
 
     # Blocked user cannot exchange QR contacts

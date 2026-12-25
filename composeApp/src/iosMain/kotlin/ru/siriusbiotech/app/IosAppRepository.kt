@@ -124,6 +124,7 @@ import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.SessionQaItem
 import ru.siriusbiotech.app.data.SessionRatingSummary
 import ru.siriusbiotech.app.data.UserProfile
+import ru.siriusbiotech.app.data.localizeUserFacingError
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -910,7 +911,7 @@ class IosAppRepository(
                 lastError = e
             }
         }
-        throw ApiException("Не удалось загрузить фото: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось загрузить фото: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     override suspend fun loadBootstrap(): BootstrapData = withContext(Dispatchers.IO) {
@@ -1035,7 +1036,7 @@ class IosAppRepository(
             throw apiException(result.statusCode, result.errorMessage)
         }
         throw ApiException(
-            "Не удалось загрузить конфигурацию карты: ${result.errorMessage.ifBlank { "ошибка сети" }}",
+            "Не удалось загрузить конфигурацию карты: ${localizeUserFacingError(result.errorMessage, ru = true, fallback = "ошибка сети")}",
             result.statusCode,
         )
     }
@@ -1619,7 +1620,7 @@ class IosAppRepository(
                     lastError = e
                 }
             }
-            throw ApiException("Не удалось загрузить фото группы: ${lastError?.message ?: "ошибка сети"}")
+            throw ApiException("Не удалось загрузить фото группы: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
         }
 
     override suspend fun addGroupMembers(groupId: String, personIds: List<String>): GroupInfo =
@@ -1992,7 +1993,7 @@ class IosAppRepository(
             markCacheFallback()
             return@withContext cachedBytes
         }
-        throw ApiException("Не удалось скачать пакет рекомендаций: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось скачать пакет рекомендаций: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     // ---------------------------------------------------------------------
@@ -2384,9 +2385,11 @@ class IosAppRepository(
                 return configuredBaseUrl() to cached
             }
         }
+        val connectionHint = localizeUserFacingError(lastConnectionError?.message, ru = true, fallback = "")
         throw ApiException(
-            "Не удалось подключиться к серверу. Проверьте соединение и адрес: ${configuredBaseUrl()}" +
-                (lastConnectionError?.message?.let { " ($it)" } ?: ""),
+            connectionHint.ifBlank {
+                "Не удалось подключиться к серверу. Проверьте интернет-соединение и попробуйте снова."
+            },
             0,
         )
     }
@@ -2504,7 +2507,7 @@ class IosAppRepository(
                 lastError = e
             }
         }
-        throw ApiException("Не удалось загрузить файл: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось загрузить файл: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     private suspend fun requestBytes(path: String): ByteArray {
@@ -2554,21 +2557,22 @@ class IosAppRepository(
             markCacheFallback()
             return cached
         }
-        throw ApiException("Не удалось скачать файл: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось скачать файл: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     private fun apiException(code: Int, text: String): ApiException {
-        val detail = runCatching { parseJsonObject(text).str("detail") }.getOrNull().orEmpty()
+        val rawDetail = runCatching { parseJsonObject(text).firstStr("detail", "message", "error") }.getOrNull().orEmpty()
+        val detail = localizeUserFacingError(rawDetail, ru = true, fallback = "")
         return ApiException(
             code = code,
             message = when (code) {
                 401 -> detail.ifBlank { "Неверный код или сессия истекла" }
-                403 -> detail.ifBlank { "Недоступно для этого пользователя" }
-                404 -> detail.ifBlank { "Не найдено" }
+                403 -> detail.ifBlank { "Недостаточно прав для этого действия" }
+                404 -> detail.ifBlank { "Запись не найдена" }
                 409 -> detail.ifBlank { "Действие конфликтует с текущим состоянием" }
                 413 -> detail.ifBlank { "Файл слишком большой" }
                 422 -> detail.ifBlank { "Проверьте введённые данные" }
-                429 -> detail.ifBlank { "Слишком много попыток. Попробуйте позже" }
+                429 -> detail.ifBlank { "Слишком много запросов. Повторите через минуту" }
                 else -> detail.ifBlank { "Ошибка сервера ($code)" }
             },
         )
@@ -3555,7 +3559,16 @@ private class SseStreamDelegate(
         didCompleteWithError: NSError?,
     ) {
         if (didCompleteWithError != null && isActive()) {
-            completeOnce(ApiException(didCompleteWithError.localizedDescription, 0))
+            completeOnce(
+                ApiException(
+                    localizeUserFacingError(
+                        didCompleteWithError.localizedDescription,
+                        ru = true,
+                        fallback = "Нет соединения с сервером",
+                    ),
+                    0,
+                ),
+            )
         } else {
             completeOnce(null)
         }

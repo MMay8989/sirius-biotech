@@ -451,7 +451,7 @@ class LocalRecSysEngine {
                 id = "scientific-${target.id}",
                 tone = "scientific",
                 toneLabel = "Научный",
-                text = "Здравствуйте, $firstName! Очень интересен опыт вашей команды$orgContext в области «$topicPhrase». Хотел бы обменяться научными наблюдениями и обсудить возможные R&D-коллаборации без раскрытия конфиденциальных данных (NDA не требуется).",
+                text = "Здравствуйте, $firstName! Очень интересен опыт вашей команды$orgContext в области «$topicPhrase». Хотел бы обменяться научными наблюдениями и обсудить возможные R&D-коллаборации без раскрытия конфиденциальных данных.",
                 groundedFacts = facts,
                 nonConfidentialFrame = true,
             ),
@@ -498,11 +498,11 @@ class LocalRecSysEngine {
     }
 
     private fun personaTitleRu(persona: BiotechPersona): String = when (persona) {
-        BiotechPersona.PHARMA_BD -> "Pharma BD"
+        BiotechPersona.PHARMA_BD -> "Фармкомпания / BD"
         BiotechPersona.BIOTECH_STARTUP -> "Биотех-стартап"
-        BiotechPersona.INVESTOR_VC -> "Инвестор / VC"
-        BiotechPersona.ACADEMIA_CAREER -> "Наука / Академия"
-        BiotechPersona.CRO_CDMO -> "CRO / CDMO"
+        BiotechPersona.INVESTOR_VC -> "Инвестор / Фонд"
+        BiotechPersona.ACADEMIA_CAREER -> "Наука / Карьера"
+        BiotechPersona.CRO_CDMO -> "Контрактные R&D и производство"
     }
 }
 
@@ -1256,6 +1256,7 @@ class AppState(private val repo: AppRepository) {
         val msg = error.message.orEmpty().lowercase()
         return "onboarding_required" in msg ||
             "onboarding required" in msg ||
+            "завершите заполнение профиля" in msg ||
             "verify_email" in msg ||
             "email_verification_required" in msg ||
             "profile_completed" in msg ||
@@ -1325,7 +1326,7 @@ class AppState(private val repo: AppRepository) {
                         repo.logout()
                         profile = null
                         stage = AppStage.Login
-                        loginError = e.message ?: "Не удалось загрузить данные"
+                        loginError = userErrorMessage(e, "Не удалось загрузить данные")
                     }
                 }
             } catch (e: Exception) {
@@ -1334,7 +1335,7 @@ class AppState(private val repo: AppRepository) {
                     val partial = runCatching { repo.getProfile() }.getOrNull()
                     beginServerOnboardingFlow(partial)
                 } else {
-                    loginError = e.message ?: "Не удалось войти"
+                    loginError = userErrorMessage(e, "Не удалось войти")
                 }
             }
         }
@@ -1371,7 +1372,7 @@ class AppState(private val repo: AppRepository) {
                     else -> authCandidates = items
                 }
             } catch (e: Exception) {
-                loginError = e.message ?: "Не удалось найти участника"
+                loginError = userErrorMessage(e, "Не удалось найти участника")
             } finally {
                 loginBusy = false
             }
@@ -1386,7 +1387,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 requestPinNow(candidate.selectionId)
             } catch (e: Exception) {
-                loginError = e.message ?: "Не удалось отправить код"
+                loginError = userErrorMessage(e, "Не удалось отправить код")
             } finally {
                 loginBusy = false
             }
@@ -1420,7 +1421,7 @@ class AppState(private val repo: AppRepository) {
                 }
                 requestPinNow(candidate.selectionId)
             } catch (e: Exception) {
-                loginError = e.message ?: "Не удалось отправить код повторно"
+                loginError = userErrorMessage(e, "Не удалось отправить код повторно")
             } finally {
                 loginBusy = false
             }
@@ -1466,7 +1467,7 @@ class AppState(private val repo: AppRepository) {
                             profile = null
                             stage = AppStage.Login
                             authScreen = AuthScreen.Login
-                            loginError = e.message ?: "Не удалось загрузить данные"
+                            loginError = userErrorMessage(e, "Не удалось загрузить данные")
                         }
                     }
                 } else {
@@ -1482,7 +1483,7 @@ class AppState(private val repo: AppRepository) {
                     val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
                     beginServerOnboardingFlow(partial)
                 } else {
-                    loginError = e.message ?: "Неверный или просроченный код"
+                    loginError = userErrorMessage(e, "Неверный или просроченный код")
                 }
             } finally {
                 loginBusy = false
@@ -1533,7 +1534,7 @@ class AppState(private val repo: AppRepository) {
                         repo.logout()
                         profile = null
                         stage = AppStage.Login
-                        loginError = e.message ?: "Не удалось загрузить данные"
+                        loginError = userErrorMessage(e, "Не удалось загрузить данные")
                     }
                 }
             } catch (e: Exception) {
@@ -1542,7 +1543,7 @@ class AppState(private val repo: AppRepository) {
                     val partial = runCatching { repo.getProfile() }.getOrNull()
                     beginServerOnboardingFlow(partial)
                 } else {
-                    loginError = e.message ?: "Не удалось войти"
+                    loginError = userErrorMessage(e, "Не удалось войти")
                 }
             }
         }
@@ -1676,10 +1677,10 @@ class AppState(private val repo: AppRepository) {
                     stage = AppStage.Login
                     authScreen = AuthScreen.Onboarding
                     onboardingStep = if (updated.passwordSet) 3 else 4
-                    onboardingError = e.message ?: "Не удалось загрузить данные"
+                    onboardingError = userErrorMessage(e, "Не удалось загрузить данные")
                 }
             } catch (e: Exception) {
-                onboardingError = e.message ?: "Не удалось сохранить профиль"
+                onboardingError = userErrorMessage(e, "Не удалось сохранить профиль")
             } finally {
                 onboardingBusy = false
             }
@@ -1725,7 +1726,7 @@ class AppState(private val repo: AppRepository) {
                 recoveryDemoCode = challenge.demoCode
                 recoveryStage = 1
             } catch (e: Exception) {
-                recoveryError = e.message ?: "Не удалось отправить код"
+                recoveryError = userErrorMessage(e, "Не удалось отправить код")
             } finally {
                 recoveryBusy = false
             }
@@ -1751,7 +1752,7 @@ class AppState(private val repo: AppRepository) {
                 recoveryStage = 2
                 recoveryDemoCode = ""
             } catch (e: Exception) {
-                recoveryError = e.message ?: "Не удалось изменить пароль"
+                recoveryError = userErrorMessage(e, "Не удалось изменить пароль")
             } finally {
                 recoveryBusy = false
             }
@@ -2492,7 +2493,7 @@ class AppState(private val repo: AppRepository) {
                 showToast(successMessage)
                 onSuccess()
             } catch (e: Exception) {
-                profileError = e.message ?: "Не удалось сохранить профиль"
+                profileError = userErrorMessage(e, "Не удалось сохранить профиль")
             } finally {
                 profileSaving = false
             }
@@ -2617,7 +2618,7 @@ class AppState(private val repo: AppRepository) {
                 onSuccess()
             } catch (e: Exception) {
                 reportBusy = false
-                reportError = e.message ?: "Не удалось отправить жалобу"
+                reportError = userErrorMessage(e, "Не удалось отправить жалобу")
             }
         }
     }
@@ -2631,7 +2632,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 accountSessions = repo.getSessions()
             } catch (e: Exception) {
-                settingsError = e.message ?: "Не удалось загрузить сеансы"
+                settingsError = userErrorMessage(e, "Не удалось загрузить сеансы")
             } finally {
                 sessionsLoading = false
             }
@@ -2648,7 +2649,7 @@ class AppState(private val repo: AppRepository) {
                 accountSessions = repo.getSessions()
                 showToast("Сеанс завершён")
             } catch (e: Exception) {
-                settingsError = e.message ?: "Не удалось завершить сеанс"
+                settingsError = userErrorMessage(e, "Не удалось завершить сеанс")
             } finally {
                 settingsBusy = false
             }
@@ -2665,7 +2666,7 @@ class AppState(private val repo: AppRepository) {
                 accountSessions = repo.getSessions()
                 showToast("Другие сеансы завершены")
             } catch (e: Exception) {
-                settingsError = e.message ?: "Не удалось завершить сеансы"
+                settingsError = userErrorMessage(e, "Не удалось завершить сеансы")
             } finally {
                 settingsBusy = false
             }
@@ -2693,7 +2694,7 @@ class AppState(private val repo: AppRepository) {
                 if (stack.isNotEmpty()) stack = stack.dropLast(1)
             } catch (e: Exception) {
                 passwordSetupBusy = false
-                passwordSetupError = e.message ?: "Не удалось установить пароль"
+                passwordSetupError = userErrorMessage(e, "Не удалось установить пароль")
             }
         }
     }
@@ -2706,7 +2707,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 passwordChangeChallenge = repo.requestPasswordChangeCode()
             } catch (e: Exception) {
-                passwordSetupError = e.message ?: "Не удалось отправить код"
+                passwordSetupError = userErrorMessage(e, "Не удалось отправить код")
             } finally {
                 passwordSetupBusy = false
             }
@@ -2730,7 +2731,7 @@ class AppState(private val repo: AppRepository) {
                 if (stack.isNotEmpty()) stack = stack.dropLast(1)
             } catch (e: Exception) {
                 passwordSetupBusy = false
-                passwordSetupError = e.message ?: "Не удалось изменить пароль"
+                passwordSetupError = userErrorMessage(e, "Не удалось изменить пароль")
             }
         }
     }
@@ -2750,7 +2751,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 deleteChallenge = repo.requestAccountDeletion()
             } catch (e: Exception) {
-                deleteError = e.message ?: "Не удалось отправить код"
+                deleteError = userErrorMessage(e, "Не удалось отправить код")
             } finally {
                 deleteBusy = false
             }
@@ -2774,7 +2775,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Аккаунт удалён")
             } catch (e: Exception) {
                 deleteBusy = false
-                deleteError = e.message ?: "Неверный или просроченный код"
+                deleteError = userErrorMessage(e, "Неверный или просроченный код")
             }
         }
     }
@@ -2821,7 +2822,7 @@ class AppState(private val repo: AppRepository) {
                 groupInfo[groupId] = repo.getGroup(groupId)
                 groupError = null
             } catch (e: Exception) {
-                groupError = e.message ?: "Не удалось загрузить группу"
+                groupError = userErrorMessage(e, "Не удалось загрузить группу")
             } finally {
                 groupLoading[groupId] = false
             }
@@ -2846,7 +2847,7 @@ class AppState(private val repo: AppRepository) {
                 stack = stack.dropLastWhile { it is Route.GroupEditor } + Route.GroupChat(group.id)
                 onCreated(group)
             } catch (e: Exception) {
-                groupError = e.message ?: "Не удалось создать группу"
+                groupError = userErrorMessage(e, "Не удалось создать группу")
             } finally {
                 groupActionBusy = false
             }
@@ -2871,7 +2872,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Группа обновлена")
                 onUpdated()
             } catch (e: Exception) {
-                groupError = e.message ?: "Не удалось сохранить группу"
+                groupError = userErrorMessage(e, "Не удалось сохранить группу")
             } finally {
                 groupActionBusy = false
             }
@@ -3165,20 +3166,22 @@ class AppState(private val repo: AppRepository) {
 
     private fun normalizeToastMessage(message: String): String {
         val trimmed = message.trim()
-        return if (isAuthRequiredMessage(trimmed)) {
-            "Требуется повторный вход в аккаунт"
-        } else {
-            trimmed
+        if (trimmed.isEmpty()) return ""
+        val ru = lang != "en"
+        if (isAuthRequiredMessage(trimmed)) {
+            return if (ru) "Требуется повторный вход в аккаунт" else "Please sign in again"
         }
+        return if (ru) localizeUserFacingError(trimmed, ru = true, fallback = trimmed) else trimmed
     }
 
     private fun userErrorMessage(e: Throwable, fallback: String): String {
+        val ru = lang != "en"
         if (e is ApiException && e.code == 401) {
-            return "Требуется повторный вход в аккаунт"
+            return if (ru) "Требуется повторный вход в аккаунт" else "Please sign in again"
         }
         val raw = e.message?.trim().orEmpty()
         if (raw.isBlank()) return fallback
-        return normalizeToastMessage(raw)
+        return localizeUserFacingError(raw, ru = ru, fallback = fallback).ifBlank { fallback }
     }
 
     private fun showToast(message: String) {
@@ -3405,40 +3408,44 @@ class AppState(private val repo: AppRepository) {
     }
 
     private fun meetingErrorMessage(e: Exception, conflictMessage: String): String {
+        val ru = lang != "en"
         if (e is ApiException && e.code == 401) {
-            return "Требуется повторный вход в аккаунт"
+            return if (ru) "Требуется повторный вход в аккаунт" else "Please sign in again"
         }
         val raw = e.message.orEmpty().trim()
         val lower = raw.lowercase()
         return when {
-            isAuthRequiredMessage(raw) -> "Требуется повторный вход в аккаунт"
+            isAuthRequiredMessage(raw) ->
+                if (ru) "Требуется повторный вход в аккаунт" else "Please sign in again"
             e is ApiException && e.code == 409 -> when {
                 "no free meeting tables" in lower || "нет свободных стол" in lower ->
-                    if (lang == "en") "No free tables available for this time slot. Choose another time or custom location."
+                    if (!ru) "No free tables available for this time slot. Choose another time or custom location."
                     else "На это время нет свободных столов. Выберите другой слот или укажите своё место."
                 "table" in lower || "стол" in lower ->
-                    if (lang == "en") "Selected table is already booked for this time slot. Choose another table."
+                    if (!ru) "Selected table is already booked for this time slot. Choose another table."
                     else "Выбранный стол уже занят на это время. Выберите другой стол."
                 "not available" in lower || "недоступен" in lower || "availability" in lower ->
-                    if (lang == "en") "Participant is not available in this time slot. Choose another time."
+                    if (!ru) "Participant is not available in this time slot. Choose another time."
                     else "Участник недоступен в выбранное время. Выберите другой слот."
                 "only pending" in lower || "reschedul" in lower || "перенес" in lower ->
-                    if (lang == "en") "Only pending meetings can be rescheduled. Cancel and book a new meeting instead."
+                    if (!ru) "Only pending meetings can be rescheduled. Cancel and book a new meeting instead."
                     else "Перенести можно только ожидающую встречу. Отмените текущую и назначьте новую."
                 "already booked" in lower || "время уже занято" in lower ->
                     conflictMessage
-                raw.isNotBlank() -> raw
+                raw.isNotBlank() -> localizeUserFacingError(raw, ru = ru, fallback = conflictMessage)
                 else -> conflictMessage
             }
             e is ApiException && e.code == 422 ->
-                raw.ifBlank {
-                    if (lang == "en") "Check selected meeting details"
-                    else "Проверьте выбранные данные встречи"
-                }
-            else -> raw.ifBlank {
-                if (lang == "en") "Failed to send meeting request"
-                else "Не удалось отправить встречу"
-            }
+                localizeUserFacingError(
+                    raw,
+                    ru = ru,
+                    fallback = if (!ru) "Check selected meeting details" else "Проверьте выбранные данные встречи",
+                )
+            else -> localizeUserFacingError(
+                raw,
+                ru = ru,
+                fallback = if (!ru) "Failed to send meeting request" else "Не удалось отправить встречу",
+            )
         }
     }
 
@@ -4594,18 +4601,29 @@ class AppState(private val repo: AppRepository) {
                     runCatching { repo.getQrContacts() }.getOrNull()?.let { qrContacts = it }
                     showToast(result.message.ifBlank { "QR-код подтверждён" })
                 } else {
-                    showToast(result.message.ifBlank { "Не удалось распознать QR-код" })
+                    val failMsg = localizeUserFacingError(
+                        result.message,
+                        ru = lang != "en",
+                        fallback = if (lang == "en") "Failed to recognize QR code" else "Не удалось распознать QR-код",
+                    )
+                    showToast(failMsg)
                 }
                 onResult(result)
             } catch (e: Exception) {
+                val ru = lang != "en"
                 val errorMessage = when {
-                    e is ApiException && e.code == 401 -> "Требуется повторный вход в аккаунт"
+                    e is ApiException && e.code == 401 ->
+                        if (ru) "Требуется повторный вход в аккаунт" else "Please sign in again"
                     isConnectivityFailure(e) ->
-                        if (lang == "en") "No network connection. Retry QR scan when online."
+                        if (!ru) "No network connection. Retry QR scan when online."
                         else "Нет соединения. Повторите сканирование QR-кода при подключении к сети."
-                    !e.message.isNullOrBlank() -> normalizeToastMessage(e.message!!)
+                    !e.message.isNullOrBlank() -> localizeUserFacingError(
+                        e.message,
+                        ru = ru,
+                        fallback = if (!ru) "Failed to verify QR code" else "Не удалось проверить QR-код",
+                    )
                     else ->
-                        if (lang == "en") "Failed to verify QR code"
+                        if (!ru) "Failed to verify QR code"
                         else "Не удалось проверить QR-код"
                 }
                 val failure = QrScanResult(

@@ -71,6 +71,7 @@ import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.data.localizePartnerCategory
+import ru.siriusbiotech.app.data.localizePartnerDescription
 import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.design.SiriusTheme
 import ru.siriusbiotech.app.design.WireIcons
@@ -85,6 +86,7 @@ import ru.siriusbiotech.app.screens.AVAILABILITY_30_MIN_SLOTS
 import ru.siriusbiotech.app.screens.AboutAppScreen
 import ru.siriusbiotech.app.screens.ActiveTableCheckInUi
 import ru.siriusbiotech.app.screens.BlockedUsersScreen
+import ru.siriusbiotech.app.screens.BoothMeetingSpecialty
 import ru.siriusbiotech.app.screens.BookingScreen
 import ru.siriusbiotech.app.screens.BookingSuccessScreen
 import ru.siriusbiotech.app.screens.ChatDetailScreen
@@ -1136,13 +1138,17 @@ private fun mapPartnersToUi(items: List<PartnerBoothItem>, ru: Boolean = true): 
         val localizedCategory = if (item.category.isNotBlank()) {
             localizePartnerCategory(item.category, ru)
         } else {
-            canonical?.category ?: "Биотех и R&D"
+            canonical?.category ?: if (ru) "Биотех и R&D" else "Biotech & R&D"
         }
         val localizedTags = item.tags
             .map { localizeTaxonomyTag(it, ru) }
             .filter { it.isNotBlank() }
             .distinct()
             .ifEmpty { canonical?.tags.orEmpty() }
+        val localizedDescription = localizePartnerDescription(
+            raw = item.description.ifBlank { canonical?.description.orEmpty() },
+            ru = ru,
+        )
         PartnerBoothUi(
             id = item.id.ifBlank { canonical?.id ?: "stand-$parsedBooth" },
             boothNumber = parsedBooth,
@@ -1150,8 +1156,9 @@ private fun mapPartnersToUi(items: List<PartnerBoothItem>, ru: Boolean = true): 
             floor = 2,
             name = item.name.ifBlank { canonical?.name ?: "Партнёр №$parsedBooth" },
             category = localizedCategory,
-            description = item.description.ifBlank { canonical?.description.orEmpty() },
+            description = localizedDescription,
             tags = localizedTags,
+            specialties = canonical?.specialties ?: BoothMeetingSpecialty.entries,
         )
     }
 }

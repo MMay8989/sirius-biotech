@@ -733,7 +733,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 lastError = e
             }
         }
-        throw ApiException("Не удалось загрузить фото: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось загрузить фото: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     override suspend fun getBlockedUsers(): List<Person> = withContext(Dispatchers.IO) {
@@ -1318,7 +1318,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 lastError = e
             }
         }
-        throw ApiException("Не удалось загрузить фото группы: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось загрузить фото группы: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     override suspend fun addGroupMembers(groupId: String, personIds: List<String>): GroupInfo = withContext(Dispatchers.IO) {
@@ -1662,7 +1662,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
             markCacheFallback()
             return@withContext cached.bytes
         }
-        throw ApiException("Не удалось скачать пакет рекомендаций: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось скачать пакет рекомендаций: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     // ---------------------------------------------------------------------
@@ -2075,18 +2075,31 @@ class AndroidAppRepository(context: Context) : AppRepository {
         return clean != "/api/v1/me/password/change" && clean != "/api/v1/me/delete-confirm"
     }
 
+    private fun extractErrorDetail(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { JSONObject(trimmed) }.getOrNull() ?: return ""
+        return listOf("detail", "message", "error")
+            .firstNotNullOfOrNull { key ->
+                val value = parsed.opt(key)
+                if (value is String && value.isNotBlank()) value.trim() else null
+            }
+            .orEmpty()
+    }
+
     private fun apiException(code: Int, text: String): ApiException {
-        val detail = runCatching { JSONObject(text).optString("detail") }.getOrNull().orEmpty()
+        val rawDetail = extractErrorDetail(text)
+        val detail = localizeUserFacingError(rawDetail, ru = true, fallback = "")
         return ApiException(
             code = code,
             message = when (code) {
                 401 -> detail.ifBlank { "Неверный код или сессия истекла" }
-                403 -> detail.ifBlank { "Недоступно для этого пользователя" }
-                404 -> detail.ifBlank { "Не найдено" }
+                403 -> detail.ifBlank { "Недостаточно прав для этого действия" }
+                404 -> detail.ifBlank { "Запись не найдена" }
                 409 -> detail.ifBlank { "Действие конфликтует с текущим состоянием" }
                 413 -> detail.ifBlank { "Файл слишком большой" }
                 422 -> detail.ifBlank { "Проверьте введённые данные" }
-                429 -> detail.ifBlank { "Слишком много попыток. Попробуйте позже" }
+                429 -> detail.ifBlank { "Слишком много запросов. Повторите через минуту" }
                 else -> detail.ifBlank { "Ошибка сервера ($code)" }
             },
         )
@@ -2161,7 +2174,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 lastError = e
             }
         }
-        throw ApiException("Не удалось загрузить файл: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось загрузить файл: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     private fun requestBytes(path: String): ByteArray {
@@ -2222,7 +2235,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
             markCacheFallback()
             return cached
         }
-        throw ApiException("Не удалось скачать файл: ${lastError?.message ?: "ошибка сети"}")
+        throw ApiException("Не удалось скачать файл: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
     // ---------------------------------------------------------------------

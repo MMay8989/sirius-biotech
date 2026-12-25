@@ -166,15 +166,15 @@ fun defaultSummitPolls(): List<PollItemUi> = listOf(
     ),
     PollItemUi(
         id = "poll-bottleneck-2027",
-        title = "Главное узкое место при переходе биотех-проекта из доклиники в Phase I?",
+        title = "Главное узкое место при переходе биотех-проекта из доклиники в первую фазу клиники?",
         subtitle = "Трек «Партнёрства, клиника и регуляторика»",
         sessionTitle = "Зал №6 «Лиганд»",
         isLive = true,
         options = listOf(
-            PollOptionUi("opt-gmp", "Доступ к GMP-площадкам и масштабированию CDMO", 48),
-            PollOptionUi("opt-capital", "Нехватка венчурного капитала стадии Seed–Series A", 39),
-            PollOptionUi("opt-reg", "Регуляторная стратегия и досье CTD", 24),
-            PollOptionUi("opt-cro", "Сроки GLP-доклиники и биоаналитики", 19),
+            PollOptionUi("opt-gmp", "Доступ к производственным площадкам и масштабированию выпуска", 48),
+            PollOptionUi("opt-capital", "Нехватка венчурного капитала на ранних стадиях", 39),
+            PollOptionUi("opt-reg", "Регуляторная стратегия и регистрационное досье", 24),
+            PollOptionUi("opt-cro", "Сроки доклинических исследований и биоаналитики", 19),
         ),
     ),
     PollItemUi(

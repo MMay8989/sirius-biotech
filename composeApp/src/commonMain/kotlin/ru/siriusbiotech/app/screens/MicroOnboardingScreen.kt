@@ -115,10 +115,10 @@ enum class OnboardingPersonaOption(
     ),
     CRO_CDMO(
         id = "cro_cdmo",
-        titleRu = "CRO / CDMO",
+        titleRu = "Контрактные R&D и производство",
         titleEn = "CRO / CDMO",
-        hintRu = "Доклиника, клинические исследования и GMP",
-        hintEn = "Preclinical, clinical trials, and GMP",
+        hintRu = "Доклиника, клинические исследования и производство",
+        hintEn = "Preclinical, clinical trials, and manufacturing",
     ),
 }
 
@@ -181,30 +181,30 @@ private fun intentsForPersona(persona: OnboardingPersonaOption): List<Onboarding
     OnboardingPersonaOption.PHARMA_BD -> listOf(
         OnboardingChipOption("in_licensing", "Лицензирование разработок", "In-licensing & assets"),
         OnboardingChipOption("co_development", "Совместная разработка", "Co-development"),
-        OnboardingChipOption("seek_cro_cdmo", "Поиск CRO / CDMO", "Find CRO / CDMO"),
-        OnboardingChipOption("hiring", "Поиск специалистов", "Talent scouting"),
+        OnboardingChipOption("seek_cro_cdmo", "Поиск подрядчиков (R&D)", "Find CRO / CDMO"),
+        OnboardingChipOption("hiring", "Поиск специалистов (HR)", "Talent scouting"),
     )
     OnboardingPersonaOption.BIOTECH_STARTUP -> listOf(
         OnboardingChipOption("out_licensing", "Фарм-партнёрство", "Pharma partner"),
         OnboardingChipOption("seek_investment", "Привлечение инвестиций", "Fundraising"),
-        OnboardingChipOption("seek_cro_cdmo", "Поиск CRO / CDMO", "Find CRO / CDMO"),
-        OnboardingChipOption("hiring", "Поиск команды", "R&D hiring"),
+        OnboardingChipOption("seek_cro_cdmo", "Поиск подрядчиков (R&D)", "Find CRO / CDMO"),
+        OnboardingChipOption("hiring", "Поиск команды (HR)", "R&D hiring"),
     )
     OnboardingPersonaOption.INVESTOR_VC -> listOf(
-        OnboardingChipOption("provide_investment_early", "Ранние проекты (Seed – A)", "Early stage (Seed – A)"),
-        OnboardingChipOption("provide_investment_late", "Поздние стадии (B+)", "Late stage (Series B+)"),
+        OnboardingChipOption("provide_investment_early", "Ранние стадии проектов", "Early stage (Seed – A)"),
+        OnboardingChipOption("provide_investment_late", "Поздние стадии проектов", "Late stage (Series B+)"),
         OnboardingChipOption("co_development", "Соинвестиции", "Co-investment"),
         OnboardingChipOption("tech_transfer_ip", "Трансфер технологий", "Tech transfer"),
     )
     OnboardingPersonaOption.ACADEMIA_CAREER -> listOf(
         OnboardingChipOption("tech_transfer_ip", "Коммерциализация и патенты", "Tech transfer & IP"),
         OnboardingChipOption("co_development", "Гранты и R&D-проекты", "Grants & lab R&D"),
-        OnboardingChipOption("seek_job_internship", "Работа или стажировка", "Job or internship"),
+        OnboardingChipOption("seek_job_internship", "Работа или стажировка (HR)", "Job or internship"),
         OnboardingChipOption("mentorship", "Наставничество", "Mentorship"),
     )
     OnboardingPersonaOption.CRO_CDMO -> listOf(
-        OnboardingChipOption("offer_cro_preclinical", "Доклиника и КИ", "Preclinical & clinical CRO"),
-        OnboardingChipOption("offer_cdmo_gmp", "Производство GMP", "GMP / CDMO services"),
+        OnboardingChipOption("offer_cro_preclinical", "Доклиника и клинические исследования", "Preclinical & clinical CRO"),
+        OnboardingChipOption("offer_cdmo_gmp", "Контрактное производство", "Contract manufacturing"),
         OnboardingChipOption("offer_cro_cdmo", "Поиск заказчиков", "Find sponsors"),
         OnboardingChipOption("co_development", "Совместные пилоты", "Joint pilots"),
     )
@@ -216,14 +216,14 @@ private fun stagesForPersona(persona: OnboardingPersonaOption): List<OnboardingC
             OnboardingChipOption("student_phd", "Студент / Магистрант", "Student / MSc"),
             OnboardingChipOption("student_phd_cand", "Аспирант", "PhD Candidate"),
             OnboardingChipOption("postdoc_junior", "Постдок / Учёный", "Postdoc / Scientist"),
-            OnboardingChipOption("senior_pi", "Руководитель / TTO", "Lab Lead / PI / TTO"),
+            OnboardingChipOption("senior_pi", "Руководитель / трансфер технологий", "Lab Lead / Tech Transfer"),
         )
     } else {
         listOf(
-            OnboardingChipOption("discovery", "Discovery", "Discovery"),
+            OnboardingChipOption("discovery", "Поиск разработок (R&D)", "Discovery (R&D)"),
             OnboardingChipOption("preclinical_ind", "Доклиника", "Preclinical"),
             OnboardingChipOption("phase_1_2", "Клиника I–II", "Clinical Phase I–II"),
-            OnboardingChipOption("phase_3_gmp", "Фаза III и GMP", "Phase III & GMP"),
+            OnboardingChipOption("phase_3_gmp", "Фаза III и производство", "Phase III & Manufacturing"),
         )
     }
 
@@ -233,7 +233,7 @@ private val MODALITY_OPTIONS = listOf(
     OnboardingChipOption("cell_gene", "Клеточная и генная терапия", "Cell & gene therapy"),
     OnboardingChipOption("rna_lnp", "мРНК и доставка (LNP)", "mRNA & delivery"),
     OnboardingChipOption("diagnostics_ai", "Диагностика и биоинформатика", "Diagnostics & bioinformatics"),
-    OnboardingChipOption("gmp_cdmo", "Производство и GMP", "GMP manufacturing"),
+    OnboardingChipOption("gmp_cdmo", "Фармпроизводство", "Biomanufacturing"),
 )
 
 private val THERAPEUTIC_AREA_OPTIONS = listOf(

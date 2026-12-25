@@ -119,9 +119,9 @@ enum class BoothMeetingSpecialty(
     val title: String,
     val subtitle: String,
 ) {
-    BD("BD", "BD", "Лицензирование, коммерция, партнёрства"),
-    RD("R&D", "R&D", "Наука, технологии, совместные пилоты"),
-    GMP("GMP", "GMP", "Производство, CDMO, качество и QC"),
+    BD("BD", "BD", "Партнёрство, лицензирование, коммерция"),
+    RD("R&D", "R&D", "Наука, технологии, совместные исследования"),
+    HR("HR", "HR", "Поиск работы, стажировки, вакансии"),
 }
 
 data class PartnerBoothUi(
@@ -197,16 +197,16 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         name = "BioEngine",
         category = "Биотех и R&D",
         description = "Безсывороточные питательные среды и технологии культивирования клеток для биофармацевтического производства.",
-        tags = listOf("Питательные среды", "Культивирование", "Upstream"),
+        tags = listOf("Питательные среды", "Культивирование", "Биопроцессы"),
     ),
     PartnerBoothUi(
         id = "stand-14",
         boothNumber = 14,
         zoneId = "stand-14",
         name = "Озон фармацевтика / Мабскейл",
-        category = "Фарма и CDMO",
-        description = "Разработка и GMP-производство биотехнологических препаратов, моноклональных антител и биоаналогов.",
-        tags = listOf("mAbs", "Биосимиляры", "GMP"),
+        category = "Фарма и производство",
+        description = "Разработка и фармпроизводство биотехнологических препаратов, моноклональных антител и биоаналогов.",
+        tags = listOf("Антитела", "Биосимиляры", "Фармпроизводство"),
     ),
     PartnerBoothUi(
         id = "stand-15",
@@ -215,7 +215,7 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         name = "Физлабприбор",
         category = "Оборудование и реагенты",
         description = "Аналитические приборы, системы контроля качества и валидационные решения для фармацевтических лабораторий.",
-        tags = listOf("QC / QA", "Аналитика", "Приборы"),
+        tags = listOf("Контроль качества", "Аналитика", "Приборы"),
     ),
     PartnerBoothUi(
         id = "stand-16",
@@ -240,18 +240,18 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         boothNumber = 18,
         zoneId = "stand-18",
         name = "АстраЗенека",
-        category = "Фарма и CDMO",
+        category = "Фарма и производство",
         description = "Международная биофармацевтическая компания: онкология, биопрепараты, редкие заболевания и открытые инновации.",
-        tags = listOf("Онкология", "In-licensing", "Биопрепараты"),
+        tags = listOf("Онкология", "Лицензирование", "Биопрепараты"),
     ),
     PartnerBoothUi(
         id = "stand-19",
         boothNumber = 19,
         zoneId = "stand-19",
         name = "Генериум",
-        category = "Фарма и CDMO",
-        description = "Полный цикл разработки и GMP-выпуска оригинальных биотехнологических, клеточных и орфанных препаратов.",
-        tags = listOf("Орфанные", "Клеточная терапия", "GMP"),
+        category = "Фарма и производство",
+        description = "Полный цикл разработки и промышленного выпуска оригинальных биотехнологических, клеточных и орфанных препаратов.",
+        tags = listOf("Орфанные", "Клеточная терапия", "Производство"),
     ),
     PartnerBoothUi(
         id = "stand-20",
@@ -267,9 +267,9 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         boothNumber = 21,
         zoneId = "stand-21",
         name = "НИИ ХимРар",
-        category = "CRO и наука",
-        description = "Контрактные доклинические исследования, медицинская химия, DMPK и разработка инновационных лекарств.",
-        tags = listOf("Доклиника", "Медхимия", "CRO"),
+        category = "Исследования и наука",
+        description = "Контрактные доклинические исследования, медицинская химия, фармакокинетика и разработка инновационных лекарств.",
+        tags = listOf("Доклиника", "Медхимия", "Контрактные исследования"),
     ),
     PartnerBoothUi(
         id = "stand-22",
@@ -285,9 +285,9 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         boothNumber = 23,
         zoneId = "stand-23",
         name = "Владисарт",
-        category = "Фарма и CDMO",
-        description = "Мембранная фильтрация, тангенциальная очистка и технологические узлы для downstream-биопроцессов.",
-        tags = listOf("Фильтрация", "Downstream", "GMP"),
+        category = "Фарма и производство",
+        description = "Мембранная фильтрация, тангенциальная очистка и технологические узлы для процессов очистки и фильтрации.",
+        tags = listOf("Фильтрация", "Очистка и фильтрация", "Производство"),
     ),
     PartnerBoothUi(
         id = "stand-24",
@@ -296,14 +296,14 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         name = "Биолабмикс",
         category = "Биотех и R&D",
         description = "Ферменты, наборы для ПЦР, синтеза мРНК, выделения нуклеиновых кислот и молекулярной диагностики.",
-        tags = listOf("мРНК", "Ферменты", "ПЦР / IVD"),
+        tags = listOf("мРНК", "Ферменты", "ПЦР и диагностика"),
     ),
     PartnerBoothUi(
         id = "stand-25",
         boothNumber = 25,
         zoneId = "stand-25",
         name = "Компания Пущинские Лаборатории",
-        category = "CRO и наука",
+        category = "Исследования и наука",
         description = "Научно-производственные лабораторные комплексы, аналитические сервисы и биореагенты.",
         tags = listOf("R&D-сервис", "Аналитика", "Биореагенты"),
     ),
@@ -331,17 +331,17 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         zoneId = "stand-28",
         name = "Техноинфо",
         category = "Оборудование и реагенты",
-        description = "Хроматография, масс-спектрометрия (LC-MS/MS) и аналитические комплексы для фармы и науки.",
-        tags = listOf("Хроматография", "LC-MS/MS", "Контроль качества"),
+        description = "Хроматография, масс-спектрометрия и аналитические комплексы для фармы и науки.",
+        tags = listOf("Хроматография", "Масс-спектрометрия", "Контроль качества"),
     ),
     PartnerBoothUi(
         id = "stand-29",
         boothNumber = 29,
         zoneId = "stand-29",
         name = "Фармасирвис",
-        category = "CRO и наука",
-        description = "Контрактный фарм-сервис, регуляторное сопровождение, досье CTD и управление клиническими проектами.",
-        tags = listOf("Регуляторика", "CTD", "КИ / CRO"),
+        category = "Исследования и наука",
+        description = "Контрактный фарм-сервис, регуляторное сопровождение, регистрационные досье и управление клиническими проектами.",
+        tags = listOf("Регуляторика", "Регистрация препаратов", "Клинические исследования"),
     ),
     PartnerBoothUi(
         id = "stand-30",
@@ -349,8 +349,8 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
         zoneId = "stand-30",
         name = "БМК Групп",
         category = "Оборудование и реагенты",
-        description = "Проектирование, оснащение и инженерная инфраструктура биомедицинских и GMP-объектов.",
-        tags = listOf("Инфраструктура", "GMP-объекты", "Оснащение"),
+        description = "Проектирование, оснащение и инженерная инфраструктура биомедицинских и чистых производств.",
+        tags = listOf("Инфраструктура", "Чистые производства", "Оснащение"),
     ),
     PartnerBoothUi(
         id = "stand-31",
@@ -365,10 +365,10 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
 )
 
 private val PARTNER_CATEGORIES: List<String> = listOf(
-    "Фарма и CDMO",
+    "Фарма и производство",
     "Биотех и R&D",
     "Оборудование и реагенты",
-    "CRO и наука",
+    "Исследования и наука",
     "Медиа",
 )
 
@@ -1431,7 +1431,7 @@ fun BoothMeetingBookingSheet(
                             text = when (spec) {
                                 BoothMeetingSpecialty.BD -> "Сделки"
                                 BoothMeetingSpecialty.RD -> "Наука"
-                                BoothMeetingSpecialty.GMP -> "Завод"
+                                BoothMeetingSpecialty.HR -> "Карьера"
                             },
                             size = 11.sp,
                             lineHeight = 14.sp,
@@ -1506,7 +1506,7 @@ fun BoothMeetingBookingSheet(
                 label = "Тема встречи (необязательно)",
                 value = note,
                 onValueChange = { note = it.take(180) },
-                placeholder = "Например: пилот по LNP или GMP",
+                placeholder = "Например: совместный R&D-пилот или вакансии",
                 singleLine = false,
             )
 

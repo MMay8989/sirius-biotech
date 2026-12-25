@@ -32,7 +32,7 @@ const sections = {
   ratings: ['Оценки', 'Отзывы участников о сессиях программы.'],
   reports: ['Жалобы', 'Обращения по модерации контента и профилей участников.'],
   recovery: ['Участники', 'Помощь со входом'],
-  polls: ['Опросы (Polls)', 'Активные опросы участников, распределение голосов и публикация новых опросов.'],
+  polls: ['Опросы', 'Активные опросы участников, распределение голосов и публикация новых опросов.'],
   exhibitors: ['Партнёры (Стенды 9–31)', 'Все 23 экспонента «Сириус.Биотех 2027»: стенды, категории, представители и бронирования.'],
   map: ['Карта площадки', 'Гибкий редактор 2-го этажа НТУ «Сириус»: перекрытия коридоров, точки, стенды и скрытые зоны.'],
   components: ['Компоненты саммита', 'Управление флагами функций и модулями платформы в реальном времени.'],
@@ -141,28 +141,50 @@ const AUDIT_TARGET_LABELS = {
 const EXHIBITOR_CATEGORIES = {
   pharma: 'Фармацевтика',
   biotech: 'Биотех',
-  cro_cdmo: 'CRO / CDMO',
+  cro_cdmo: 'Исследования и наука',
   equipment: 'Оборудование',
   reagents: 'Реагенты',
   media: 'Медиа'
 };
 
 const EXHIBITOR_TIERS = {
-  platinum: 'Platinum',
-  gold: 'Gold',
-  silver: 'Silver',
-  standard: 'Standard',
-  media: 'Media'
+  platinum: 'Платиновый',
+  gold: 'Золотой',
+  silver: 'Серебряный',
+  standard: 'Стандартный',
+  media: 'Медиа'
+};
+
+const MODALITY_LABELS = {
+  small_molecules: 'Малые молекулы',
+  biologics: 'Биопрепараты и антитела',
+  biologics_mab_adc: 'Антитела, ADC и биопрепараты',
+  cell_gene_therapy: 'Генная и клеточная терапия',
+  rna_mrna: 'мРНК-технологии',
+  rna_mrna_lnp: 'мРНК и LNP-доставка',
+  diagnostics_ai: 'Диагностика и AI',
+  diagnostics_ai_bio: 'Диагностика, биомаркеры и AI',
+  gmp_manufacturing: 'Фармпроизводство и контроль качества',
+  gmp_cdmo_analytical: 'Доклиника, биоаналитика и производство'
+};
+
+const THERAPEUTIC_AREA_LABELS = {
+  oncology: 'Онкология',
+  immunology: 'Иммунология и вакцины',
+  cns_neuro: 'ЦНС и нейронауки',
+  rare_orphan: 'Орфанные заболевания',
+  metabolic_infectious: 'Метаболизм и инфекции',
+  platform_agnostic: 'Платформенные технологии'
 };
 
 const PRIMARY_FEATURE_FLAGS = [
-  {key: 'polls', title: 'Опросы (Polls)', description: 'Интерактивные опросы участников и распределение голосов в реальном времени.'},
+  {key: 'polls', title: 'Опросы', description: 'Интерактивные опросы участников и распределение голосов в реальном времени.'},
   {key: 'partners', title: 'Партнёры и стенды 9–31', description: 'Каталог 23 экспонентов и бронирование 15-минутных слотов со специалистами.'},
-  {key: 'qr', title: 'QR-бейдж и сканирование', description: 'Ротируемый HMAC QR-бейдж, обмен контактами и чек-ин встреч.'},
-  {key: 'recsys', title: 'Рекомендации (RecSys)', description: 'Персональный подбор контактов и сессий по профилю и научным интересам.'},
+  {key: 'qr', title: 'QR-бейдж и сканирование', description: 'Ротируемый QR-бейдж, обмен контактами и чек-ин встреч.'},
+  {key: 'recsys', title: 'Рекомендации', description: 'Персональный подбор контактов и сессий по профилю и научным интересам.'},
   {key: 'floor2_map', title: 'Карта 2-го этажа', description: 'Интерактивный план залов, зоны партнёринга и стендов 9–31.'},
   {key: 'dark_mode', title: 'Тёмная тема', description: 'Поддержка переключения светлой и тёмной темы интерфейса.'},
-  {key: 'i18n', title: 'Мультиязычность (i18n)', description: 'Переключение языка интерфейса (RU / EN) для участников саммита.'}
+  {key: 'i18n', title: 'Языки интерфейса', description: 'Переключение языка интерфейса (русский / английский) для участников саммита.'}
 ];
 
 const BASE_COMPONENT_TITLES = {
@@ -1103,11 +1125,11 @@ function getSecondaryFilterConfig(section, sourceItems = []) {
       label: 'Уровень',
       options: [
         ['', 'Все уровни'],
-        ['platinum', 'Platinum'],
-        ['gold', 'Gold'],
-        ['silver', 'Silver'],
-        ['standard', 'Standard'],
-        ['media', 'Media']
+        ['platinum', 'Платиновый'],
+        ['gold', 'Золотой'],
+        ['silver', 'Серебряный'],
+        ['standard', 'Стандартный'],
+        ['media', 'Медиа']
       ]
     };
   }
@@ -1412,6 +1434,18 @@ function buildExhibitorRepsBlock(item, openPartners) {
   return wrap;
 }
 
+function buildExhibitorTaxonomyChips(item) {
+  const labelsList = [
+    ...(Array.isArray(item.modalities) ? item.modalities.map(m => MODALITY_LABELS[m] || m) : []),
+    ...(Array.isArray(item.therapeutic_areas) ? item.therapeutic_areas.map(t => THERAPEUTIC_AREA_LABELS[t] || t) : [])
+  ].filter(Boolean);
+  const unique = [...new Set(labelsList)];
+  if (!unique.length) return null;
+  const chips = el('div', undefined, 'specialty-chips');
+  unique.forEach(text => chips.append(el('span', text, 'specialty-chip')));
+  return chips;
+}
+
 function buildExhibitorsTable(items, openPartners) {
   const wrap = el('div', undefined, 'table-wrap');
   const table = el('table', undefined, 'admin-table exhibitors-table');
@@ -1432,6 +1466,8 @@ function buildExhibitorsTable(items, openPartners) {
     if (item.tier) nameRow.append(el('span', EXHIBITOR_TIERS[item.tier] || item.tier, 'badge tier-' + item.tier));
     nameTd.append(nameRow);
     if (item.description) nameTd.append(el('p', item.description, 'partner-desc'));
+    const taxChips = buildExhibitorTaxonomyChips(item);
+    if (taxChips) nameTd.append(taxChips);
     if (item.website && /^https?:\/\//i.test(item.website)) {
       const link = el('a', item.website.replace(/^https?:\/\//i, ''), 'partner-link');
       link.href = item.website;
@@ -1473,6 +1509,8 @@ function buildExhibitorCard(item, openPartners) {
   body.append(el('h2', item.name));
   if (item.floor2_place_id) body.append(el('span', item.floor2_place_id, 'booth-place-id'));
   if (item.description) body.append(el('p', item.description, 'partner-desc'));
+  const taxChips = buildExhibitorTaxonomyChips(item);
+  if (taxChips) body.append(taxChips);
   if (item.website && /^https?:\/\//i.test(item.website)) {
     const link = el('a', item.website.replace(/^https?:\/\//i, ''), 'partner-link');
     link.href = item.website;
@@ -1501,7 +1539,7 @@ function classifyExhibitorGroup(item, groupBy) {
   if (groupBy === 'tier') {
     const tierOrder = {platinum: 0, gold: 1, silver: 2, standard: 3, media: 4};
     const key = String(item.tier || 'standard').toLowerCase();
-    return {key, title: EXHIBITOR_TIERS[key] || item.tier || 'Standard', order: tierOrder[key] ?? 9};
+    return {key, title: EXHIBITOR_TIERS[key] || item.tier || 'Стандартный', order: tierOrder[key] ?? 9};
   }
   if (groupBy === 'booth') {
     const num = Number(item.booth_number);
@@ -1523,6 +1561,7 @@ function renderExhibitors() {
     if (tierFilter && String(item.tier || '').toLowerCase() !== tierFilter) return false;
     if (!query) return true;
     const catLabel = EXHIBITOR_CATEGORIES[item.category] || item.category;
+    const tierLabel = EXHIBITOR_TIERS[item.tier] || item.tier;
     const hay = [
       String(item.booth_number),
       'стенд ' + item.booth_number,
@@ -1532,8 +1571,12 @@ function renderExhibitors() {
       item.category,
       catLabel,
       item.tier,
+      tierLabel,
       item.description,
       ...(item.modalities || []),
+      ...(item.modalities || []).map(m => MODALITY_LABELS[m] || m),
+      ...(item.therapeutic_areas || []),
+      ...(item.therapeutic_areas || []).map(t => THERAPEUTIC_AREA_LABELS[t] || t),
       ...(item.offering_tags || []),
       ...(item.seeking_tags || []),
       ...(item.reps || []).flatMap(r => [r.name, r.title, r.specialty])

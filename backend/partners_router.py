@@ -27,6 +27,7 @@ _CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SPECIALTY_EXACT_TOKENS: dict[str, tuple[str, ...]] = {
     "BD": ("bd", "b&d"),
     "R&D": ("r&d", "rnd", "rd", "lab"),
+    "HR": ("hr",),
     "GMP": ("gmp", "glp", "qc", "qa", "cdmo", "cmo"),
 }
 
@@ -74,6 +75,20 @@ _SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "мрнк",
         "рнк",
     ),
+    "HR": (
+        "career",
+        "job",
+        "intern",
+        "vacancy",
+        "hiring",
+        "карьер",
+        "ваканс",
+        "стажиров",
+        "работ",
+        "найм",
+        "резюме",
+        "талант",
+    ),
     "GMP": (
         "manufactur",
         "production",
@@ -96,14 +111,14 @@ _SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
 
 
 def _make_reps(booth_number: int, company_short: str, names: tuple[str, str, str, str, str, str]) -> list[dict]:
-    """Build 6 Shared Booth Profile representatives (2 BD, 2 R&D, 2 GMP) for Skill-Based Round-Robin."""
+    """Build 6 Shared Booth Profile representatives (2 BD, 2 R&D, 2 HR) for Skill-Based Round-Robin."""
     specs = (
         ("bd-1", names[0], "Руководитель по развитию бизнеса (BD)", "BD"),
         ("bd-2", names[1], "Менеджер по партнёрингу и лицензированию (BD)", "BD"),
         ("rd-1", names[2], "Директор по научным разработкам (R&D)", "R&D"),
         ("rd-2", names[3], "Ведущий научный эксперт (R&D)", "R&D"),
-        ("gmp-1", names[4], "Директор по GMP-производству и качеству (GMP)", "GMP"),
-        ("gmp-2", names[5], "Инженер по валидации и масштабированию (GMP)", "GMP"),
+        ("hr-1", names[4], "Руководитель направления HR и карьеры (HR)", "HR"),
+        ("hr-2", names[5], "Менеджер по подбору и стажировкам (HR)", "HR"),
     )
     return [
         {
@@ -125,12 +140,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 9,
         "floor2_place_id": "booth_9",
         "map_zone_id": "stand-9",
-        "description": "Крупнейший поставщик химических реактивов, растворителей высокой чистоты, фармсубстанций и аналитического оборудования для R&D и GMP-лабораторий.",
+        "description": "Крупнейший поставщик химических реактивов, растворителей высокой чистоты, фармсубстанций и аналитического оборудования для R&D и фармацевтических лабораторий.",
         "website": "https://chimmed.ru",
         "modalities": ["small_molecules", "biologics", "gmp_manufacturing"],
         "therapeutic_areas": ["platform_agnostic", "oncology"],
         "seeking_tags": ["R&D лаборатории", "Фармпроизводители", "Центры доклиники"],
-        "offering_tags": ["Реактивы HPLC/LC-MS", "Фармсубстанции", "Лабораторное оборудование", "Оснащение GMP"],
+        "offering_tags": ["Реактивы для хроматографии и масс-спектрометрии", "Фармсубстанции", "Лабораторное оборудование", "Оснащение фармпроизводства"],
         "reps": _make_reps(9, "ТД ХИММЕД", (
             "Андрей Соколов", "Марина Волкова", "Дмитрий Кузнецов", "Елена Орлова", "Сергей Морозов", "Ольга Лебедева",
         )),
@@ -143,12 +158,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 10,
         "floor2_place_id": "booth_10",
         "map_zone_id": "stand-10",
-        "description": "Технологические решения для биофармацевтических производств: биореакторы, single-use системы, хроматографические линии и инжиниринг чистых помещений.",
+        "description": "Технологические решения для биофармацевтических производств: биореакторы, одноразовые системы, хроматографические линии и инжиниринг чистых помещений.",
         "website": "https://eminence-biotech.example",
         "modalities": ["biologics", "cell_gene_therapy", "gmp_manufacturing"],
         "therapeutic_areas": ["platform_agnostic"],
-        "seeking_tags": ["Биофарм-производители", "CDMO площадки", "Масштабирование биопроцессов"],
-        "offering_tags": ["Биореакторы", "Single-use системы", "Хроматография", "Чистые помещения"],
+        "seeking_tags": ["Биофарм-производители", "Контрактные производства", "Масштабирование биопроцессов"],
+        "offering_tags": ["Биореакторы", "Одноразовые системы", "Хроматография", "Чистые помещения"],
         "reps": _make_reps(10, "Eminence", (
             "Игорь Белов", "Анна Ковалёва", "Павел Смирнов", "Наталья Зимина", "Виктор Фёдоров", "Татьяна Громова",
         )),
@@ -161,12 +176,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 11,
         "floor2_place_id": "booth_11",
         "map_zone_id": "stand-11",
-        "description": "Комплексное оснащение молекулярно-биологических, генетических и клеточных лабораторий: реагенты, NGS/ПЦР-платформы, пластик и сервис.",
+        "description": "Комплексное оснащение молекулярно-биологических, генетических и клеточных лабораторий: реагенты, платформы секвенирования и ПЦР, пластик и сервис.",
         "website": "https://helicon.ru",
         "modalities": ["cell_gene_therapy", "rna_mrna", "diagnostics_ai"],
         "therapeutic_areas": ["oncology", "rare_orphan", "platform_agnostic"],
         "seeking_tags": ["Генетические лаборатории", "Биотех-стартапы", "Научные центры"],
-        "offering_tags": ["Реагенты молекулярной биологии", "Секвенирование NGS", "Оборудование клеточных культур", "Сервис"],
+        "offering_tags": ["Реагенты молекулярной биологии", "Секвенирование и ПЦР", "Оборудование клеточных культур", "Сервис"],
         "reps": _make_reps(11, "Компания Хеликон", (
             "Максим Петров", "Екатерина Новикова", "Алексей Тихонов", "Юлия Романова", "Константин Егоров", "Ирина Захарова",
         )),
@@ -179,12 +194,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 12,
         "floor2_place_id": "booth_12",
         "map_zone_id": "stand-12",
-        "description": "Поставщик научного, лабораторного и биотехнологического оборудования, реагентов и расходных материалов для биофармацевтики и QC-лабораторий.",
+        "description": "Поставщик научного, лабораторного и биотехнологического оборудования, реагентов и расходных материалов для биофармацевтики и лабораторий контроля качества.",
         "website": "https://dia-m.ru",
         "modalities": ["biologics", "small_molecules", "diagnostics_ai", "gmp_manufacturing"],
         "therapeutic_areas": ["platform_agnostic", "immunology"],
-        "seeking_tags": ["Контроль качества QC", "Биотех R&D", "Университетские лаборатории"],
-        "offering_tags": ["Аналитическое оборудование", "Биореакторы и шейкеры", "Расходные материалы", "Валидация IQ/OQ"],
+        "seeking_tags": ["Контроль качества", "Биотех R&D", "Университетские лаборатории"],
+        "offering_tags": ["Аналитическое оборудование", "Биореакторы и шейкеры", "Расходные материалы", "Валидация оборудования"],
         "reps": _make_reps(12, "ДИАЭМ", (
             "Владимир Зайцев", "Светлана Мельникова", "Артём Киселёв", "Дарья Павлова", "Роман Васильев", "Ксения Никитина",
         )),
@@ -197,12 +212,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 13,
         "floor2_place_id": "booth_13",
         "map_zone_id": "stand-13",
-        "description": "Разработчик химически определённых бессывороточных питательных сред, фидов и решений для культивирования CHO/HEK293 и производства вирусных векторов.",
+        "description": "Разработчик химически определённых бессывороточных питательных сред, добавок и решений для культивирования клеточных линий и производства вирусных векторов.",
         "website": "https://bioengine-biotech.example",
         "modalities": ["biologics", "cell_gene_therapy", "gmp_manufacturing"],
         "therapeutic_areas": ["oncology", "rare_orphan", "platform_agnostic"],
-        "seeking_tags": ["Разработчики mAbs и ADC", "Производители AAV/LVV", "CDMO партнёры"],
-        "offering_tags": ["Среды CHO/HEK293", "Оптимизация апстрим-процессов", "Кастомные фиды GMP"],
+        "seeking_tags": ["Разработчики моноклональных антител и ADC", "Производители вирусных векторов (AAV)", "Производственные партнёры"],
+        "offering_tags": ["Среды для клеточных культур", "Оптимизация процессов культивирования", "Индивидуальные среды для фармпроизводства"],
         "reps": _make_reps(13, "BioEngine", (
             "Денис Поляков", "Алиса Комарова", "Николай Виноградов", "Вера Богданова", "Григорий Макаров", "Софья Ильина",
         )),
@@ -215,12 +230,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 14,
         "floor2_place_id": "booth_14",
         "map_zone_id": "stand-14",
-        "description": "Фармацевтическая группа полного цикла и биотехнологическая компания «Мабскейл»: R&D, доклиника, клинические исследования и GMP-производство mAbs и биосимиляров.",
+        "description": "Фармацевтическая группа полного цикла и биотехнологическая компания «Мабскейл»: R&D, доклиника, клинические исследования и фармпроизводство моноклональных антител и биосимиляров.",
         "website": "https://ozonpharm.ru",
         "modalities": ["biologics", "small_molecules", "gmp_manufacturing"],
         "therapeutic_areas": ["oncology", "immunology", "metabolic_infectious"],
-        "seeking_tags": ["In-licensing биопрепаратов", "Со-разработка mAbs/ADC", "Доклинические активы"],
-        "offering_tags": ["Полный цикл mAbs", "GMP-производство биосимиляров", "КИ и регистрация в РФ/ЕАЭС"],
+        "seeking_tags": ["Лицензирование биопрепаратов", "Совместная разработка моноклональных антител и ADC", "Доклинические разработки"],
+        "offering_tags": ["Полный цикл моноклональных антител", "Фармпроизводство биосимиляров", "Клинические исследования и регистрация в РФ/ЕАЭС"],
         "reps": _make_reps(14, "Озон фармацевтика / Мабскейл", (
             "Александр Гусев", "Виктория Тимофеева", "Евгений Крылов", "Полина Фролова", "Михаил Калинин", "Надежда Антонова",
         )),
@@ -233,12 +248,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 15,
         "floor2_place_id": "booth_15",
         "map_zone_id": "stand-15",
-        "description": "Поставщик систем стерилизующей фильтрации, хроматографии, тангенциальной фильтрации (TFF) и микробиологического контроля для фармацевтических площадок.",
+        "description": "Поставщик систем стерилизующей фильтрации, хроматографии, тангенциальной фильтрации и микробиологического контроля для фармацевтических площадок.",
         "website": "https://fizlabpribor.ru",
         "modalities": ["biologics", "gmp_manufacturing", "small_molecules"],
         "therapeutic_areas": ["platform_agnostic"],
-        "seeking_tags": ["Отделы микробиологии и QC", "Производственные площадки GMP"],
-        "offering_tags": ["Стерилизующая фильтрация", "Мембранные технологии TFF", "Микробиологический мониторинг"],
+        "seeking_tags": ["Отделы микробиологии и контроля качества", "Фармацевтические производства"],
+        "offering_tags": ["Стерилизующая фильтрация", "Тангенциальная мембранная фильтрация", "Микробиологический мониторинг"],
         "reps": _make_reps(15, "Физлабприбор", (
             "Олег Степанов", "Людмила Давыдова", "Илья Герасимов", "Мария Савельева", "Антон Власов", "Галина Жукова",
         )),
@@ -251,12 +266,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 16,
         "floor2_place_id": "booth_16",
         "map_zone_id": "stand-16",
-        "description": "Инженерные решения для стерильного розлива (Fill-Finish), первичной упаковки, укупорочных систем и квалификации фармацевтического оборудования.",
+        "description": "Инженерные решения для стерильного розлива, первичной упаковки, укупорочных систем и квалификации фармацевтического оборудования.",
         "website": "https://lakopa.example",
         "modalities": ["gmp_manufacturing", "biologics", "small_molecules"],
         "therapeutic_areas": ["platform_agnostic"],
-        "seeking_tags": ["Производители инъекционных форм", "Фармзаводы и CDMO"],
-        "offering_tags": ["Стерильный Fill-Finish", "Укупорочные материалы", "Квалификация оборудования"],
+        "seeking_tags": ["Производители инъекционных форм", "Фармзаводы и контрактные производства"],
+        "offering_tags": ["Стерильный розлив и фасовка", "Укупорочные материалы", "Квалификация оборудования"],
         "reps": _make_reps(16, "Лакопа", (
             "Станислав Ершов", "Оксана Баранова", "Кирилл Мартынов", "Евгения Соловьёва", "Юрий Титов", "Лариса Кузьмина",
         )),
@@ -273,7 +288,7 @@ SEED_PARTNERS: list[dict] = [
         "website": "https://artbiolent.example",
         "modalities": ["cell_gene_therapy", "rna_mrna"],
         "therapeutic_areas": ["oncology", "rare_orphan", "immunology"],
-        "seeking_tags": ["Клинические центры CAR-T", "Инвестиции и co-development", "Группы генной терапии"],
+        "seeking_tags": ["Клинические центры CAR-T", "Инвестиции и совместная разработка", "Группы генной терапии"],
         "offering_tags": ["Лентивирусные векторы", "Клеточные линии", "Аналитика титра и безопасности"],
         "reps": _make_reps(17, "Артбиолент", (
             "Георгий Лазарев", "Кристина Денисова", "Тимур Воронов", "Алёна Никифорова", "Валерий Медведев", "Диана Тарасова",
@@ -291,7 +306,7 @@ SEED_PARTNERS: list[dict] = [
         "website": "https://astrazeneca.ru",
         "modalities": ["biologics", "small_molecules", "cell_gene_therapy", "rna_mrna"],
         "therapeutic_areas": ["oncology", "rare_orphan", "immunology", "metabolic_infectious"],
-        "seeking_tags": ["In-licensing инновационных активов", "Биомаркеры и трансляционная медицина", "Клинические исследования"],
+        "seeking_tags": ["Лицензирование инновационных разработок", "Биомаркеры и трансляционная медицина", "Клинические исследования"],
         "offering_tags": ["Глобальный партнёринг R&D", "Совместные научные программы", "Менторство стартапов", "Локализация"],
         "reps": _make_reps(18, "АстраЗенека", (
             "Елена Короткова", "Сергей Чернов", "Анна Миронова", "Алексей Кудрявцев", "Дмитрий Сидоров", "Мария Филатова",
@@ -305,12 +320,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 19,
         "floor2_place_id": "booth_19",
         "map_zone_id": "stand-19",
-        "description": "Лидер российской биофармацевтики: полный цикл разработки и GMP-производства оригинальных биопрепаратов, средств для орфанных заболеваний, клеточной и генной терапии.",
+        "description": "Лидер российской биофармацевтики: полный цикл разработки и фармпроизводства оригинальных биопрепаратов, средств для орфанных заболеваний, клеточной и генной терапии.",
         "website": "https://generium.ru",
         "modalities": ["biologics", "cell_gene_therapy", "gmp_manufacturing"],
         "therapeutic_areas": ["rare_orphan", "oncology", "immunology", "cns_neuro"],
         "seeking_tags": ["Доклинические и клинические кандидаты", "Генная и клеточная терапия", "Трансфер из вузов"],
-        "offering_tags": ["Полный цикл R&D и GMP", "Доклинические и клинические исследования", "In-licensing и co-development"],
+        "offering_tags": ["Полный цикл R&D и фармпроизводства", "Доклинические и клинические исследования", "Лицензирование и совместная разработка"],
         "reps": _make_reps(19, "Генериум", (
             "Иван Попов", "Ольга Семёнова", "Никита Алексеев", "Татьяна Маслова", "Вадим Андреев", "Екатерина Беляева",
         )),
@@ -341,12 +356,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 21,
         "floor2_place_id": "booth_21",
         "map_zone_id": "stand-21",
-        "description": "Интегрированный исследовательский центр: контрактная медицинская химия, скрининг, ADME/Tox, GLP-доклиника и масштабирование технологий синтеза АФС.",
+        "description": "Интегрированный исследовательский центр: контрактная медицинская химия, скрининг, фармакокинетика и токсикология, доклинические исследования и масштабирование технологий синтеза АФС.",
         "website": "https://chemrar.ru",
         "modalities": ["small_molecules", "biologics", "rna_mrna", "diagnostics_ai"],
         "therapeutic_areas": ["oncology", "cns_neuro", "metabolic_infectious", "immunology"],
-        "seeking_tags": ["Биотех-стартапы и фармзаказчики", "Co-development малых молекул", "Грантовые консорциумы"],
-        "offering_tags": ["Медицинская химия и синтез", "ADME/Tox и фармакокинетика", "GLP-доклиника", "Масштабирование АФС"],
+        "seeking_tags": ["Биотех-стартапы и фармзаказчики", "Совместная разработка малых молекул", "Грантовые консорциумы"],
+        "offering_tags": ["Медицинская химия и синтез", "Фармакокинетика и токсикология", "Доклинические исследования", "Масштабирование АФС"],
         "reps": _make_reps(21, "НИИ ХимРар", (
             "Роман Иващенко", "Наталья Григорьева", "Владислав Логинов", "Ирина Шевченко", "Аркадий Пономарёв", "Елена Яковлева",
         )),
@@ -363,7 +378,7 @@ SEED_PARTNERS: list[dict] = [
         "website": "https://biomirix.example",
         "modalities": ["diagnostics_ai", "rna_mrna", "biologics"],
         "therapeutic_areas": ["oncology", "immunology", "rare_orphan"],
-        "seeking_tags": ["Фармпартнёры для валидации мишеней", "Инвесторы Seed/Series A", "Клинические биобанки"],
+        "seeking_tags": ["Фармпартнёры для валидации мишеней", "Венчурные инвесторы ранних стадий", "Клинические биобанки"],
         "offering_tags": ["Мультиомиксный поиск мишеней", "AI-дизайн антител и пептидов", "Биоинформатика"],
         "reps": _make_reps(22, "Биомирикс", (
             "Леонид Сафонов", "Вероника Ефимова", "Степан Крылов", "Александра Кулакова", "Борис Федотов", "Маргарита Колесникова",
@@ -377,12 +392,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 23,
         "floor2_place_id": "booth_23",
         "map_zone_id": "stand-23",
-        "description": "Российский производитель мембранных фильтров, капсул и кассет тангенциальной фильтрации (TFF) для биофармацевтики, вакцинного и LNP-производства.",
+        "description": "Российский производитель мембранных фильтров, капсул и кассет тангенциальной фильтрации для биофармацевтики, вакцинного и LNP-производства.",
         "website": "https://vladisart.ru",
         "modalities": ["gmp_manufacturing", "biologics", "rna_mrna"],
         "therapeutic_areas": ["platform_agnostic", "metabolic_infectious"],
-        "seeking_tags": ["Биофармзаводы", "Производители вакцин и LNP", "CDMO площадки"],
-        "offering_tags": ["Капсульные и патронные фильтры", "Кассеты TFF", "Валидация фильтрации по GMP"],
+        "seeking_tags": ["Биофармзаводы", "Производители вакцин и LNP", "Контрактные производства"],
+        "offering_tags": ["Капсульные и патронные фильтры", "Кассеты тангенциальной фильтрации", "Валидация фильтрации для фармпроизводства"],
         "reps": _make_reps(23, "Владисарт", (
             "Вячеслав Сорокин", "Елена Коновалова", "Глеб Артемьев", "Нина Русакова", "Олег Быков", "Светлана Максимова",
         )),
@@ -395,12 +410,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 24,
         "floor2_place_id": "booth_24",
         "map_zone_id": "stand-24",
-        "description": "Отечественный производитель ферментов, модифицированных нуклеотидов, кэп-аналогов для IVT мРНК, наборов ПЦР/NGS и реагентов для редактирования генома.",
+        "description": "Отечественный производитель ферментов, модифицированных нуклеотидов, кэп-аналогов для синтеза мРНК, наборов для ПЦР и секвенирования, а также реагентов для редактирования генома.",
         "website": "https://biolabmix.ru",
         "modalities": ["rna_mrna", "cell_gene_therapy", "diagnostics_ai"],
         "therapeutic_areas": ["platform_agnostic", "oncology", "metabolic_infectious"],
         "seeking_tags": ["Разработчики мРНК-препаратов", "Диагностические компании", "Научные институты"],
-        "offering_tags": ["Ферменты и кэпы для мРНК", "Модифицированные нуклеотиды", "Наборы ПЦР/LAMP/NGS", "Кастомные ферменты"],
+        "offering_tags": ["Ферменты и кэпы для мРНК", "Модифицированные нуклеотиды", "Наборы для ПЦР и секвенирования", "Индивидуальный синтез ферментов"],
         "reps": _make_reps(24, "Биолабмикс", (
             "Виталий Тарасов", "Олеся Моисеева", "Сергей Корнилов", "Анна Суханова", "Дмитрий Осипов", "Екатерина Зуева",
         )),
@@ -417,8 +432,8 @@ SEED_PARTNERS: list[dict] = [
         "website": "https://pushchinolab.example",
         "modalities": ["biologics", "cell_gene_therapy", "small_molecules"],
         "therapeutic_areas": ["oncology", "immunology", "rare_orphan"],
-        "seeking_tags": ["Заказчики доклиники и биоаналитики", "Стартапы Discovery/Preclinical"],
-        "offering_tags": ["Штаммы-продуценты", "Биоаналитика и иммуногенность", "Доклинические модели in vivo / in vitro"],
+        "seeking_tags": ["Заказчики доклиники и биоаналитики", "Стартапы на ранних и доклинических стадиях"],
+        "offering_tags": ["Штаммы-продуценты", "Биоаналитика и иммуногенность", "Доклинические клеточные и животные модели"],
         "reps": _make_reps(25, "Пущинские Лаборатории", (
             "Евгений Трофимов", "Марина Гуляева", "Андрей Стрелков", "Ольга Воробьёва", "Павел Харитонов", "Юлия Климова",
         )),
@@ -436,7 +451,7 @@ SEED_PARTNERS: list[dict] = [
         "modalities": ["cell_gene_therapy", "biologics", "diagnostics_ai"],
         "therapeutic_areas": ["immunology", "oncology", "platform_agnostic"],
         "seeking_tags": ["Лаборатории клеточной терапии", "Иммунологические R&D-группы"],
-        "offering_tags": ["Цитокины и факторы роста", "Антитела для цитометрии и ELISA", "Питательные среды"],
+        "offering_tags": ["Цитокины и факторы роста", "Антитела для цитометрии и ИФА", "Питательные среды"],
         "reps": _make_reps(26, "АлианБио", (
             "Игорь Нестеров", "Татьяна Фомина", "Максим Чернышёв", "Дарья Власова", "Александр Лапин", "Ксения Гаврилова",
         )),
@@ -449,12 +464,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 27,
         "floor2_place_id": "booth_27",
         "map_zone_id": "stand-27",
-        "description": "Лабораторное и хроматографическое оборудование, системы очистки воды, климатические камеры стабильности ICH и комплектация аналитических лабораторий.",
+        "description": "Лабораторное и хроматографическое оборудование, системы очистки воды, климатические камеры стабильности и комплектация аналитических лабораторий.",
         "website": "https://greenvan.example",
         "modalities": ["small_molecules", "biologics", "gmp_manufacturing"],
         "therapeutic_areas": ["platform_agnostic"],
         "seeking_tags": ["Аналитические лаборатории ОКК", "Фармацевтические НИИ"],
-        "offering_tags": ["ВЭЖХ-системы и колонки", "Системы очистки воды", "Камеры стабильности ICH"],
+        "offering_tags": ["ВЭЖХ-системы и колонки", "Системы очистки воды", "Климатические камеры стабильности"],
         "reps": _make_reps(27, "Гринвэн", (
             "Антон Бобров", "Ирина Михеева", "Денис Рогов", "Наталья Щербакова", "Роман Соболев", "Елена Панова",
         )),
@@ -467,12 +482,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 28,
         "floor2_place_id": "booth_28",
         "map_zone_id": "stand-28",
-        "description": "Инженерный центр поставки, методической поддержки и сервиса масс-спектрометрического (LC-MS/MS), ЯМР, хроматографического и биофизического оборудования.",
+        "description": "Инженерный центр поставки, методической поддержки и сервиса масс-спектрометрического, ЯМР, хроматографического и биофизического оборудования.",
         "website": "https://technoinfo.ru",
         "modalities": ["small_molecules", "biologics", "diagnostics_ai"],
         "therapeutic_areas": ["platform_agnostic", "oncology"],
-        "seeking_tags": ["Центры биоэквивалентности", "Протеомика и метаболомика", "QC-лаборатории биофармы"],
-        "offering_tags": ["Масс-спектрометрия LC-MS/MS", "ЯМР и биофизика", "Методическая поддержка и валидация"],
+        "seeking_tags": ["Центры биоэквивалентности", "Протеомика и метаболомика", "Лаборатории контроля качества биофармы"],
+        "offering_tags": ["Масс-спектрометрия и хроматография", "ЯМР и биофизика", "Методическая поддержка и валидация"],
         "reps": _make_reps(28, "Техноинфо", (
             "Кирилл Афанасьев", "Мария Селезнёва", "Владимир Ермаков", "Полина Костина", "Николай Прохоров", "Анна Куликова",
         )),
@@ -485,12 +500,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 29,
         "floor2_place_id": "booth_29",
         "map_zone_id": "stand-29",
-        "description": "Регуляторное сопровождение, организация клинических исследований I–IV фаз, регистрация лекарственных средств в РФ и ЕАЭС, фармаконадзор и GMP-аудит.",
+        "description": "Регуляторное сопровождение, организация клинических исследований I–IV фаз, регистрация лекарственных средств в РФ и ЕАЭС, фармаконадзор и производственный аудит.",
         "website": "https://pharmservice.example",
         "modalities": ["gmp_manufacturing", "biologics", "small_molecules"],
         "therapeutic_areas": ["oncology", "rare_orphan", "immunology", "metabolic_infectious"],
-        "seeking_tags": ["Разработчики на пороге Phase I–III", "Биотех-компании перед регистрацией"],
-        "offering_tags": ["Регуляторный консалтинг ЕАЭС", "Клинические исследования CRO", "GMP-аудит", "Фармаконадзор"],
+        "seeking_tags": ["Разработчики на пороге I–III фаз КИ", "Биотех-компании перед регистрацией"],
+        "offering_tags": ["Регуляторный консалтинг ЕАЭС", "Контрактные клинические исследования", "Аудит фармпроизводства", "Фармаконадзор"],
         "reps": _make_reps(29, "Фармсервис", (
             "Михаил Гордеев", "Светлана Исаева", "Алексей Журавлёв", "Ольга Родионова", "Виктор Ковалёв", "Евгения Лихачёва",
         )),
@@ -503,12 +518,12 @@ SEED_PARTNERS: list[dict] = [
         "booth_number": 30,
         "floor2_place_id": "booth_30",
         "map_zone_id": "stand-30",
-        "description": "Контрактная разработка биомедицинских клеточных продуктов (БМКП), проектирование GMP-участков, валидация чистых помещений и трансфер биотехнологий.",
+        "description": "Контрактная разработка биомедицинских клеточных продуктов (БМКП), проектирование производственных участков, валидация чистых помещений и трансфер биотехнологий.",
         "website": "https://bmkgroup.example",
         "modalities": ["cell_gene_therapy", "gmp_manufacturing", "biologics"],
         "therapeutic_areas": ["oncology", "rare_orphan", "cns_neuro"],
         "seeking_tags": ["Разработчики БМКП и генной терапии", "Индустриальные партнёры"],
-        "offering_tags": ["Разработка БМКП", "Проектирование GMP-участков", "Аналитический контроль качества"],
+        "offering_tags": ["Разработка БМКП", "Проектирование фармпроизводств", "Аналитический контроль качества"],
         "reps": _make_reps(30, "БМК Групп", (
             "Артём Силин", "Виктория Князева", "Илья Шаров", "Анастасия Мухина", "Сергей Калашников", "Татьяна Руднева",
         )),
@@ -593,7 +608,7 @@ def _norm(value: str) -> str:
 
 
 def resolve_topic_specialty(topic: str) -> str | None:
-    """Map free-text booking topic to Shared Booth specialty (BD, R&D, or GMP)."""
+    """Map free-text booking topic to Shared Booth specialty (BD, R&D, HR, or legacy GMP)."""
     clean = _norm(topic)
     if not clean:
         return None
@@ -661,6 +676,18 @@ def _create_and_seed(conn: sqlite3.Connection) -> None:
                     json.dumps(item["offering_tags"], ensure_ascii=False),
                     json.dumps(item["reps"], ensure_ascii=False),
                     now,
+                ),
+            )
+    else:
+        for item in SEED_PARTNERS:
+            conn.execute(
+                "UPDATE partners SET description=?, seeking_tags=?, offering_tags=?, reps=? WHERE id=?",
+                (
+                    item["description"],
+                    json.dumps(item["seeking_tags"], ensure_ascii=False),
+                    json.dumps(item["offering_tags"], ensure_ascii=False),
+                    json.dumps(item["reps"], ensure_ascii=False),
+                    item["id"],
                 ),
             )
 
@@ -1049,9 +1076,13 @@ def book_partner_slot(
             if slot_start < ex_end and slot_end > ex_start:
                 raise HTTPException(status_code=409, detail="You already have a booth booking during this time slot")
 
-        # Skill-based candidate filtering (fall back to all reps if no rep matches specialty).
+        # Skill-based candidate filtering (fall back cleanly for legacy GMP or unmatched topics).
+        exact_specialty_match = False
         if matched_specialty:
             candidates = [r for r in reps if str(r.get("specialty", "")).upper() == matched_specialty]
+            exact_specialty_match = bool(candidates)
+            if not candidates and matched_specialty == "GMP":
+                candidates = [r for r in reps if str(r.get("specialty", "")).upper() == "R&D"]
         else:
             candidates = []
         if not candidates:
@@ -1082,6 +1113,12 @@ def book_partner_slot(
             for idx, rep in enumerate(candidates)
             if rep["id"] not in busy_rep_ids
         ]
+        if not free_candidates and not exact_specialty_match and matched_specialty == "GMP":
+            free_candidates = [
+                (idx, rep)
+                for idx, rep in enumerate(reps)
+                if rep["id"] not in busy_rep_ids
+            ]
         if not free_candidates:
             raise HTTPException(
                 status_code=409,

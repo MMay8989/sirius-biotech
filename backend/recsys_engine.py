@@ -85,9 +85,9 @@ PERSONAS: tuple[str, ...] = (
 PERSONA_LABELS_RU: dict[str, str] = {
     "pharma_bd": "Фарма / Корпоративный BD и R&D",
     "biotech_startup": "Биотех-стартап / Разработчик актива",
-    "investor_vc": "Инвестор / VC / CVC",
+    "investor_vc": "Инвестор / Венчурный фонд",
     "academia_talent": "Академия / Учёный / Карьера",
-    "cro_cdmo": "CRO / CDMO / Контрактный сервис",
+    "cro_cdmo": "Контрактные R&D и производство",
 }
 
 DEV_STAGES: tuple[str, ...] = (
@@ -99,10 +99,10 @@ DEV_STAGES: tuple[str, ...] = (
 DEV_STAGE_INDEX: dict[str, int] = {s: idx for idx, s in enumerate(DEV_STAGES)}
 
 DEV_STAGE_LABELS_RU: dict[str, str] = {
-    "discovery": "Discovery / Target ID",
-    "preclinical_ind": "Доклиника / IND-enabling",
-    "phase_1_2": "КИ Phase I–II",
-    "phase_3_gmp": "КИ Phase III+ / GMP",
+    "discovery": "Поиск мишеней и R&D",
+    "preclinical_ind": "Доклинические исследования",
+    "phase_1_2": "Клинические исследования I–II фазы",
+    "phase_3_gmp": "Клинические исследования III фазы и производство",
 }
 
 HIDE_REASONS: tuple[str, ...] = (
@@ -113,20 +113,20 @@ HIDE_REASONS: tuple[str, ...] = (
 )
 
 INTENT_LABELS_RU: dict[str, str] = {
-    "in_licensing": "In-licensing / скаутинг активов",
-    "out_licensing": "Out-licensing / партнёрство с фармой",
-    "deal_flow": "Инвестиции / deal flow",
+    "in_licensing": "Лицензирование разработок",
+    "out_licensing": "Партнёрство с фармкомпаниями",
+    "deal_flow": "Инвестиции и поиск проектов",
     "fundraising": "Привлечение инвестиций",
-    "co_development": "Совместная разработка (co-dev)",
+    "co_development": "Совместная разработка",
     "pilot_partner": "Поиск пилотного решения",
     "pilot_deployment": "Пилотное внедрение продукта",
-    "outsource_cro_cdmo": "Поиск CRO / CDMO подрядчика",
-    "contract_services": "Контрактные R&D / CRO / GMP услуги",
+    "outsource_cro_cdmo": "Поиск подрядчиков (R&D и производство)",
+    "contract_services": "Контрактные R&D и производство",
     "hiring": "Найм и стажировки",
     "mentorship_offer": "Наставничество / соруководство",
     "job_mentorship": "Работа / стажировка / менторство",
     "sponsored_research": "Заказное R&D / научные гранты",
-    "ip_licensing": "Лицензирование IP / спинаут",
+    "ip_licensing": "Лицензирование патентов и трансфер технологий",
     "rd_collaboration": "Научная коллаборация",
 }
 
@@ -135,8 +135,8 @@ MODALITY_LABELS_RU: dict[str, str] = {
     "biologics_mab_adc": "Антитела, ADC и биопрепараты",
     "cell_gene_therapy": "Генная и клеточная терапия (CAR-T / CRISPR / AAV)",
     "rna_mrna_lnp": "мРНК, олигонуклеотиды и LNP-доставка",
-    "diagnostics_ai_bio": "Диагностика IVD, биомаркеры и AI-Bio",
-    "gmp_cdmo_analytical": "Доклиника, биоаналитика, регуляторика и GMP",
+    "diagnostics_ai_bio": "Диагностика, биомаркеры и AI в биотехе",
+    "gmp_cdmo_analytical": "Доклиника, биоаналитика, регуляторика и производство",
 }
 
 TA_LABELS_RU: dict[str, str] = {
@@ -2941,15 +2941,15 @@ def build_xai_explanation(
     ta_labels = [TA_LABELS_RU.get(t, t) for t in compat.get("matched_tas") or [] if t != "platform_agnostic"]
 
     if kind == "explore":
-        badges.append("Новый ракурс (Explore): смежное направление для расширения круга")
+        badges.append("Новый ракурс: смежное направление для расширения круга")
     elif reason_code == "investment_fit":
         badges.append(f"Взаимный интерес по инвестициям: проект ↔ фонд{stage_suffix}")
     elif reason_code == "licensing_fit":
-        badges.append(f"Комплементарные цели: актив ↔ фарм-партнёрство / licensing{stage_suffix}")
+        badges.append(f"Комплементарные цели: разработка ↔ фарм-партнёрство и лицензирование{stage_suffix}")
     elif reason_code == "pilot_fit":
         badges.append(f"Совпадение по пилотному внедрению и R&D{stage_suffix}")
     elif reason_code == "service_fit":
-        badges.append(f"Комплементарный запрос: R&D ↔ CRO/CDMO экспертиза{stage_suffix}")
+        badges.append(f"Комплементарный запрос: R&D ↔ контрактные исследования и производство{stage_suffix}")
     elif reason_code == "hiring_fit":
         badges.append("Взаимное совпадение: открытый подбор / стажировка ↔ ваш профиль")
     elif reason_code == "mentorship_fit":
@@ -3057,8 +3057,16 @@ def generate_icebreakers(
         shared_facts.append(f"Стадия: {stage_list[0]}")
     if shared_session_title:
         shared_facts.append(f"Общая сессия: «{shared_session_title}»")
-    if reason_code in ("investment_fit", "licensing_fit", "pilot_fit", "service_fit", "hiring_fit", "mentorship_fit"):
-        shared_facts.append(f"Взаимный формат: {reason_code}")
+    reason_labels_ru = {
+        "investment_fit": "Инвестиции",
+        "licensing_fit": "Лицензирование и партнёрство",
+        "pilot_fit": "Пилотное внедрение",
+        "service_fit": "Контрактные R&D и производство",
+        "hiring_fit": "Найм и стажировки",
+        "mentorship_fit": "Наставничество",
+    }
+    if reason_code in reason_labels_ru:
+        shared_facts.append(f"Взаимный формат: {reason_labels_ru[reason_code]}")
 
     session_hook = (
         f" после сессии «{shared_session_title[:50]}»"
@@ -3069,41 +3077,41 @@ def generate_icebreakers(
     if reason_code == "investment_fit":
         business = (
             f"Добрый день, {first_name}! В {my_company} мы фокусируемся на {topic_phrase}{stage_phrase}. "
-            f"Будем рады короткому 15-минутному non-confidential интро (без NDA){session_hook}, чтобы сверить взаимный интерес с {their_company}."
+            f"Будем рады короткому 15-минутному ознакомительному разговору без раскрытия конфиденциальных данных{session_hook}, чтобы сверить взаимный интерес с {their_company}."
         )
         brief = (
             f"Здравствуйте, {first_name}! У нас совпадает фокус по {topic_phrase}{stage_phrase}. "
-            f"Есть ли 15 мин для ознакомительного разговора без NDA{session_hook}?"
+            f"Есть ли 15 мин для ознакомительного разговора на открытых данных{session_hook}?"
         )
         scientific = (
             f"Добрый день, {first_name}! Работаем над проектом по направлению {topic_phrase}{stage_phrase}. "
-            f"Готовы кратко обсудить научное обоснование и этапы валидации на 15-минутном non-confidential слоте{session_hook}."
+            f"Готовы кратко обсудить научное обоснование и этапы валидации на 15-минутной ознакомительной встрече{session_hook}."
         )
     elif reason_code in ("licensing_fit", "pilot_fit"):
         business = (
             f"Добрый день, {first_name}! Вижу совпадение задач {my_company} и {their_company} по {topic_phrase}{stage_phrase}. "
-            f"Предлагаю 15-минутный non-confidential слот (до CDA){session_hook} для обсуждения партнёрства или пилота."
+            f"Предлагаю 15-минутную ознакомительную встречу без раскрытия конфиденциальных данных{session_hook} для обсуждения партнёрства или пилота."
         )
         brief = (
             f"Здравствуйте, {first_name}! Совпадаем по {topic_phrase}{stage_phrase}. "
-            f"Удобно встретиться на 15 мин (non-confidential){session_hook}?"
+            f"Удобно встретиться на 15 мин для открытого знакомства{session_hook}?"
         )
         scientific = (
             f"Добрый день, {first_name}! В {my_company} развиваем направление {topic_phrase}{stage_phrase}. "
-            f"Буду рад(а) обменяться открытыми данными по дизайну исследований на коротком слоте без NDA{session_hook}."
+            f"Буду рад(а) обменяться открытыми данными по дизайну исследований на короткой встрече{session_hook}."
         )
     elif reason_code == "service_fit":
         business = (
             f"Добрый день, {first_name}! У нас есть пересечение по {topic_phrase}{stage_phrase} между {my_company} и {their_company}. "
-            f"Давайте сверим возможности и сроки на 15-минутной встрече без NDA{session_hook}?"
+            f"Давайте сверим возможности и сроки на 15-минутной ознакомительной встрече{session_hook}?"
         )
         brief = (
             f"Здравствуйте, {first_name}! Интересует ваша экспертиза по {topic_phrase}. "
-            f"Найдётся 15 мин для короткого интро без NDA{session_hook}?"
+            f"Найдётся 15 мин для короткого знакомства на открытых данных{session_hook}?"
         )
         scientific = (
             f"Добрый день, {first_name}! Хотели бы обсудить технические и методические параметры по {topic_phrase}{stage_phrase}. "
-            f"Буду признателен(на) за 15-минутный non-confidential разговор{session_hook}."
+            f"Буду признателен(на) за 15-минутный ознакомительный разговор{session_hook}."
         )
     elif reason_code in ("hiring_fit", "mentorship_fit"):
         business = (
@@ -3121,11 +3129,11 @@ def generate_icebreakers(
     else:
         business = (
             f"Добрый день, {first_name}! У нас общее направление — {topic_phrase}{stage_phrase}. "
-            f"Предлагаю 15-минутный non-confidential слот (без NDA){session_hook}, чтобы обсудить точки пересечения {my_company} и {their_company}."
+            f"Предлагаю 15-минутную ознакомительную встречу без раскрытия конфиденциальных данных{session_hook}, чтобы обсудить точки пересечения {my_company} и {their_company}."
         )
         brief = (
             f"Здравствуйте, {first_name}! Увидел(а) совпадение по {topic_phrase}. "
-            f"Давайте познакомимся на 15 мин без NDA{session_hook}?"
+            f"Давайте познакомимся на 15 мин{session_hook}?"
         )
         scientific = (
             f"Добрый день, {first_name}! В {my_company} занимаемся направлением {topic_phrase}. "
@@ -3143,7 +3151,7 @@ def generate_icebreakers(
         "target_name": pb["name"],
         "target_company": pb["company"],
         "non_confidential_frame": True,
-        "non_confidential_label": "15 мин · Non-confidential intro (без NDA/CDA)",
+        "non_confidential_label": "15 мин · Ознакомительная встреча (без конфиденциальных данных)",
         "shared_facts": [_sanitize_no_creepy_text(f) for f in shared_facts],
         "drafts": drafts,
     }
@@ -3792,10 +3800,11 @@ def recommend_partners(
         score = 0.42 * role_fit + 0.28 * (0.65 * mod_j + 0.35 * ta_j) + 0.15 * stage_s + 0.15 * sem
         booth = p.get("booth_number")
         reasons: list[str] = []
+        p_type_label = PERSONA_LABELS_RU.get(p_type, "Медиа" if p_type == "media" else p_type)
         if booth is not None:
-            reasons.append(f"Стенд №{booth} · {PERSONA_LABELS_RU.get(p_type, p_type)}")
+            reasons.append(f"Стенд №{booth} · {p_type_label}")
         else:
-            reasons.append(f"Партнёр саммита · {p_type}")
+            reasons.append(f"Партнёр саммита · {p_type_label}")
         matched_m = sorted(u_mods & p_mods)
         if matched_m:
             reasons.append("Профиль: " + MODALITY_LABELS_RU.get(matched_m[0], matched_m[0]))

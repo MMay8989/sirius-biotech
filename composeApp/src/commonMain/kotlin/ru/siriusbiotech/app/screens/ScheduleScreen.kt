@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,11 +64,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -79,6 +89,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.currentMoscowClock
 import ru.siriusbiotech.app.currentMoscowDate
@@ -92,6 +104,7 @@ import ru.siriusbiotech.app.data.SessionQaItem
 import ru.siriusbiotech.app.data.SessionRatingSummary
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.data.initialSummitDay
+import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.data.summitDayDates
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAnimatedChevron
@@ -103,15 +116,12 @@ import ru.siriusbiotech.app.design.MssDivider
 import ru.siriusbiotech.app.design.MssElevation
 import ru.siriusbiotech.app.design.MssEmptyState
 import ru.siriusbiotech.app.design.MssExpandableCardContent
-import ru.siriusbiotech.app.design.MssFavoriteToggle
 import ru.siriusbiotech.app.design.MssMotion
 import ru.siriusbiotech.app.design.MssScrollElevationShadow
 import ru.siriusbiotech.app.design.MssSearchField
-import ru.siriusbiotech.app.design.MssSessionsLoadingSkeleton
 import ru.siriusbiotech.app.design.MssShapes
 import ru.siriusbiotech.app.design.MssTabItem
 import ru.siriusbiotech.app.design.MssTabRow
-import ru.siriusbiotech.app.design.MssTopBar
 import ru.siriusbiotech.app.design.MssTopBarActionButton
 import ru.siriusbiotech.app.design.MssUnauthorizedState
 import ru.siriusbiotech.app.design.SiriusButton
@@ -278,16 +288,6 @@ fun ScheduleScreen(
     val favoritesListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
 
-    val isScrolled by remember(showingFavorites, searchMode) {
-        derivedStateOf {
-            when {
-                searchMode -> searchListState.canScrollBackward
-                showingFavorites -> favoritesListState.canScrollBackward
-                else -> regularListState.canScrollBackward
-            }
-        }
-    }
-
     // Scroll back to top on day or hall selection change (matches MSS e0.java)
     LaunchedEffect(selectedDate, state.scheduleProgramRoom, selectedTopics) {
         if (regularListState.firstVisibleItemIndex > 0 || regularListState.firstVisibleItemScrollOffset > 0) {
@@ -295,81 +295,44 @@ fun ScheduleScreen(
         }
     }
 
-    val expandedSessionIds = remember { mutableStateMapOf<String, Boolean>() }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(SiriusColors.Background),
     ) {
         if (searchMode) {
-            // Exact MSS `search_schedule_view.xml` / `search_input_view.xml` bar
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SiriusColors.Surface)
-                    .statusBarsPadding(),
-            ) {
-                MssSearchField(
-                    value = state.scheduleProgramQuery,
-                    onValueChange = { state.scheduleProgramQuery = it },
-                    placeholder = if (ru) "Поиск по программе" else "Search schedule",
-                    onBack = {
-                        state.scheduleProgramQuery = ""
-                        searchMode = false
-                    },
-                    showDivider = true,
-                )
-            }
+            // Exact MSS `search_schedule_view.xml`: SearchInputView + RecyclerView inside Widget.Eventicious.ContentCard
             MssScheduleSearchBody(
                 state = state,
                 query = state.scheduleProgramQuery,
+                onQueryChange = { state.scheduleProgramQuery = it },
+                onBack = {
+                    state.scheduleProgramQuery = ""
+                    searchMode = false
+                },
                 peopleByName = peopleByName,
-                expandedIds = expandedSessionIds,
                 listState = searchListState,
                 today = today,
                 nowClock = nowClock,
                 ru = ru,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxSize()
+                    .statusBarsPadding(),
             )
         } else {
-            // Exact MSS `pager_view.xml` TopBar (Back ← + Title + Search icon) + Schedule / Favorites tabs
-            MssTopBar(
-                title = if (ru) "Программа" else "Schedule",
-                onBack = { state.handleBack() },
-                scrolled = isScrolled,
-                backgroundColor = SiriusColors.Surface,
-                actions = {
-                    MssTopBarActionButton(
-                        icon = WireIcons.Search,
-                        contentDescription = if (ru) "Поиск" else "Search",
-                        onClick = { searchMode = true },
-                    )
-                },
-            )
-
+            // Exact MSS `pager_view.xml`: ONE 56dp Toolbar on SiriusColors.Background with embedded compact 42dp TabLayout
             val favoritesCount = remember(state.sessions, state.favorites, state.meetings, state.profile?.id, state.isGuest) {
                 if (state.isGuest) 0 else countPersonalItems(state)
             }
-            MssTabRow(
-                tabs = listOf(
-                    MssTabItem(label = if (ru) "Программа" else "Schedule"),
-                    MssTabItem(
-                        label = if (ru) "Избранное" else "Favorites",
-                        badgeCount = favoritesCount,
-                    ),
-                ),
-                selectedIndex = if (showingFavorites) 1 else 0,
-                onSelect = { idx ->
+            MssSchedulePagerToolbar(
+                selectedTabIndex = if (showingFavorites) 1 else 0,
+                favoritesCount = favoritesCount,
+                ru = ru,
+                onBack = { state.handleBack() },
+                onSelectTab = { idx ->
                     state.scheduleTab = if (idx == 0) 1 else 0
                 },
-                indicatorColor = SiriusColors.Accent,
-                selectedColor = SiriusColors.Accent,
-                unselectedColor = SiriusColors.Muted,
-                containerColor = SiriusColors.Surface,
-                showDivider = true,
+                onOpenSearch = { searchMode = true },
             )
 
             // Crossfade between Regular Schedule (`regular_schedule_view`) and Favorites (`favorite_schedule_view`)
@@ -386,7 +349,6 @@ fun ScheduleScreen(
                         state = state,
                         dates = dates,
                         peopleByName = peopleByName,
-                        expandedIds = expandedSessionIds,
                         listState = favoritesListState,
                         today = today,
                         nowClock = nowClock,
@@ -400,7 +362,6 @@ fun ScheduleScreen(
                         rooms = rooms,
                         selectedTopics = selectedTopics,
                         peopleByName = peopleByName,
-                        expandedIds = expandedSessionIds,
                         listState = regularListState,
                         today = today,
                         nowClock = nowClock,
@@ -440,6 +401,221 @@ fun ScheduleScreen(
 }
 
 // ---------------------------------------------------------------------------
+// Exact MSS `pager_view.xml` Single-Row Toolbar with Embedded Compact TabLayout
+// (`height = 56dp`, `contentInsetStartWithNavigation = 16dp`, inline 42dp fixed tabs,
+// `3dp` rounded indicator fitting tab text width, no duplicated white header)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun MssSchedulePagerToolbar(
+    selectedTabIndex: Int,
+    favoritesCount: Int,
+    ru: Boolean,
+    onBack: () -> Unit,
+    onSelectTab: (Int) -> Unit,
+    onOpenSearch: () -> Unit,
+) {
+    val density = LocalDensity.current
+    var tab0Bounds by remember { mutableStateOf(0f to 0f) }
+    var tab1Bounds by remember { mutableStateOf(0f to 0f) }
+
+    val selectedBounds = if (selectedTabIndex == 0) tab0Bounds else tab1Bounds
+    // `tabIndicatorFullWidth = false` + `pager_tab_indicator.xml` (2dp inset around label content)
+    val contentHorizontalPadPx = with(density) { 10.dp.toPx() }
+    val rawStartPx = (selectedBounds.first + contentHorizontalPadPx).coerceAtLeast(0f)
+    val rawWidthPx = (selectedBounds.second - contentHorizontalPadPx * 2f).coerceAtLeast(0f)
+    val indicatorStartTarget = with(density) { rawStartPx.toDp() }
+    val indicatorWidthTarget = with(density) { rawWidthPx.toDp() }
+
+    val indicatorX = remember { Animatable(0.dp, Dp.VectorConverter) }
+    val indicatorW = remember { Animatable(0.dp, Dp.VectorConverter) }
+    var indicatorInitialized by remember { mutableStateOf(false) }
+
+    LaunchedEffect(indicatorStartTarget, indicatorWidthTarget) {
+        if (indicatorWidthTarget <= 0.dp) return@LaunchedEffect
+        if (!indicatorInitialized) {
+            indicatorInitialized = true
+            indicatorX.snapTo(indicatorStartTarget)
+            indicatorW.snapTo(indicatorWidthTarget)
+        } else {
+            val spec = tween<Dp>(
+                durationMillis = MssMotion.ShortAnimMs,
+                easing = MssMotion.FastOutExtraSlowIn,
+            )
+            launch { indicatorX.animateTo(indicatorStartTarget, spec) }
+            launch { indicatorW.animateTo(indicatorWidthTarget, spec) }
+        }
+    }
+
+    // Exact `TransformerTabTextTheme.java`: selected = e.a(ctx, theme), unselected = 70% alpha
+    val tab0Color by animateColorAsState(
+        targetValue = if (selectedTabIndex == 0) SiriusColors.Ink else SiriusColors.Ink.copy(alpha = 0.70f),
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "PagerTab0Color",
+    )
+    val tab1Color by animateColorAsState(
+        targetValue = if (selectedTabIndex == 1) SiriusColors.Ink else SiriusColors.Ink.copy(alpha = 0.70f),
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "PagerTab1Color",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SiriusColors.Background)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(AppSpacing.actionBarSize)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left: Back button (`48dp` hit area, `contentInsetStartWithNavigation = 16dp`)
+            Box(
+                modifier = Modifier
+                    .size(AppSpacing.touchTarget)
+                    .clip(CircleShape)
+                    .mssMenuViewPress()
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = WireIcons.Back,
+                    contentDescription = if (ru) "Назад" else "Back",
+                    tint = SiriusColors.Ink,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+
+            Spacer(Modifier.width(4.dp))
+
+            // Center: Inline compact `TabLayout` (`42dp` height, fixed mode, 3dp rounded indicator)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(AppSpacing.tabCompactHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(modifier = Modifier.fillMaxHeight()) {
+                    Row(
+                        modifier = Modifier.fillMaxHeight(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Tab 0: «Программа» / "Schedule"
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .onPlaced { coords ->
+                                    tab0Bounds = coords.positionInParent().x to coords.size.width.toFloat()
+                                }
+                                .clip(RoundedCornerShape(8.dp))
+                                .mssMenuViewPress()
+                                .clickable { onSelectTab(0) }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WireText(
+                                text = if (ru) "Программа" else "Schedule",
+                                size = 16.sp,
+                                lineHeight = 22.sp,
+                                weight = FontWeight.Medium,
+                                color = tab0Color,
+                                letterSpacing = 0.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                            )
+                        }
+
+                        // Tab 1: «Избранное» / "Favorites" + subtle count badge if > 0
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .onPlaced { coords ->
+                                    tab1Bounds = coords.positionInParent().x to coords.size.width.toFloat()
+                                }
+                                .clip(RoundedCornerShape(8.dp))
+                                .mssMenuViewPress()
+                                .clickable { onSelectTab(1) }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                WireText(
+                                    text = if (ru) "Избранное" else "Favorites",
+                                    size = 16.sp,
+                                    lineHeight = 22.sp,
+                                    weight = FontWeight.Medium,
+                                    color = tab1Color,
+                                    letterSpacing = 0.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
+                                )
+                                if (favoritesCount > 0) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                SiriusColors.Ink.copy(
+                                                    alpha = if (selectedTabIndex == 1) 0.12f else 0.08f,
+                                                ),
+                                            )
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        WireText(
+                                            text = if (favoritesCount > 99) "99+" else favoritesCount.toString(),
+                                            size = 11.sp,
+                                            lineHeight = 13.sp,
+                                            weight = FontWeight.Medium,
+                                            color = tab1Color,
+                                            letterSpacing = 0.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Exact `pager_tab_indicator.xml`: 3dp height, 3dp corner radius, dynamicTabIndicatorColor="eventTheme"
+                    if (indicatorW.value > 0.dp) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .offset(x = indicatorX.value)
+                                .width(indicatorW.value)
+                                .height(3.dp)
+                                .clip(MssShapes.PagerTabIndicator)
+                                .background(SiriusColors.Ink),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.width(4.dp))
+
+            // Right: Search icon button (`48dp` hit area)
+            MssTopBarActionButton(
+                icon = WireIcons.Search,
+                contentDescription = if (ru) "Поиск" else "Search",
+                tint = SiriusColors.Ink,
+                onClick = onOpenSearch,
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Regular Schedule Tab (`regular_schedule_view.xml`)
 // ---------------------------------------------------------------------------
 
@@ -451,7 +627,6 @@ private fun RegularScheduleTab(
     rooms: List<String>,
     selectedTopics: Set<String>,
     peopleByName: Map<String, Person>,
-    expandedIds: MutableMap<String, Boolean>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     today: String,
     nowClock: String,
@@ -462,7 +637,7 @@ private fun RegularScheduleTab(
 ) {
     val showHallStrip = rooms.size > 1
     val showDayBar = dates.size > 1
-    val showLoadingSkeleton = state.refreshing && state.sessions.isEmpty()
+    val isLoading = state.refreshing && state.sessions.isEmpty()
 
     val filteredSessions = remember(
         state.sessions,
@@ -489,6 +664,28 @@ private fun RegularScheduleTab(
     val hasActiveFilter = state.scheduleProgramRoom != null || selectedTopics.isNotEmpty()
     val scrolled by remember { derivedStateOf { listState.canScrollBackward } }
 
+    // Exact MSS `regular_schedule_view.xml` + `b.v(view)`: 300ms slide-up + fade-in reveal once loaded
+    val listRevealProgress = remember { Animatable(0f) }
+    var hasRevealedList by remember { mutableStateOf(false) }
+    LaunchedEffect(isLoading, filteredSessions.isNotEmpty()) {
+        if (!isLoading && filteredSessions.isNotEmpty() && !hasRevealedList) {
+            hasRevealedList = true
+            listRevealProgress.snapTo(0f)
+            listRevealProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = MssMotion.CrossfadeMs,
+                    easing = MssMotion.Decelerate,
+                ),
+            )
+        }
+    }
+    val chromeAlpha by animateFloatAsState(
+        targetValue = if (isLoading) 0f else 1f,
+        animationSpec = tween(MssMotion.CrossfadeMs, easing = MssMotion.Standard),
+        label = "ScheduleChromeAlpha",
+    )
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Main area above bottom day bar
         Box(
@@ -504,6 +701,7 @@ private fun RegularScheduleTab(
                         selectedRoom = state.scheduleProgramRoom,
                         ru = ru,
                         onSelectRoom = { state.scheduleProgramRoom = it },
+                        modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
                     )
                     Spacer(Modifier.height(10.dp))
                 }
@@ -531,16 +729,31 @@ private fun RegularScheduleTab(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         when {
-                            showLoadingSkeleton -> {
-                                MssSessionsLoadingSkeleton(count = 5)
+                            isLoading -> {
+                                // Exact `regular_schedule_view.xml`: centered indeterminate CircularProgressIndicator (`progressView`)
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = SiriusColors.Ink,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(40.dp),
+                                    )
+                                }
                             }
                             filteredSessions.isEmpty() -> {
                                 MssSchedulePlaceholder(
                                     icon = WireIcons.EmptySchedule,
+                                    title = if (hasActiveFilter) {
+                                        if (ru) "Ничего не найдено" else "Nothing found"
+                                    } else {
+                                        if (ru) "Нет мероприятий" else "No events"
+                                    },
                                     message = if (hasActiveFilter) {
                                         if (ru) "По выбранным фильтрам сессий нет" else "No matching sessions"
                                     } else {
-                                        if (ru) "В расписании нет мероприятий" else "No events on the schedule"
+                                        if (ru) "В расписании нет ни одного мероприятия" else "There are no events on the schedule"
                                     },
                                     actionText = if (hasActiveFilter) {
                                         if (ru) "Сбросить" else "Reset"
@@ -554,7 +767,13 @@ private fun RegularScheduleTab(
                                 val favoriteIds = state.favoriteSessionIds
                                 LazyColumn(
                                     state = listState,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val p = listRevealProgress.value
+                                            alpha = p
+                                            translationY = (1f - p) * (size.height * 0.16f).coerceAtMost(140.dp.toPx())
+                                        },
                                     contentPadding = PaddingValues(
                                         top = if (showHallStrip) 0.dp else 8.dp,
                                         bottom = 92.dp, // exact regular_schedule_view.xml paddingBottom="92dp"
@@ -571,11 +790,6 @@ private fun RegularScheduleTab(
                                             prev.endTime != session.endTime
                                         val isEnrolled = session.scheduled || session.id in favoriteIds
                                         val isLive = isSessionLiveNow(session, today, nowClock)
-                                        val resolvedPoiId = MapVenueData.resolvePoiForVenue(
-                                            location = session.room,
-                                            fallbackKind = session.kind.ifBlank { "session" },
-                                        )
-                                        val isExpanded = expandedIds[session.id] == true
 
                                         MssRegularSessionRow(
                                             session = session,
@@ -583,25 +797,10 @@ private fun RegularScheduleTab(
                                             isFavorite = isEnrolled,
                                             isLive = isLive,
                                             showLocation = state.scheduleProgramRoom == null && session.room.isNotBlank(),
-                                            expanded = isExpanded,
                                             peopleByName = peopleByName,
                                             ru = ru,
                                             onClick = { state.openSession(session.id) },
                                             onToggleFavorite = { toggleSessionEnrollment(state, session) },
-                                            onToggleExpand = {
-                                                expandedIds[session.id] = !isExpanded
-                                            },
-                                            onPlotRoute = {
-                                                state.openMapWithRouteTo(
-                                                    poiId = resolvedPoiId,
-                                                    title = session.title,
-                                                    subtitle = listOf(
-                                                        formatDayMonth(session.date),
-                                                        session.timeRange,
-                                                        session.room,
-                                                    ).filter { it.isNotBlank() }.joinToString(" · "),
-                                                )
-                                            },
                                         )
                                     }
                                 }
@@ -622,7 +821,7 @@ private fun RegularScheduleTab(
                 state.sessions.any { it.tags.isNotEmpty() || it.category.isNotBlank() }
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = hasTopics && !showLoadingSkeleton,
+                visible = hasTopics && !isLoading,
                 enter = fadeIn(tween(MssMotion.CrossfadeMs, easing = MssMotion.Standard)) +
                     scaleIn(tween(MssMotion.CrossfadeMs, easing = MssMotion.Standard), initialScale = 0.8f),
                 exit = fadeOut(tween(MssMotion.CrossfadeMs, easing = MssMotion.Standard)) +
@@ -640,9 +839,9 @@ private fun RegularScheduleTab(
             }
         }
 
-        // 4. Animated Bottom Day Strip (`regular_schedule_view.xml` + `schedule_day_item_view.xml`)
+        // 4. Bottom Day Strip (`regular_schedule_view.xml` + `schedule_day_item_view.xml`)
         AnimatedVisibility(
-            visible = showDayBar,
+            visible = showDayBar && !isLoading,
             enter = fadeIn(tween(MssMotion.CrossfadeMs, easing = MssMotion.Standard)),
             exit = fadeOut(tween(MssMotion.CrossfadeMs, easing = MssMotion.Standard)),
         ) {
@@ -660,19 +859,20 @@ private fun RegularScheduleTab(
 // Favorites Schedule Tab (`favorite_schedule_view.xml`)
 // ---------------------------------------------------------------------------
 
+private enum class FavoritesContentStage { Guest, Loading, Empty, Content }
+
 @Composable
 private fun FavoritesScheduleTab(
     state: AppState,
     dates: List<String>,
     peopleByName: Map<String, Person>,
-    expandedIds: MutableMap<String, Boolean>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     today: String,
     nowClock: String,
     ru: Boolean,
 ) {
     val me = state.profile?.id.orEmpty()
-    val showLoadingSkeleton = state.refreshing && state.sessions.isEmpty()
+    val isLoading = state.refreshing && state.sessions.isEmpty()
     var conflictGroup by remember { mutableStateOf<PersonalScheduleGroup?>(null) }
 
     val groupedByDate = remember(state.sessions, state.favorites, state.meetings, state.people, dates, me) {
@@ -686,126 +886,142 @@ private fun FavoritesScheduleTab(
         }
     }
 
-    SwipeRefreshBox(
-        refreshing = state.refreshing,
-        onRefresh = { state.refreshAll() },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        when {
-            state.isGuest -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MssUnauthorizedState(
-                        onLogin = { state.openGuestLogin() },
-                        message = if (ru) "Войдите, чтобы сохранять доклады и встречи" else "Sign in to save sessions and meetings",
-                        loginText = if (ru) "Войти" else "Sign in",
-                    )
-                }
-            }
-            showLoadingSkeleton -> {
-                MssSessionsLoadingSkeleton(count = 4)
-            }
-            groupedByDate.isEmpty() -> {
-                MssSchedulePlaceholder(
-                    icon = WireIcons.EmptyFavourites,
-                    message = if (ru) "В избранном пока ничего нет" else "Nothing in favorites yet",
-                    actionText = if (ru) "Открыть программу" else "Browse schedule",
-                    onAction = { state.scheduleTab = 1 },
-                )
-            }
-            else -> {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(MssScheduleSpec.CardVerticalGap),
-                ) {
-                    groupedByDate.forEach { (date, groups) ->
-                        item(key = "fav-header-$date") {
-                            MssFavoritesStickyDayBanner(date = date, ru = ru)
-                        }
-                        itemsIndexed(
-                            items = groups,
-                            key = { _, group -> group.key },
-                        ) { idx, group ->
-                            val selectedKey = state.scheduleChoices[group.key]
-                            val entry = group.options.firstOrNull { it.key == selectedKey } ?: group.options.first()
-                            val prevGroup = groups.getOrNull(idx - 1)
-                            val prevEntry = prevGroup?.let { pg ->
-                                val pk = state.scheduleChoices[pg.key]
-                                pg.options.firstOrNull { it.key == pk } ?: pg.options.first()
-                            }
-                            val showTimeHeader = prevEntry == null ||
-                                prevEntry.start != entry.start ||
-                                prevEntry.end != entry.end
+    val stage = when {
+        state.isGuest -> FavoritesContentStage.Guest
+        isLoading -> FavoritesContentStage.Loading
+        groupedByDate.isEmpty() -> FavoritesContentStage.Empty
+        else -> FavoritesContentStage.Content
+    }
+    val scrolled by remember { derivedStateOf { listState.canScrollBackward } }
 
-                            if (entry.isMeeting) {
-                                MssFavoriteMeetingRow(
-                                    entry = entry,
-                                    showTimeHeader = showTimeHeader,
-                                    conflictCount = if (group.options.size > 1) group.options.size else 0,
-                                    ru = ru,
-                                    onClick = { entry.meetingId?.let(state::openMeeting) },
-                                    onOpenConflictPicker = if (group.options.size > 1) ({ conflictGroup = group }) else null,
-                                    onPlotRoute = entry.poiId?.let { targetPoiId ->
-                                        {
-                                            val tableNum = Regex("""стол\s*(\d+)""", RegexOption.IGNORE_CASE)
-                                                .find(entry.room)
-                                                ?.groupValues
-                                                ?.getOrNull(1)
-                                                ?.toIntOrNull()
-                                            state.openMapWithRouteTo(
-                                                poiId = targetPoiId,
-                                                title = entry.title,
-                                                subtitle = listOf(
-                                                    formatDayMonth(entry.date),
-                                                    "${entry.start}–${entry.end}",
-                                                    entry.room,
-                                                ).filter { it.isNotBlank() }.joinToString(" · "),
-                                                tableNumber = tableNum,
+    Box(modifier = Modifier.fillMaxSize()) {
+        SwipeRefreshBox(
+            refreshing = state.refreshing,
+            onRefresh = { state.refreshAll() },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // Exact `favorite_schedule_view.xml`: 300ms crossfade (`b.t` / `b.j`) between progress, empty, list
+            AnimatedContent(
+                targetState = stage,
+                transitionSpec = { mssFadeTransition() },
+                modifier = Modifier.fillMaxSize(),
+                label = "FavoritesStageCrossfade",
+            ) { currentStage ->
+                when (currentStage) {
+                    FavoritesContentStage.Guest -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .navigationBarsPadding(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MssUnauthorizedState(
+                                onLogin = { state.openGuestLogin() },
+                                message = if (ru) "Войдите, чтобы сохранять доклады и встречи" else "Sign in to save sessions and meetings",
+                                loginText = if (ru) "Войти" else "Sign in",
+                            )
+                        }
+                    }
+                    FavoritesContentStage.Loading -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = SiriusColors.Ink,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                    }
+                    FavoritesContentStage.Empty -> {
+                        MssSchedulePlaceholder(
+                            icon = WireIcons.EmptyFavourites,
+                            title = if (ru) "В избранном пока ничего нет" else "Nothing here yet",
+                            message = if (ru) {
+                                "Отмечайте события звёздочкой, чтобы составить своё расписание"
+                            } else {
+                                "Star events to create your own schedule"
+                            },
+                            actionText = if (ru) "Открыть программу" else "Browse schedule",
+                            onAction = { state.scheduleTab = 1 },
+                        )
+                    }
+                    FavoritesContentStage.Content -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .navigationBarsPadding(),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(MssScheduleSpec.CardVerticalGap),
+                        ) {
+                            groupedByDate.forEach { (date, groups) ->
+                                item(key = "fav-header-$date") {
+                                    MssFavoritesStickyDayBanner(date = date, ru = ru)
+                                }
+                                itemsIndexed(
+                                    items = groups,
+                                    key = { _, group -> group.key },
+                                ) { idx, group ->
+                                    val selectedKey = state.scheduleChoices[group.key]
+                                    val entry = group.options.firstOrNull { it.key == selectedKey } ?: group.options.first()
+                                    val prevGroup = groups.getOrNull(idx - 1)
+                                    val prevEntry = prevGroup?.let { pg ->
+                                        val pk = state.scheduleChoices[pg.key]
+                                        pg.options.firstOrNull { it.key == pk } ?: pg.options.first()
+                                    }
+                                    val showTimeHeader = prevEntry == null ||
+                                        prevEntry.start != entry.start ||
+                                        prevEntry.end != entry.end
+
+                                    if (entry.isMeeting) {
+                                        MssFavoriteMeetingRow(
+                                            entry = entry,
+                                            showTimeHeader = showTimeHeader,
+                                            conflictCount = if (group.options.size > 1) group.options.size else 0,
+                                            ru = ru,
+                                            onClick = { entry.meetingId?.let(state::openMeeting) },
+                                            onOpenConflictPicker = if (group.options.size > 1) ({ conflictGroup = group }) else null,
+                                            onPlotRoute = entry.poiId?.let { targetPoiId ->
+                                                {
+                                                    val tableNum = Regex("""стол\s*(\d+)""", RegexOption.IGNORE_CASE)
+                                                        .find(entry.room)
+                                                        ?.groupValues
+                                                        ?.getOrNull(1)
+                                                        ?.toIntOrNull()
+                                                    state.openMapWithRouteTo(
+                                                        poiId = targetPoiId,
+                                                        title = entry.title,
+                                                        subtitle = listOf(
+                                                            formatDayMonth(entry.date),
+                                                            "${entry.start}–${entry.end}",
+                                                            entry.room,
+                                                        ).filter { it.isNotBlank() }.joinToString(" · "),
+                                                        tableNumber = tableNum,
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        val session = entry.session
+                                        if (session != null) {
+                                            val isLive = isSessionLiveNow(session, today, nowClock)
+                                            MssRegularSessionRow(
+                                                session = session,
+                                                showTimeHeader = showTimeHeader,
+                                                isFavorite = true,
+                                                isLive = isLive,
+                                                showLocation = session.room.isNotBlank(),
+                                                peopleByName = peopleByName,
+                                                ru = ru,
+                                                conflictCount = if (group.options.size > 1) group.options.size else 0,
+                                                onClick = { state.openSession(session.id) },
+                                                onToggleFavorite = { toggleSessionEnrollment(state, session) },
+                                                onOpenConflictPicker = if (group.options.size > 1) ({ conflictGroup = group }) else null,
                                             )
                                         }
-                                    },
-                                )
-                            } else {
-                                val session = entry.session
-                                if (session != null) {
-                                    val isLive = isSessionLiveNow(session, today, nowClock)
-                                    val isExpanded = expandedIds[entry.key] == true
-                                    MssRegularSessionRow(
-                                        session = session,
-                                        showTimeHeader = showTimeHeader,
-                                        isFavorite = true,
-                                        isLive = isLive,
-                                        showLocation = session.room.isNotBlank(),
-                                        expanded = isExpanded,
-                                        peopleByName = peopleByName,
-                                        ru = ru,
-                                        conflictCount = if (group.options.size > 1) group.options.size else 0,
-                                        onClick = { state.openSession(session.id) },
-                                        onToggleFavorite = { toggleSessionEnrollment(state, session) },
-                                        onToggleExpand = { expandedIds[entry.key] = !isExpanded },
-                                        onOpenConflictPicker = if (group.options.size > 1) ({ conflictGroup = group }) else null,
-                                        onPlotRoute = entry.poiId?.let { targetPoiId ->
-                                            {
-                                                state.openMapWithRouteTo(
-                                                    poiId = targetPoiId,
-                                                    title = session.title,
-                                                    subtitle = listOf(
-                                                        formatDayMonth(session.date),
-                                                        session.timeRange,
-                                                        session.room,
-                                                    ).filter { it.isNotBlank() }.joinToString(" · "),
-                                                )
-                                            }
-                                        },
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -813,6 +1029,11 @@ private fun FavoritesScheduleTab(
                 }
             }
         }
+
+        MssScrollElevationShadow(
+            scrolled = stage == FavoritesContentStage.Content && scrolled,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 
     // Conflict resolution bottom sheet (`MssBottomSheet`)
@@ -829,7 +1050,11 @@ private fun FavoritesScheduleTab(
                 MssBottomSheetItem(
                     text = option.title,
                     subtitle = listOf(
-                        if (option.isMeeting) (if (ru) "Встреча 1:1" else "1:1 Meeting") else option.tags.firstOrNull(),
+                        if (option.isMeeting) {
+                            if (ru) "Встреча 1:1" else "1:1 Meeting"
+                        } else {
+                            option.tags.firstOrNull()?.let { localizeScheduleTag(it, ru) }
+                        },
                         option.room.takeIf { it.isNotBlank() },
                     ).filterNotNull().joinToString(" · "),
                     icon = if (option.isMeeting) WireIcons.Meeting else WireIcons.Calendar,
@@ -857,8 +1082,9 @@ private fun FavoritesScheduleTab(
 private fun MssScheduleSearchBody(
     state: AppState,
     query: String,
+    onQueryChange: (String) -> Unit,
+    onBack: () -> Unit,
     peopleByName: Map<String, Person>,
-    expandedIds: MutableMap<String, Boolean>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     today: String,
     nowClock: String,
@@ -866,7 +1092,7 @@ private fun MssScheduleSearchBody(
     modifier: Modifier = Modifier,
 ) {
     val trimmed = query.trim()
-    val results = remember(state.sessions, trimmed) {
+    val results = remember(state.sessions, trimmed, ru) {
         if (trimmed.isEmpty()) {
             emptyList()
         } else {
@@ -877,7 +1103,9 @@ private fun MssScheduleSearchBody(
                         session.room,
                         session.speakerLine,
                         session.category,
+                        localizeScheduleTag(session.category, ru),
                         session.tags.joinToString(" "),
+                        session.tags.joinToString(" ") { localizeScheduleTag(it, ru) },
                         session.description,
                     ).any { it.contains(trimmed, ignoreCase = true) }
                 }
@@ -887,103 +1115,137 @@ private fun MssScheduleSearchBody(
 
     val groupedResults = remember(results) { results.groupBy { it.date } }
 
-    Box(
+    // Exact `search_schedule_view.xml`: SearchInputView + results inside Widget.Eventicious.ContentCard (marginTop=10dp)
+    Column(
         modifier = modifier
             .padding(
                 start = AppSpacing.contentCardMarginH,
                 end = AppSpacing.contentCardMarginH,
-                top = 8.dp,
+                top = 10.dp,
             )
-            .shadow(MssElevation.ContentCard, MssShapes.ContentCardTop)
+            .then(
+                if (!SiriusColors.isDark) {
+                    Modifier.shadow(MssElevation.ContentCard, MssShapes.ContentCardTop)
+                } else {
+                    Modifier
+                },
+            )
             .clip(MssShapes.ContentCardTop)
             .background(SiriusColors.Surface),
     ) {
-        when {
-            trimmed.isEmpty() -> {
-                MssSchedulePlaceholder(
-                    icon = WireIcons.EmptySearch,
-                    iconSize = 72.dp,
-                    message = if (ru) {
-                        "Ищите по названию, теме, залу или спикеру"
-                    } else {
-                        "Search by title, topic, hall or speaker"
-                    },
-                )
-            }
-            results.isEmpty() -> {
-                MssSchedulePlaceholder(
-                    icon = WireIcons.EmptySearch,
-                    iconSize = 72.dp,
-                    message = if (ru) "Ничего не найдено" else "Nothing found",
-                )
-            }
-            else -> {
-                val favoriteIds = state.favoriteSessionIds
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    groupedResults.forEach { (date, daySessions) ->
-                        item(key = "search-date-$date") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(MssScheduleSpec.locationStripBg)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                WireText(
-                                    text = formatDayHeaderLabel(date, ru),
-                                    size = 13.sp,
-                                    lineHeight = 18.sp,
-                                    weight = FontWeight.Medium,
-                                    color = SiriusColors.Ink,
-                                    letterSpacing = 0.sp,
-                                )
+        MssSearchField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = if (ru) "Поиск по программе" else "Search schedule",
+            onBack = onBack,
+            showDivider = true,
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            when {
+                trimmed.isEmpty() -> {
+                    MssSearchEmptyPlaceholder(
+                        message = if (ru) {
+                            "Ищите по названию выступления, теме, месту проведения или деталям выступающего"
+                        } else {
+                            "Search by title, theme, location or speaker's details"
+                        },
+                    )
+                }
+                results.isEmpty() -> {
+                    MssSearchEmptyPlaceholder(
+                        message = if (ru) {
+                            "Ничего не найдено.\nПопробуйте другой поисковый запрос"
+                        } else {
+                            "Nothing found.\nTry another search request"
+                        },
+                    )
+                }
+                else -> {
+                    val favoriteIds = state.favoriteSessionIds
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding(),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        groupedResults.forEach { (date, daySessions) ->
+                            item(key = "search-date-$date") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MssScheduleSpec.locationStripBg)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    WireText(
+                                        text = formatDayHeaderLabel(date, ru),
+                                        size = 13.sp,
+                                        lineHeight = 18.sp,
+                                        weight = FontWeight.Medium,
+                                        color = SiriusColors.Ink,
+                                        letterSpacing = 0.sp,
+                                    )
+                                }
                             }
-                        }
-                        itemsIndexed(
-                            items = daySessions,
-                            key = { _, s -> "search-${s.id}" },
-                        ) { _, session ->
-                            val isEnrolled = session.scheduled || session.id in favoriteIds
-                            val isLive = isSessionLiveNow(session, today, nowClock)
-                            val isExpanded = expandedIds["search-${session.id}"] == true
-                            val resolvedPoiId = MapVenueData.resolvePoiForVenue(
-                                location = session.room,
-                                fallbackKind = session.kind.ifBlank { "session" },
-                            )
-                            Box(modifier = Modifier.padding(horizontal = 8.dp)) {
-                                MssModalSearchSessionCard(
-                                    session = session,
-                                    isFavorite = isEnrolled,
-                                    isLive = isLive,
-                                    expanded = isExpanded,
-                                    peopleByName = peopleByName,
-                                    ru = ru,
-                                    onClick = { state.openSession(session.id) },
-                                    onToggleFavorite = { toggleSessionEnrollment(state, session) },
-                                    onToggleExpand = { expandedIds["search-${session.id}"] = !isExpanded },
-                                    onPlotRoute = {
-                                        state.openMapWithRouteTo(
-                                            poiId = resolvedPoiId,
-                                            title = session.title,
-                                            subtitle = listOf(
-                                                formatDayMonth(session.date),
-                                                session.timeRange,
-                                                session.room,
-                                            ).filter { it.isNotBlank() }.joinToString(" · "),
-                                        )
-                                    },
-                                )
+                            itemsIndexed(
+                                items = daySessions,
+                                key = { _, s -> "search-${s.id}" },
+                            ) { _, session ->
+                                val isEnrolled = session.scheduled || session.id in favoriteIds
+                                val isLive = isSessionLiveNow(session, today, nowClock)
+                                Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                    MssModalSearchSessionCard(
+                                        session = session,
+                                        isFavorite = isEnrolled,
+                                        isLive = isLive,
+                                        peopleByName = peopleByName,
+                                        ru = ru,
+                                        onClick = { state.openSession(session.id) },
+                                        onToggleFavorite = { toggleSessionEnrollment(state, session) },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MssSearchEmptyPlaceholder(message: String) {
+    // Exact `search_schedule_view.xml` `emptyView`: icon_search_96 tinted ?attr/colorOutline, 14sp/20sp, px=50dp
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(horizontal = 50.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                imageVector = WireIcons.EmptySearch,
+                contentDescription = null,
+                tint = SiriusColors.Outline,
+                modifier = Modifier.size(96.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            WireText(
+                text = message,
+                size = 14.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Normal,
+                color = SiriusColors.Muted,
+                letterSpacing = 0.sp,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
@@ -998,6 +1260,7 @@ private fun MssLocationsChipStrip(
     selectedRoom: String?,
     ru: Boolean,
     onSelectRoom: (String?) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val allChips = remember(rooms, ru) {
         listOf<String?>(null) + rooms
@@ -1007,9 +1270,9 @@ private fun MssLocationsChipStrip(
     LaunchedEffect(Unit) { playedIntro = true }
 
     LazyRow(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(top = 10.dp),
+            .padding(top = 6.dp),
         contentPadding = PaddingValues(
             start = MssScheduleSpec.TimeColumnWidth - 2.dp, // aligns flush with cards (endless/sessions/k.java)
             end = MssScheduleSpec.CardEndMargin,
@@ -1042,14 +1305,14 @@ private fun MssLocationsChipStrip(
                     .background(bgColor)
                     .mssMenuViewPress()
                     .clickable { onSelectRoom(room) }
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 WireText(
                     text = label,
                     size = 15.sp,
-                    lineHeight = 19.sp,
-                    weight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    lineHeight = 20.sp,
+                    weight = FontWeight.Normal,
                     color = textColor,
                     letterSpacing = 0.sp,
                     maxLines = 1,
@@ -1145,6 +1408,7 @@ private fun MssScheduleDayItem(
         formatDaySubLabel(date, useShortWeekday, ru)
     }
 
+    // Exact `schedule_day_item_view.xml`: clean tint swap without artificial bouncy scaling
     val digitBg by animateColorAsState(
         targetValue = if (selected) SiriusColors.Accent else Color.Transparent,
         animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
@@ -1160,14 +1424,6 @@ private fun MssScheduleDayItem(
         animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
         label = "DayNameInk",
     )
-    val digitScale by animateFloatAsState(
-        targetValue = if (selected) 1.06f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
-        label = "DayDigitScale",
-    )
 
     Column(
         modifier = modifier
@@ -1181,13 +1437,9 @@ private fun MssScheduleDayItem(
         Box(
             modifier = Modifier
                 .defaultMinSize(minWidth = 24.dp, minHeight = 24.dp)
-                .graphicsLayer {
-                    scaleX = digitScale
-                    scaleY = digitScale
-                }
                 .clip(RoundedCornerShape(12.dp))
                 .background(digitBg)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             WireText(
@@ -1230,7 +1482,7 @@ private fun MssScheduleFilterFab(
 ) {
     val label = when (selectedTopics.size) {
         0 -> ""
-        1 -> selectedTopics.first()
+        1 -> localizeScheduleTag(selectedTopics.first(), ru)
         else -> if (ru) "Темы (${selectedTopics.size})" else "Topics (${selectedTopics.size})"
     }
     val extended = label.isNotEmpty()
@@ -1341,7 +1593,11 @@ private fun MssTagsSelectionModal(
 
         if (topics.isEmpty()) {
             MssEmptyState(
-                message = if (ru) "Темы пока не добавлены" else "No topics yet",
+                message = if (ru) {
+                    "Данные скоро будут опубликованы. Следите за обновлениями!"
+                } else {
+                    "We're still working on this section, please check back later!"
+                },
                 icon = null,
             )
         } else {
@@ -1366,7 +1622,7 @@ private fun MssTagsSelectionModal(
                     )
                     Spacer(Modifier.width(16.dp))
                     WireText(
-                        text = topic,
+                        text = localizeScheduleTag(topic, ru),
                         size = 16.sp,
                         lineHeight = 20.sp,
                         weight = FontWeight.Normal,
@@ -1421,6 +1677,99 @@ private fun MssTagsSelectionModal(
 }
 
 // ---------------------------------------------------------------------------
+// Exact MSS Favorite Buttons (`SessionFavoriteButton` 16dp on cards,
+// `FavoriteMenuView` 24dp in SessionDetail Toolbar — no artificial bounce)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun MssCardFavoriteButton(
+    isFavorite: Boolean,
+    onToggle: () -> Unit,
+    ru: Boolean,
+    isTransparentCard: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    // Exact `favorite_button_tint.xml` & `SessionFavoriteButtonThemeTransformer`
+    val uncheckedTint = when {
+        isTransparentCard && SiriusColors.isDark -> Color.White.copy(alpha = 0.40f)
+        isTransparentCard -> Color(0xFF8F9DAD).copy(alpha = 0.50f)
+        SiriusColors.isDark -> SiriusColors.Muted.copy(alpha = 0.45f)
+        else -> Color(0xFF8F9DAD).copy(alpha = 0.40f)
+    }
+    val tint by animateColorAsState(
+        targetValue = if (isFavorite) SiriusColors.SunflowerYellow else uncheckedTint,
+        animationSpec = tween(durationMillis = 120, easing = MssMotion.Standard),
+        label = "MssCardFavoriteTint",
+    )
+
+    // Exact `SessionFavoriteButton`: 16dp star positioned at top=8dp, end=8dp inside a 40dp touch target
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onToggle,
+            ),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Icon(
+            imageVector = WireIcons.StarFilled,
+            contentDescription = if (ru) {
+                if (isFavorite) "Убрать из избранного" else "В избранное"
+            } else {
+                if (isFavorite) "Remove from favorites" else "Add to favorites"
+            },
+            tint = tint,
+            modifier = Modifier
+                .padding(top = 8.dp, end = 8.dp)
+                .size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun MssToolbarFavoriteButton(
+    isFavorite: Boolean,
+    onToggle: () -> Unit,
+    ru: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // Exact `FavoriteMenuView.setTint`: #FFD900 checked; white@40% on dark / toolbarTint@20% on light
+    val uncheckedTint = if (SiriusColors.isDark) {
+        Color.White.copy(alpha = 0.40f)
+    } else {
+        SiriusColors.Ink.copy(alpha = 0.20f)
+    }
+    val tint by animateColorAsState(
+        targetValue = if (isFavorite) SiriusColors.SunflowerYellow else uncheckedTint,
+        animationSpec = tween(durationMillis = 120, easing = MssMotion.Standard),
+        label = "MssToolbarFavoriteTint",
+    )
+
+    Box(
+        modifier = modifier
+            .size(AppSpacing.touchTarget)
+            .clip(CircleShape)
+            .mssMenuViewPress()
+            .clickable(onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = WireIcons.StarFilled,
+            contentDescription = if (ru) {
+                if (isFavorite) "Убрать из избранного" else "В избранное"
+            } else {
+                if (isFavorite) "Remove from favorites" else "Add to favorites"
+            },
+            tint = tint,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Session Row Anatomy (`regular_schedule_report_view.xml`,
 // `regular_schedule_event_view.xml`, `regular_schedule_filler_view.xml`)
 // ---------------------------------------------------------------------------
@@ -1432,15 +1781,12 @@ private fun MssRegularSessionRow(
     isFavorite: Boolean,
     isLive: Boolean,
     showLocation: Boolean,
-    expanded: Boolean,
     peopleByName: Map<String, Person>,
     ru: Boolean,
     conflictCount: Int = 0,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onToggleExpand: () -> Unit,
     onOpenConflictPicker: (() -> Unit)? = null,
-    onPlotRoute: (() -> Unit)? = null,
 ) {
     val cardKind = classifySessionCardKind(session)
 
@@ -1469,7 +1815,7 @@ private fun MssRegularSessionRow(
                 )
             }
             Text(
-                text = session.title,
+                text = "${session.title}\u200A",
                 fontFamily = AppFontFamily,
                 fontSize = 15.sp,
                 lineHeight = 18.sp,
@@ -1500,39 +1846,47 @@ private fun MssRegularSessionRow(
 
         if (cardKind == SessionCardKind.Event) {
             // Exact `regular_schedule_event_view.xml`: Card.Transparent, cornerRadius=4dp
-            Row(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(MssShapes.ScheduleCard)
                     .background(MssScheduleSpec.transparentCardBg)
                     .mssMenuViewPress()
-                    .clickable(onClick = onClick)
-                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
-                verticalAlignment = Alignment.Top,
+                    .clickable(onClick = onClick),
             ) {
-                Icon(
-                    imageVector = WireIcons.ClockAlarm,
-                    contentDescription = null,
-                    tint = SiriusColors.Ink,
+                Row(
                     modifier = Modifier
-                        .padding(top = 10.dp)
-                        .size(15.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                WireText(
-                    text = session.title,
-                    size = 15.sp,
-                    lineHeight = 18.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.Ink,
-                    letterSpacing = 0.sp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 8.dp),
-                )
-                MssFavoriteToggle(
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 28.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.ClockAlarm,
+                        contentDescription = null,
+                        tint = SiriusColors.Ink,
+                        modifier = Modifier
+                            .padding(top = 14.dp)
+                            .size(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    WireText(
+                        text = session.title,
+                        size = 15.sp,
+                        lineHeight = 18.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 12.dp),
+                    )
+                }
+                MssCardFavoriteButton(
                     isFavorite = isFavorite,
                     onToggle = onToggleFavorite,
+                    ru = ru,
+                    isTransparentCard = true,
+                    modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
         } else {
@@ -1542,7 +1896,6 @@ private fun MssRegularSessionRow(
                 isFavorite = isFavorite,
                 isLive = isLive,
                 showLocation = showLocation,
-                expanded = expanded,
                 peopleByName = peopleByName,
                 ru = ru,
                 conflictCount = conflictCount,
@@ -1550,9 +1903,7 @@ private fun MssRegularSessionRow(
                 elevation = MssElevation.ContentCard,
                 onClick = onClick,
                 onToggleFavorite = onToggleFavorite,
-                onToggleExpand = onToggleExpand,
                 onOpenConflictPicker = onOpenConflictPicker,
-                onPlotRoute = onPlotRoute,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1565,7 +1916,6 @@ private fun MssRegularReportCard(
     isFavorite: Boolean,
     isLive: Boolean,
     showLocation: Boolean,
-    expanded: Boolean,
     peopleByName: Map<String, Person>,
     ru: Boolean,
     conflictCount: Int,
@@ -1573,15 +1923,14 @@ private fun MssRegularReportCard(
     elevation: Dp,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onToggleExpand: () -> Unit,
     onOpenConflictPicker: (() -> Unit)?,
-    onPlotRoute: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val tags = remember(session.tags, session.category) {
         session.tags.ifEmpty { listOfNotNull(session.category.takeIf { it.isNotBlank() }) }
     }
-    val canExpand = session.description.isNotBlank() || onPlotRoute != null
+    val conflictAction = if (conflictCount > 1) onOpenConflictPicker else null
+    val hasConflictPill = conflictAction != null
     val cardShape = MssShapes.ScheduleCard // exact cornerRadius="4dp"
 
     Column(
@@ -1600,7 +1949,7 @@ private fun MssRegularReportCard(
                     .padding(top = 12.dp, start = 12.dp)
                     .clip(MssScheduleSpec.LiveBadgeShape)
                     .background(MssScheduleSpec.LiveBadgeRed)
-                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 WireText(
                     text = if (ru) "Идет сейчас" else "On air",
@@ -1615,196 +1964,143 @@ private fun MssRegularReportCard(
             }
         }
 
-        // Title + Top-end MssFavoriteToggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-        ) {
-            WireText(
-                text = session.title,
-                size = 15.sp,
-                lineHeight = 18.sp,
-                weight = FontWeight.Medium,
-                color = SiriusColors.Ink,
-                letterSpacing = 0.sp,
-                maxLines = 5,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(
-                        start = 12.dp,
-                        top = 12.dp,
-                        end = 4.dp,
-                        bottom = if (tags.isEmpty() && session.speakers.isEmpty() && !showLocation && !canExpand) 12.dp else 0.dp,
-                    ),
-            )
-            MssFavoriteToggle(
-                isFavorite = isFavorite,
-                onToggle = onToggleFavorite,
-                modifier = Modifier.padding(top = 2.dp, end = 2.dp),
-            )
-        }
+        // Exact inner `ConstraintLayout` of `regular_schedule_report_view.xml`:
+        // `titleView` (mt=12, ms=12, me=28), `tagsView` (mt=6, ms=12, me=8),
+        // `speakersView` (mt=16/goneMt=0, mb=12, ms=12, me=8), `locationView` (bottom strip),
+        // overlaid with top-end `favoriteButton` (mt=8, me=8, 16dp star, 40dp hit area).
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                WireText(
+                    text = session.title,
+                    size = 15.sp,
+                    lineHeight = 18.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                    letterSpacing = 0.sp,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 12.dp,
+                            top = 12.dp,
+                            end = 28.dp,
+                            bottom = if (tags.isEmpty() && session.speakers.isEmpty() && !hasConflictPill) 12.dp else 0.dp,
+                        ),
+                )
 
-        // Exact `BulletListView` (`tagsView`: 8dp colored circle + 8dp gap + 12sp medium #8f9dad)
-        if (tags.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 12.dp,
-                        end = 8.dp,
-                        top = 6.dp,
-                        bottom = if (session.speakers.isEmpty()) 12.dp else 0.dp,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                tags.forEach { tag ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MssScheduleSpec.tagColor(tag)),
-                        )
-                        Spacer(Modifier.width(8.dp))
+                // Exact `BulletListView` (`tagsView`: 8dp colored circle + 8dp gap + 12sp medium #8f9dad)
+                if (tags.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 12.dp,
+                                end = 8.dp,
+                                top = 6.dp,
+                                bottom = if (session.speakers.isEmpty() && !hasConflictPill) 12.dp else 0.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        tags.forEach { tag ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MssScheduleSpec.tagColor(tag)),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                WireText(
+                                    text = localizeScheduleTag(tag, ru),
+                                    size = 12.sp,
+                                    lineHeight = 16.sp,
+                                    weight = FontWeight.Medium,
+                                    color = SiriusColors.Muted,
+                                    letterSpacing = 0.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Exact `SessionReportSpeakersView` (`session_report_speakers_view.xml`)
+                if (session.speakers.isNotEmpty()) {
+                    MssCardSpeakersBlock(
+                        speakers = session.speakers,
+                        peopleByName = peopleByName,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 12.dp,
+                                end = 8.dp,
+                                top = if (tags.isNotEmpty()) 16.dp else 12.dp,
+                                bottom = 12.dp,
+                            ),
+                    )
+                }
+
+                // Conflict switch row (only when overlapping items exist in Favorites)
+                if (conflictAction != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = if (session.speakers.isEmpty()) 8.dp else 0.dp,
+                                bottom = 10.dp,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         WireText(
-                            text = tag,
+                            text = if (ru) "Наложение · выбрать ($conflictCount)" else "Conflict · switch ($conflictCount)",
+                            size = 12.sp,
+                            lineHeight = 16.sp,
+                            weight = FontWeight.Medium,
+                            color = SiriusColors.Accent,
+                            letterSpacing = 0.sp,
+                            modifier = Modifier
+                                .clip(MssShapes.Badge)
+                                .background(SiriusColors.PrimaryContainer)
+                                .clickable(onClick = conflictAction)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                // Exact `locationView` (`Widget.Eventicious.SessionItem.Location`: #E9EBEF, ps=12, pe=8, py=4, right-aligned; GONE when empty or filtered to single hall)
+                if (showLocation && session.room.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MssScheduleSpec.locationStripBg)
+                            .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        WireText(
+                            text = session.room,
                             size = 12.sp,
                             lineHeight = 16.sp,
                             weight = FontWeight.Medium,
                             color = SiriusColors.Muted,
                             letterSpacing = 0.sp,
+                            textAlign = TextAlign.End,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
-        }
 
-        // Exact `SessionReportSpeakersView` (`session_report_speakers_view.xml`)
-        if (session.speakers.isNotEmpty()) {
-            MssCardSpeakersBlock(
-                speakers = session.speakers,
-                peopleByName = peopleByName,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = 12.dp,
-                        end = 8.dp,
-                        top = if (tags.isNotEmpty()) 12.dp else 10.dp,
-                        bottom = 12.dp,
-                    ),
+            MssCardFavoriteButton(
+                isFavorite = isFavorite,
+                onToggle = onToggleFavorite,
+                ru = ru,
+                modifier = Modifier.align(Alignment.TopEnd),
             )
-        }
-
-        // Conflict switch row (only when overlapping items exist in Favorites)
-        if (conflictCount > 1 && onOpenConflictPicker != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WireText(
-                    text = if (ru) "Наложение · выбрать ($conflictCount)" else "Conflict · switch ($conflictCount)",
-                    size = 12.sp,
-                    lineHeight = 16.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.Accent,
-                    letterSpacing = 0.sp,
-                    modifier = Modifier
-                        .clip(MssShapes.Badge)
-                        .background(SiriusColors.PrimaryContainer)
-                        .clickable(onClick = onOpenConflictPicker)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
-        }
-
-        // Smooth expandable preview (`MssExpandableCardContent`) with clean MSS «Маршрут в зал» button
-        if (canExpand) {
-            MssExpandableCardContent(expanded = expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                ) {
-                    MssDivider(modifier = Modifier.padding(bottom = 10.dp))
-                    if (session.description.isNotBlank()) {
-                        WireText(
-                            text = session.description,
-                            size = 13.sp,
-                            lineHeight = 18.sp,
-                            color = SiriusColors.Ink.copy(alpha = 0.85f),
-                            letterSpacing = 0.sp,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (onPlotRoute != null) {
-                            MssRouteToHallPillButton(
-                                text = if (ru) "Маршрут в зал" else "Route to hall",
-                                onClick = onPlotRoute,
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        WireText(
-                            text = if (ru) "Подробнее" else "Details",
-                            size = 13.sp,
-                            lineHeight = 18.sp,
-                            weight = FontWeight.Medium,
-                            color = SiriusColors.Accent,
-                            letterSpacing = 0.sp,
-                            modifier = Modifier
-                                .clip(MssShapes.Badge)
-                                .clickable(onClick = onClick)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Exact `locationView` (`Widget.Eventicious.SessionItem.Location`, #E9EBEF strip, right-aligned hall)
-        if (showLocation || canExpand) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MssScheduleSpec.locationStripBg)
-                    .then(if (canExpand) Modifier.clickable(onClick = onToggleExpand) else Modifier)
-                    .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (canExpand) {
-                    MssAnimatedChevron(
-                        expanded = expanded,
-                        tint = SiriusColors.Muted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                if (showLocation) {
-                    WireText(
-                        text = session.room,
-                        size = 12.sp,
-                        lineHeight = 16.sp,
-                        weight = FontWeight.Medium,
-                        color = SiriusColors.Muted,
-                        letterSpacing = 0.sp,
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
         }
     }
 }
@@ -1814,13 +2110,10 @@ private fun MssModalSearchSessionCard(
     session: SessionItem,
     isFavorite: Boolean,
     isLive: Boolean,
-    expanded: Boolean,
     peopleByName: Map<String, Person>,
     ru: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onToggleExpand: () -> Unit,
-    onPlotRoute: () -> Unit,
 ) {
     // Modal & Search schedule cards (`modal_schedule_view.xml`): flat elevation=0dp on colorPrimaryContainer (#e9eef5)
     Row(
@@ -1838,7 +2131,6 @@ private fun MssModalSearchSessionCard(
             isFavorite = isFavorite,
             isLive = isLive,
             showLocation = session.room.isNotBlank(),
-            expanded = expanded,
             peopleByName = peopleByName,
             ru = ru,
             conflictCount = 0,
@@ -1846,9 +2138,7 @@ private fun MssModalSearchSessionCard(
             elevation = MssElevation.None,
             onClick = onClick,
             onToggleFavorite = onToggleFavorite,
-            onToggleExpand = onToggleExpand,
             onOpenConflictPicker = null,
-            onPlotRoute = onPlotRoute,
             modifier = Modifier.weight(1f),
         )
     }
@@ -2161,40 +2451,53 @@ private fun MssRouteToHallPillButton(
 
 // ---------------------------------------------------------------------------
 // Schedule & Favorites Placeholder (`sessions_placeholder.xml`)
-// Positioned cleanly above the 50% horizontal guideline with ONE crisp sentence
+// Positioned cleanly above the 50% horizontal `centerGuideline`
 // ---------------------------------------------------------------------------
 
 @Composable
 private fun MssSchedulePlaceholder(
     icon: ImageVector,
     message: String,
+    title: String? = null,
     iconSize: Dp = 48.dp,
     actionText: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val upperHalf = maxHeight * 0.56f
+        val upperHalf = maxHeight * 0.54f
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = upperHalf)
-                .padding(horizontal = 40.dp, vertical = 24.dp),
+                .padding(horizontal = 40.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = SiriusColors.Muted.copy(alpha = 0.72f),
+                tint = SiriusColors.Ink.copy(alpha = 0.80f),
                 modifier = Modifier.size(iconSize),
             )
             Spacer(Modifier.height(12.dp))
+            if (!title.isNullOrBlank()) {
+                WireText(
+                    text = title,
+                    size = 20.sp,
+                    lineHeight = 28.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                    letterSpacing = 0.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
             WireText(
                 text = message,
                 size = 16.sp,
                 lineHeight = 24.sp,
                 weight = FontWeight.Normal,
-                color = SiriusColors.Muted,
+                color = SiriusColors.Ink.copy(alpha = 0.72f),
                 letterSpacing = 0.sp,
                 textAlign = TextAlign.Center,
             )
@@ -2247,11 +2550,13 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
     }
 
     // Exact MSS dynamic tab ordering (`ui/session/h.java`: POLLS -> INFO -> QUESTIONS)
-    val availableTabs = remember(sessionPolls.isNotEmpty()) {
+    // Suppresses tab bar automatically when only `INFO` is present (`Single-Tab Collapse Suppression`).
+    val hasQuestionsTab = session != null && (classifySessionCardKind(session) != SessionCardKind.Filler || qaItems.isNotEmpty())
+    val availableTabs = remember(sessionPolls.isNotEmpty(), hasQuestionsTab) {
         buildList {
             if (sessionPolls.isNotEmpty()) add(SessionDetailTab.Polls)
             add(SessionDetailTab.Info)
-            add(SessionDetailTab.Questions)
+            if (hasQuestionsTab) add(SessionDetailTab.Questions)
         }
     }
     var activeTab by remember(sessionId) { mutableStateOf(SessionDetailTab.Info) }
@@ -2275,12 +2580,27 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
         }
     }
 
-    // Exact `sa.c` toolbar title reveal when header title scrolls past top of card
-    val showCollapsedTitle = activeTab == SessionDetailTab.Info && infoScrollState.value > 72
-    val topBarTitle = when {
-        session == null -> if (ru) "Сессия" else "Session"
-        showCollapsedTitle -> session.title
-        else -> if (ru) "Сессия" else "Session"
+    // Exact `sa.c` collapsing toolbar title: hidden while header title is visible, slides up into Toolbar on scroll
+    val toolbarTitleReveal by remember(activeTab, sessionId) {
+        derivedStateOf {
+            val raw = when (activeTab) {
+                SessionDetailTab.Info -> (infoScrollState.value - 24f) / 72f
+                SessionDetailTab.Questions -> if (qaListState.firstVisibleItemIndex > 0 || qaListState.firstVisibleItemScrollOffset > 48) 1f else 0f
+                SessionDetailTab.Polls -> (pollsScrollState.value - 24f) / 72f
+            }
+            raw.coerceIn(0f, 1f)
+        }
+    }
+
+    // Exact `ui/session/g.java`: 300ms fade-in of tabLayout when tabCount > 1
+    val tabsFadeIn = remember(sessionId) { Animatable(0f) }
+    LaunchedEffect(sessionId, availableTabs.size > 1) {
+        if (availableTabs.size > 1) {
+            tabsFadeIn.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = MssMotion.CrossfadeMs, easing = MssMotion.Standard),
+            )
+        }
     }
 
     Column(
@@ -2288,41 +2608,96 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
             .fillMaxSize()
             .background(SiriusColors.Background),
     ) {
-        // Exact `session_view.xml` Toolbar + `res/menu/session_details.xml`
-        MssTopBar(
-            title = topBarTitle,
-            onBack = { state.handleBack() },
-            scrolled = isScrolled,
-            backgroundColor = SiriusColors.Surface,
-            actions = {
-                if (session != null) {
-                    MssTopBarActionButton(
-                        icon = WireIcons.CalendarPlus,
-                        contentDescription = if (ru) "Поделиться сессией" else "Share session",
-                        onClick = {
-                            val summary = buildString {
-                                append(session.title)
-                                append("\n")
-                                append(formatDayMonth(session.date))
-                                if (session.timeRange.isNotBlank()) {
-                                    append(", ")
-                                    append(session.timeRange)
-                                }
-                                if (session.room.isNotBlank()) {
-                                    append("\n")
-                                    append(session.room)
-                                }
-                            }
-                            shareAction(session.title, summary)
+        // Exact `session_view.xml` single Toolbar on SiriusColors.Background (`←` + collapsing title + Calendar/Share + 24dp Favorite star)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SiriusColors.Background)
+                .statusBarsPadding()
+                .height(AppSpacing.actionBarSize)
+                .padding(start = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(AppSpacing.touchTarget)
+                    .clip(CircleShape)
+                    .mssMenuViewPress()
+                    .clickable { state.handleBack() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = WireIcons.Back,
+                    contentDescription = if (ru) "Назад" else "Back",
+                    tint = SiriusColors.Ink,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clipToBounds(),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (session == null) {
+                    WireText(
+                        text = if (ru) "Сессия" else "Session",
+                        size = 20.sp,
+                        lineHeight = 26.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    WireText(
+                        text = session.title,
+                        size = 20.sp,
+                        lineHeight = 26.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = toolbarTitleReveal
+                            translationY = (1f - toolbarTitleReveal) * 18.dp.toPx()
                         },
                     )
-                    MssFavoriteToggle(
-                        isFavorite = isEnrolled,
-                        onToggle = { toggleSessionEnrollment(state, session) },
-                    )
                 }
-            },
-        )
+            }
+            if (session != null) {
+                MssTopBarActionButton(
+                    icon = WireIcons.CalendarPlus,
+                    contentDescription = if (ru) "Добавить в календарь" else "Add to calendar",
+                    tint = SiriusColors.Ink,
+                    onClick = {
+                        val summary = buildString {
+                            append(session.title)
+                            append("\n")
+                            append(formatDayMonth(session.date))
+                            if (session.timeRange.isNotBlank()) {
+                                append(", ")
+                                append(session.timeRange)
+                            }
+                            if (session.room.isNotBlank()) {
+                                append("\n")
+                                append(session.room)
+                            }
+                        }
+                        shareAction(session.title, summary)
+                    },
+                )
+                MssToolbarFavoriteButton(
+                    isFavorite = isEnrolled,
+                    onToggle = { toggleSessionEnrollment(state, session) },
+                    ru = ru,
+                )
+            }
+        }
 
         if (session == null) {
             MssSchedulePlaceholder(
@@ -2356,7 +2731,7 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
         }
         val isLive = isSessionLiveNow(session, today, nowClock)
 
-        // Exact `Widget.Eventicious.ContentCard` shell (`marginHorizontal=10dp`, top corners `6dp`, `elevation=1dp`)
+        // Exact `Widget.Eventicious.ContentCard` shell (`marginHorizontal=10dp`, `marginTop=1dp`, top corners `6dp`, `elevation=1dp`)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -2364,7 +2739,7 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                 .padding(
                     start = AppSpacing.contentCardMarginH,
                     end = AppSpacing.contentCardMarginH,
-                    top = 6.dp,
+                    top = 1.dp,
                 )
                 .then(
                     if (!SiriusColors.isDark) {
@@ -2376,7 +2751,7 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                 .clip(MssShapes.ContentCardTop)
                 .background(SiriusColors.Surface),
         ) {
-            // Exact `session_header_view.xml`: Title + Collapsing TabLayout
+            // Exact `session_header_view.xml`: Title (`16sp/21sp Medium`, `mt=12dp`, `mx=12dp`) + Dynamic TabLayout (`mt=16dp`, hidden if only Info)
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (isLive) {
                     Box(
@@ -2384,7 +2759,7 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                             .padding(start = 12.dp, top = 12.dp)
                             .clip(MssScheduleSpec.LiveBadgeShape)
                             .background(MssScheduleSpec.LiveBadgeRed)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         WireText(
                             text = if (ru) "Идет сейчас" else "On air",
@@ -2399,7 +2774,7 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                 WireText(
                     text = session.title,
                     size = 16.sp,
-                    lineHeight = 22.sp,
+                    lineHeight = 21.sp,
                     weight = FontWeight.Medium,
                     color = SiriusColors.Ink,
                     letterSpacing = 0.sp,
@@ -2409,11 +2784,12 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                             start = 12.dp,
                             end = 12.dp,
                             top = 12.dp,
-                            bottom = if (availableTabs.size <= 1) 16.dp else 10.dp,
+                            bottom = if (availableTabs.size <= 1) 16.dp else 0.dp,
                         ),
                 )
 
                 if (availableTabs.size > 1) {
+                    Spacer(Modifier.height(16.dp))
                     val tabItems = availableTabs.map { tab ->
                         when (tab) {
                             SessionDetailTab.Polls -> MssTabItem(
@@ -2441,65 +2817,71 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                         unselectedColor = SiriusColors.Muted,
                         containerColor = SiriusColors.Surface,
                         showDivider = true,
+                        modifier = Modifier.graphicsLayer { alpha = tabsFadeIn.value },
                     )
-                } else {
-                    MssDivider()
                 }
             }
 
-            // Tab Body (`viewShifter` crossfade)
-            AnimatedContent(
-                targetState = activeTab,
-                transitionSpec = { mssFadeTransition() },
+            // Tab Body (`viewShifter` crossfade) + subtle scroll elevation shadow
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                label = "SessionDetailTab",
-            ) { tab ->
-                when (tab) {
-                    SessionDetailTab.Info -> {
-                        SessionInfoTabContent(
-                            state = state,
-                            session = session,
-                            resolvedRoomName = resolvedRoomName,
-                            isEnrolled = isEnrolled,
-                            ratingSummary = ratingSummary,
-                            scrollState = infoScrollState,
-                            ru = ru,
-                            onPlotRoute = openRoute,
-                            onToggleFavorite = { toggleSessionEnrollment(state, session) },
-                            onOpenRatingModal = { ratingModalOpen = true },
-                            onSelectTagFilter = { tag ->
-                                state.scheduleProgramCategory = tag
-                                state.scheduleTab = 1
-                                state.handleBack()
-                            },
-                        )
-                    }
-                    SessionDetailTab.Questions -> {
-                        SessionQuestionsTabContent(
-                            sessionId = session.id,
-                            serverItems = qaItems,
-                            currentUserName = state.userName().ifBlank { if (ru) "Вы" else "You" },
-                            listState = qaListState,
-                            ru = ru,
-                            onSubmitQuestion = { text, anonymous ->
-                                state.postSessionQuestion(session.id, text, anonymous)
-                            },
-                            onToggleUpvote = { qaId ->
-                                state.upvoteSessionQuestion(session.id, qaId)
-                            },
-                        )
-                    }
-                    SessionDetailTab.Polls -> {
-                        SessionPollsTabContent(
-                            polls = sessionPolls,
-                            scrollState = pollsScrollState,
-                            ru = ru,
-                            onVote = { pollId, optionId -> state.votePoll(pollId, optionId) },
-                        )
+            ) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { mssFadeTransition() },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "SessionDetailTab",
+                ) { tab ->
+                    when (tab) {
+                        SessionDetailTab.Info -> {
+                            SessionInfoTabContent(
+                                state = state,
+                                session = session,
+                                resolvedRoomName = resolvedRoomName,
+                                ratingSummary = ratingSummary,
+                                scrollState = infoScrollState,
+                                ru = ru,
+                                onPlotRoute = openRoute,
+                                onOpenRatingModal = { ratingModalOpen = true },
+                                onSelectTagFilter = { tag ->
+                                    state.scheduleProgramCategory = tag
+                                    state.scheduleTab = 1
+                                    state.handleBack()
+                                },
+                            )
+                        }
+                        SessionDetailTab.Questions -> {
+                            SessionQuestionsTabContent(
+                                sessionId = session.id,
+                                serverItems = qaItems,
+                                currentUserName = state.userName().ifBlank { if (ru) "Вы" else "You" },
+                                listState = qaListState,
+                                ru = ru,
+                                onSubmitQuestion = { text, anonymous ->
+                                    state.postSessionQuestion(session.id, text, anonymous)
+                                },
+                                onToggleUpvote = { qaId ->
+                                    state.upvoteSessionQuestion(session.id, qaId)
+                                },
+                            )
+                        }
+                        SessionDetailTab.Polls -> {
+                            SessionPollsTabContent(
+                                polls = sessionPolls,
+                                scrollState = pollsScrollState,
+                                ru = ru,
+                                onVote = { pollId, optionId -> state.votePoll(pollId, optionId) },
+                            )
+                        }
                     }
                 }
+
+                MssScrollElevationShadow(
+                    scrolled = isScrolled,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
             }
         }
     }
@@ -2519,97 +2901,135 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
 }
 
 // ---------------------------------------------------------------------------
-// Session Info Tab (`session_info_view.xml`, exact 8-section vertical order)
+// Session Info Tab (`session_info_view.xml`, exact 8-section vertical order:
+// 1. Stream -> 2. Rating Banner -> 3. Speakers -> 4. Tags -> 5. Location ->
+// 6. Time -> 7. Attachments -> 8. Description; 16dp inter-section gaps)
 // ---------------------------------------------------------------------------
 
+@Suppress("DEPRECATION")
 @Composable
 private fun SessionInfoTabContent(
     state: AppState,
     session: SessionItem,
     resolvedRoomName: String,
-    isEnrolled: Boolean,
     ratingSummary: SessionRatingSummary?,
     scrollState: androidx.compose.foundation.ScrollState,
     ru: Boolean,
     onPlotRoute: () -> Unit,
-    onToggleFavorite: () -> Unit,
     onOpenRatingModal: () -> Unit,
     onSelectTagFilter: (String) -> Unit,
 ) {
+    val uriHandler = LocalUriHandler.current
+    val clipboardManager = LocalClipboardManager.current
     var descriptionExpanded by remember(session.id) { mutableStateOf(false) }
+    var streamLinkCopied by remember(session.id) { mutableStateOf(false) }
+
+    LaunchedEffect(streamLinkCopied) {
+        if (streamLinkCopied) {
+            delay(1800L)
+            streamLinkCopied = false
+        }
+    }
+
+    val (streamUrl, attachmentUrls) = remember(session.description) {
+        extractSessionUrls(session.description)
+    }
+    val showRatingBanner = classifySessionCardKind(session) == SessionCardKind.Report || ratingSummary?.isRated == true
+    val tags = remember(session.tags, session.category) {
+        session.tags.ifEmpty { listOfNotNull(session.category.takeIf { it.isNotBlank() }) }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
             .navigationBarsPadding()
-            .padding(top = 16.dp, bottom = 20.dp),
+            .padding(top = 16.dp, bottom = 12.dp),
     ) {
-        // Section 1: Clean MSS-styled «Маршрут в зал» CTA row (`session_stream_view.xml` geometry: primary button + 1:1 companion icon button)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        var hasPriorSection = false
+
+        // Section 1: Stream CTA (`session_stream_view.xml`) — shown when stream URL is present
+        if (streamUrl != null) {
+            hasPriorSection = true
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp)
-                    .clip(MssShapes.Control)
-                    .background(SiriusColors.Accent)
-                    .mssMenuViewPress()
-                    .clickable(onClick = onPlotRoute)
-                    .padding(horizontal = 16.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
             ) {
-                Icon(
-                    imageVector = WireIcons.Pin,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                WireText(
-                    text = if (ru) "Маршрут в зал" else "Route to hall",
-                    size = 15.sp,
-                    lineHeight = 20.sp,
-                    weight = FontWeight.Medium,
-                    color = Color.White,
-                    letterSpacing = 0.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            // 1:1 square companion button (`session_stream_view.xml` #F2F3F5) for My Schedule star toggle
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(MssShapes.Control)
-                    .background(SiriusColors.SurfaceContainerHighest),
-                contentAlignment = Alignment.Center,
-            ) {
-                MssFavoriteToggle(
-                    isFavorite = isEnrolled,
-                    onToggle = onToggleFavorite,
-                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .clip(MssShapes.Control)
+                        .background(SiriusColors.Accent)
+                        .mssMenuViewPress()
+                        .clickable { runCatching { uriHandler.openUri(streamUrl) } }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Start,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.Broadcast,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    WireText(
+                        text = if (streamLinkCopied) {
+                            if (ru) "Ссылка скопирована" else "Link copied to clipboard"
+                        } else {
+                            if (ru) "Смотреть трансляцию" else "Watch stream"
+                        },
+                        size = 15.sp,
+                        lineHeight = 20.sp,
+                        weight = FontWeight.Medium,
+                        color = Color.White,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                // Exact `session_stream_view.xml` 1:1 Copy button (`#F2F3F5`, `icon_copy_24`, tint `?attr/colorOutline`)
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(MssShapes.Control)
+                        .background(SiriusColors.SurfaceContainerHighest)
+                        .mssMenuViewPress()
+                        .clickable {
+                            clipboardManager.setText(AnnotatedString(streamUrl))
+                            streamLinkCopied = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (streamLinkCopied) WireIcons.Check else WireIcons.Copy,
+                        contentDescription = if (ru) "Копировать ссылку" else "Copy link",
+                        tint = if (streamLinkCopied) SiriusColors.Green else SiriusColors.Outline,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-
-        // Section 2: Exact `session_rating_not_rated_view.xml` / `session_rating_rated_view.xml`
-        MssSessionRatingBanner(
-            ratingSummary = ratingSummary,
-            ru = ru,
-            onClick = onOpenRatingModal,
-        )
+        // Section 2: Exact `session_rating_not_rated_view.xml` (#356AFF) / `session_rating_rated_view.xml` (#F2F3F5)
+        if (showRatingBanner) {
+            if (hasPriorSection) Spacer(Modifier.height(16.dp))
+            hasPriorSection = true
+            MssSessionRatingBanner(
+                ratingSummary = ratingSummary,
+                ru = ru,
+                onClick = onOpenRatingModal,
+            )
+        }
 
         // Section 3: Speakers List (`attendee_item.xml`, `56dp` circular avatar, FIRST bold LAST)
         if (session.speakers.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
+            if (hasPriorSection) Spacer(Modifier.height(16.dp))
+            hasPriorSection = true
             session.speakers.forEach { speakerName ->
                 val person = state.people.firstOrNull {
                     it.name.equals(speakerName.trim(), ignoreCase = true) ||
@@ -2623,12 +3043,10 @@ private fun SessionInfoTabContent(
             }
         }
 
-        // Section 4: Tags (`session_tag_item_view.xml`)
-        val tags = remember(session.tags, session.category) {
-            session.tags.ifEmpty { listOfNotNull(session.category.takeIf { it.isNotBlank() }) }
-        }
+        // Section 4: Tags (`session_tag_item_view.xml`, localized via `localizeTaxonomyTag`)
         if (tags.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
+            if (hasPriorSection) Spacer(Modifier.height(16.dp))
+            hasPriorSection = true
             tags.forEach { tag ->
                 Row(
                     modifier = Modifier
@@ -2651,7 +3069,7 @@ private fun SessionInfoTabContent(
                     }
                     Spacer(Modifier.width(12.dp))
                     WireText(
-                        text = tag,
+                        text = localizeScheduleTag(tag, ru),
                         size = 16.sp,
                         lineHeight = 22.sp,
                         weight = FontWeight.Normal,
@@ -2670,8 +3088,8 @@ private fun SessionInfoTabContent(
             }
         }
 
-        // Section 5: Location (`session_location_item_view.xml`, `Widget.Eventicious.Icon.Round` + `icon_pin_16`)
-        Spacer(Modifier.height(16.dp))
+        // Section 5: Location (`session_location_item_view.xml`, `Widget.Eventicious.Icon.Round` + `icon_pin_16` -> Floor-2 Map route!)
+        if (hasPriorSection) Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2700,7 +3118,7 @@ private fun SessionInfoTabContent(
             )
         }
 
-        // Section 6: Time (`session_time_item_view.xml`, `Widget.Eventicious.Icon.Round` + `icon_clock_16`)
+        // Section 6: Time (`session_time_item_view.xml`, `Widget.Eventicious.Icon.Round` + `icon_clock_16`, non-clickable)
         Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier
@@ -2724,7 +3142,43 @@ private fun SessionInfoTabContent(
             )
         }
 
-        // Section 7: Description (`xe.i` — 16sp, 24sp lineHeight, 12dp horizontal insets, expandable if long)
+        // Section 7: Attachments (`session_attachment_link_view.xml`) — shown when attachment links exist
+        if (attachmentUrls.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            attachmentUrls.forEach { linkUrl ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .mssMenuViewPress()
+                        .clickable { runCatching { uriHandler.openUri(linkUrl) } }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MssRoundEventIcon(icon = WireIcons.Attachment)
+                    Spacer(Modifier.width(12.dp))
+                    WireText(
+                        text = formatAttachmentLinkTitle(linkUrl, ru),
+                        size = 16.sp,
+                        lineHeight = 22.sp,
+                        weight = FontWeight.Normal,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = WireIcons.Link,
+                        contentDescription = null,
+                        tint = SiriusColors.Accent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+
+        // Section 8: Description (`xe.i` — 16sp, 24sp lineHeight, 12dp horizontal insets, expandable if long)
         if (session.description.isNotBlank()) {
             Spacer(Modifier.height(16.dp))
             val isLong = session.description.length > 260
@@ -2823,7 +3277,7 @@ private fun MssSessionInfoSpeakerRow(
             .fillMaxWidth()
             .mssMenuViewPress()
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MssAvatar(
@@ -2831,7 +3285,7 @@ private fun MssSessionInfoSpeakerRow(
             avatarUrl = person?.avatarUrl,
             size = 56.dp,
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = formattedName,
@@ -3260,9 +3714,14 @@ private fun SessionQuestionsTabContent(
 ) {
     val mapped = remember(serverItems, ru) {
         serverItems.map { item ->
+            val resolvedAuthor = when {
+                item.anonymous -> if (ru) "Анонимный участник" else "Anonymous"
+                item.authorName.isNotBlank() -> item.authorName
+                else -> if (ru) "Участник" else "Attendee"
+            }
             SessionQaRowModel(
                 id = item.id,
-                author = item.displayAuthor,
+                author = resolvedAuthor,
                 text = item.text,
                 time = item.createdAt.substringAfter('T', "").take(5).ifBlank { if (ru) "Сегодня" else "Today" },
                 upvotes = item.upvotes,
@@ -3583,6 +4042,7 @@ private fun SessionPollsTabContent(
                         val statusText = when {
                             poll.isVoted -> if (ru) "Пройден" else "Completed"
                             poll.status == "closed" -> if (ru) "Завершен" else "Ended"
+                            poll.status == "pending" -> if (ru) "Еще недоступен" else "Not available yet"
                             else -> if (ru) "Активен" else "Live"
                         }
                         Box(
@@ -3672,8 +4132,73 @@ private fun SessionPollsTabContent(
 }
 
 // ---------------------------------------------------------------------------
-// Pure KMP Domain Helpers (Enrollment, Grouping, Time, Formatting)
+// Pure KMP Domain Helpers (Localization, URL Extraction, Enrollment, Grouping)
 // ---------------------------------------------------------------------------
+
+private fun localizeScheduleTag(raw: String, ru: Boolean): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    val key = clean.lowercase()
+    val scheduleSpecific = when (key) {
+        "plenary" -> if (ru) "Пленарная сессия" else "Plenary session"
+        "science" -> if (ru) "Научная программа" else "Science track"
+        "business" -> if (ru) "Бизнес-программа" else "Business track"
+        "tech" -> if (ru) "Технологическая программа" else "Tech track"
+        "workshop" -> if (ru) "Практика" else "Workshop"
+        "keynote" -> if (ru) "Ключевой доклад" else "Keynote"
+        "panel" -> if (ru) "Панельная дискуссия" else "Panel discussion"
+        "pitch" -> if (ru) "Питч-сессия" else "Pitch session"
+        "networking" -> if (ru) "Нетворкинг" else "Networking"
+        "poster" -> if (ru) "Постерная сессия" else "Poster session"
+        "roundtable" -> if (ru) "Круглый стол" else "Roundtable"
+        "lecture" -> if (ru) "Лекция" else "Lecture"
+        "symposium" -> if (ru) "Симпозиум" else "Symposium"
+        else -> null
+    }
+    if (scheduleSpecific != null) return scheduleSpecific
+    return localizeTaxonomyTag(clean, ru)
+}
+
+private val SESSION_URL_REGEX = Regex("""https?://[^\s<>()"\]]+""", RegexOption.IGNORE_CASE)
+
+private fun extractSessionUrls(description: String): Pair<String?, List<String>> {
+    if (description.isBlank()) return null to emptyList()
+    val urls = SESSION_URL_REGEX.findAll(description)
+        .map { it.value.trimEnd('.', ',', ';', ':', '!', '?') }
+        .distinct()
+        .toList()
+    if (urls.isEmpty()) return null to emptyList()
+    val streamKeywords = listOf(
+        "youtube.com",
+        "youtu.be",
+        "vkvideo",
+        "vk.com/video",
+        "rutube",
+        "kinescope",
+        "vimeo.com",
+        "zoom.us",
+        "telemost",
+        "stream",
+        "broadcast",
+        "/live",
+    )
+    val streamUrl = urls.firstOrNull { url ->
+        val low = url.lowercase()
+        streamKeywords.any { kw -> low.contains(kw) }
+    }
+    val attachments = urls.filter { it != streamUrl }
+    return streamUrl to attachments
+}
+
+private fun formatAttachmentLinkTitle(url: String, ru: Boolean): String {
+    val withoutScheme = url.removePrefix("https://").removePrefix("http://").trimEnd('/')
+    val lastSegment = withoutScheme.substringAfterLast('/').substringBefore('?').trim()
+    return when {
+        lastSegment.contains('.') && lastSegment.length in 4..48 -> lastSegment
+        withoutScheme.isNotBlank() -> withoutScheme
+        else -> if (ru) "Материалы сессии" else "Session materials"
+    }
+}
 
 private fun classifySessionCardKind(session: SessionItem): SessionCardKind {
     val k = session.kind.trim().lowercase()

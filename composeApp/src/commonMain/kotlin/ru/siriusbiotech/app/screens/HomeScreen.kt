@@ -200,7 +200,7 @@ fun HomeScreen(state: AppState) {
             ?: suggestions.firstOrNull()
     }
 
-    // Exact MSS mainItems (3x3 open icon grid above hairline divider)
+    // Exact MSS mainItems (8 core items in 3-column open icon grid above hairline divider)
     val mainItems = listOf(
         MssMenuItem(
             id = "program",
@@ -252,27 +252,15 @@ fun HomeScreen(state: AppState) {
             icon = WireIcons.Hand,
             onClick = { state.openPartners() },
         ),
-        MssMenuItem(
-            id = "polls",
-            label = if (ru) "Опросы" else "Polls",
-            icon = WireIcons.Polls,
-            onClick = { state.openPolls() },
-        ),
     )
 
-    // Exact MSS systemItems (Profile, My QR, Sign out / Sign in below hairline divider)
+    // Exact MSS systemItems (Profile, Sign out / Sign in below hairline divider)
     val systemItems = listOf(
         MssMenuItem(
             id = "profile",
             label = if (ru) "Профиль" else "Profile",
             icon = WireIcons.Profile,
             onClick = { state.openProfile() },
-        ),
-        MssMenuItem(
-            id = "qr",
-            label = if (ru) "Мой QR" else "My QR",
-            icon = WireIcons.Qr,
-            onClick = { state.openQrBadge() },
         ),
         MssMenuItem(
             id = "auth_action",
@@ -357,7 +345,7 @@ fun HomeScreen(state: AppState) {
                         }
                     }
 
-                    // 2. Primary 3x3 MSS open icon grid
+                    // 2. Primary 3-column MSS open icon grid
                     itemsIndexed(
                         items = mainItems,
                         key = { _, item -> item.id },
@@ -390,7 +378,7 @@ fun HomeScreen(state: AppState) {
                         )
                     }
 
-                    // 4. Secondary system row (Profile | My QR | Exit / Sign in)
+                    // 4. Secondary system row (Profile | Exit / Sign in)
                     itemsIndexed(
                         items = systemItems,
                         key = { _, item -> item.id },
@@ -483,9 +471,9 @@ fun HomeScreen(state: AppState) {
             Spacer(Modifier.height(8.dp))
             WireText(
                 text = if (ru) {
-                    "Вы сможете снова войти по ID участника или электронной почте."
+                    "Вы сможете снова войти по коду участника или электронной почте."
                 } else {
-                    "You can sign back in anytime using your participant ID or email."
+                    "You can sign back in anytime using your participant code or email."
                 },
                 size = 14.sp,
                 lineHeight = 20.sp,
