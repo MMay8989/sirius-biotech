@@ -25,7 +25,13 @@ PUBLIC_URL = os.environ.get('SBS_PUBLIC_URL', 'https://158.160.205.107').rstrip(
 
 
 def file_mail_dir():
-    """Local file transport: write .eml files instead of sending over SMTP."""
+    """Local file transport: write .eml files instead of sending over SMTP.
+
+    As soon as SBS_SMTP_HOST is configured, real SMTP delivery takes priority;
+    the local folder remains a fallback while SMTP credentials are absent.
+    """
+    if (os.environ.get('SBS_SMTP_HOST') or '').strip():
+        return None
     raw = (os.environ.get('SBS_MAIL_FILE_DIR') or '').strip()
     return Path(raw) if raw else None
 
