@@ -1,21 +1,27 @@
 package ru.siriusbiotech.app.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,8 +29,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -37,8 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -49,34 +60,31 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import ru.siriusbiotech.app.design.AppCard
-import ru.siriusbiotech.app.design.Avatar
-import ru.siriusbiotech.app.design.BrandWordmark
-import ru.siriusbiotech.app.design.CloseButton
-import ru.siriusbiotech.app.design.DetailTopBar
-import ru.siriusbiotech.app.design.DividerLine
-import ru.siriusbiotech.app.design.EmptyState
-import ru.siriusbiotech.app.design.PillButton
-import ru.siriusbiotech.app.design.SectionTitle
+import ru.siriusbiotech.app.design.AppSpacing
+import ru.siriusbiotech.app.design.MssAvatar
+import ru.siriusbiotech.app.design.MssBottomSheet
+import ru.siriusbiotech.app.design.MssDivider
+import ru.siriusbiotech.app.design.MssElevation
+import ru.siriusbiotech.app.design.MssEmptyState
+import ru.siriusbiotech.app.design.MssFilterChip
+import ru.siriusbiotech.app.design.MssMotion
+import ru.siriusbiotech.app.design.MssShapes
+import ru.siriusbiotech.app.design.MssTopBar
+import ru.siriusbiotech.app.design.MssTopBarActionButton
 import ru.siriusbiotech.app.design.SegmentedTabs
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
-import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
-import ru.siriusbiotech.app.design.Tag
-import ru.siriusbiotech.app.design.WireBottomSheet
-import ru.siriusbiotech.app.design.WireChip
 import ru.siriusbiotech.app.design.WireIcons
-import ru.siriusbiotech.app.design.WireStatus
-import ru.siriusbiotech.app.design.WireStatusTone
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.design.mssMenuViewPress
 
 // ---------------------------------------------------------------------------
-// Self-contained UI Models for Rotating QR Badge, Table Check-in & Contacts
+// Self-contained UI Models for QR Badge, Table Check-in & Contacts
 // ---------------------------------------------------------------------------
 
-const val QR_BADGE_TTL_SECONDS = 300 // 5-minute rotating TTL
+const val QR_BADGE_TTL_SECONDS = 300 // 5-minute rotating code
 
 data class QrBadgeProfileUi(
     val userId: String,
@@ -85,6 +93,7 @@ data class QrBadgeProfileUi(
     val position: String,
     val roleBadge: String = "Участник",
     val badgeCodePrefix: String = "SBS27",
+    val avatarUrl: String? = null,
 )
 
 data class ExchangedContactUi(
@@ -109,14 +118,6 @@ data class ActiveTableCheckInUi(
 // Pure-Compose Deterministic QR Matrix Generator (Zero External Dependencies)
 // ---------------------------------------------------------------------------
 
-/**
- * Generates a deterministic 29x29 QR-compatible visual matrix with authentic:
- * - 3x 7x7 finder patterns + 1-module white separators (TL, TR, BL)
- * - 1x 5x5 alignment pattern (bottom-right)
- * - Alternating timing patterns on row 6 and col 6
- * - Fixed dark module at (size - 8, 8)
- * - Deterministic FNV-1a + xorshift64* data fill seeded from [payload]
- */
 internal fun generateDeterministicQrMatrix(payload: String, size: Int = 29): Array<BooleanArray> {
     val matrix = Array(size) { BooleanArray(size) }
     val reserved = Array(size) { BooleanArray(size) }
@@ -158,7 +159,6 @@ internal fun generateDeterministicQrMatrix(payload: String, size: Int = 29): Arr
         placeAlignment(size - 7, size - 7)
     }
 
-    // Timing patterns
     for (i in 8 until size - 8) {
         if (!reserved[6][i]) {
             reserved[6][i] = true
@@ -170,14 +170,12 @@ internal fun generateDeterministicQrMatrix(payload: String, size: Int = 29): Arr
         }
     }
 
-    // Format info strip & fixed dark module
     if (size - 8 in 0 until size && 8 in 0 until size) {
         reserved[size - 8][8] = true
         matrix[size - 8][8] = true
     }
 
-    // Seed PRNG deterministically from payload UTF-8 bytes (FNV-1a 64-bit)
-    var state = -3750763034362895579L // 0xcbf29ce484222325
+    var state = -3750763034362895579L // FNV-1a 64-bit
     val bytes = payload.encodeToByteArray()
     for (b in bytes) {
         state = state xor (b.toLong() and 0xFFL)
@@ -193,7 +191,6 @@ internal fun generateDeterministicQrMatrix(payload: String, size: Int = 29): Arr
         return ((mixed ushr 63) and 1L) == 1L
     }
 
-    // Fill remaining data modules with deterministic checker-masked bits
     for (r in 0 until size) {
         for (c in 0 until size) {
             if (!reserved[r][c]) {
@@ -225,7 +222,9 @@ internal fun deriveRotatingToken(userId: String, rotationStep: Int, prefix: Stri
 }
 
 // ---------------------------------------------------------------------------
-// Rotating QR Badge + Scan/Check-in + Exchanged Contacts Screen
+// Authentic MSS Digital QR Badge Screen (`com/eventicious/qr/profile/a.java`
+// & `auth/common/j.java` case 9: ContentCard + 88dp avatar + qr_frame.xml +
+// 18dp quiet zone + rounded QR modules + #F6F7F8 scan hint + icon_scan_20 CTA)
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -241,23 +240,33 @@ fun QrBadgeScreen(
     onOpenContactChat: (contactId: String) -> Unit = {},
     onOpenContactProfile: (contactId: String) -> Unit = {},
     onBack: () -> Unit = {},
+    onEditProfile: (() -> Unit)? = null,
 ) {
     var rotationStep by remember(profile.userId, initialRotationStep) { mutableIntStateOf(initialRotationStep) }
     var remainingSeconds by remember(ttlSeconds) { mutableIntStateOf(ttlSeconds.coerceAtLeast(30)) }
     var contacts by remember(initialContacts) { mutableStateOf(initialContacts) }
     var tableCheckInState by remember(activeTableCheckIn) { mutableStateOf(activeTableCheckIn) }
     var scanSheetOpen by remember { mutableStateOf(false) }
-    var scanSheetInitialTab by remember { mutableIntStateOf(0) } // 0=Обмен контактом, 1=Check-in у стола
+    var scanSheetInitialTab by remember { mutableIntStateOf(0) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
+
+    val scrollState = rememberScrollState()
 
     val currentToken = remember(profile.userId, profile.badgeCodePrefix, rotationStep) {
         deriveRotatingToken(profile.userId, rotationStep, profile.badgeCodePrefix)
     }
     val qrPayload = remember(profile, currentToken) {
-        "BEGIN:VCARD\nVERSION:3.0\nFN:${profile.fullName}\nORG:${profile.company}\nTITLE:${profile.position}\nX-SBS-TOKEN:$currentToken\nEND:VCARD"
+        buildString {
+            appendLine("BEGIN:VCARD")
+            appendLine("VERSION:3.0")
+            appendLine("FN:${profile.fullName}")
+            if (profile.company.isNotBlank()) appendLine("ORG:${profile.company}")
+            if (profile.position.isNotBlank()) appendLine("TITLE:${profile.position}")
+            appendLine("X-SBS-TOKEN:$currentToken")
+            append("END:VCARD")
+        }
     }
 
-    // Live 5-minute TTL countdown with automatic token rotation at 0s
     LaunchedEffect(rotationStep, ttlSeconds) {
         remainingSeconds = ttlSeconds.coerceAtLeast(30)
         while (remainingSeconds > 0) {
@@ -274,346 +283,448 @@ fun QrBadgeScreen(
             .fillMaxSize()
             .background(SiriusColors.Background),
     ) {
-        DetailTopBar(
+        // Exact MSS TopAppBar (g1.e): ← back + optional icon_edit_24 action
+        MssTopBar(
             title = "Мой QR-бейдж",
             onBack = onBack,
-            trailing = {
-                Box(
-                    modifier = Modifier
-                        .clip(SiriusShape)
-                        .background(SiriusColors.TealTint)
-                        .border(1.dp, SiriusColors.TealTintStrong, SiriusShape)
-                        .clickable {
-                            scanSheetInitialTab = 0
-                            scanSheetOpen = true
-                        }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    WireText(
-                        text = "Сканировать",
-                        size = 12.sp,
-                        lineHeight = 14.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.TealDeep,
-                        softWrap = false,
+            scrolled = scrollState.value > 0,
+            backgroundColor = SiriusColors.Background,
+            actions = {
+                if (onEditProfile != null) {
+                    MssTopBarActionButton(
+                        icon = WireIcons.Pencil,
+                        contentDescription = "Редактировать профиль",
+                        onClick = onEditProfile,
                     )
                 }
             },
         )
 
-        Column(
+        // Exact MSS ContentCard (`Widget.Eventicious.ContentCard` / Compose `q.i`):
+        // 10dp horizontal margins, 1dp top margin, 6dp top corners, 1dp elevation, #FFFFFF surface
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 17.dp),
+                .fillMaxWidth()
+                .padding(start = AppSpacing.contentCardMarginH, end = AppSpacing.contentCardMarginH, top = 1.dp)
+                .then(
+                    if (!SiriusColors.isDark) {
+                        Modifier.shadow(MssElevation.ContentCard, MssShapes.ContentCardTop)
+                    } else {
+                        Modifier
+                    },
+                )
+                .clip(MssShapes.ContentCardTop)
+                .background(SiriusColors.Surface),
         ) {
-            Spacer(Modifier.height(6.dp))
+            val showResponsiveAvatar = maxHeight >= 480.dp
 
-            if (!feedbackBanner.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(SiriusShape)
-                        .background(SiriusColors.OkBg)
-                        .border(1.dp, SiriusColors.OkInk.copy(alpha = 0.25f), SiriusShape)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = WireIcons.Check,
-                        contentDescription = null,
-                        tint = SiriusColors.OkInk,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    WireText(
-                        text = feedbackBanner.orEmpty(),
-                        size = 12.5.sp,
-                        lineHeight = 16.sp,
-                        weight = FontWeight.SemiBold,
-                        color = SiriusColors.OkInk,
-                        modifier = Modifier.weight(1f),
-                    )
-                    WireText(
-                        text = "×",
-                        size = 16.sp,
-                        color = SiriusColors.OkInk,
-                        modifier = Modifier
-                            .clickable { feedbackBanner = null }
-                            .padding(horizontal = 4.dp),
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-
-            // Rotating Personal QR Badge Card
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(SiriusShape)
-                    .background(SiriusColors.Surface)
-                    .border(1.5.dp, SiriusColors.Line, SiriusShape),
+                    .fillMaxSize()
+                    .navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Gradient badge header
-                Column(
+                // Scrollable badge body with exact MSS 16dp bottom fade (`q.H(16.dp)`)
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SiriusColors.HeroGradient)
-                        .padding(horizontal = 17.dp, vertical = 14.dp),
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = AppSpacing.contentCardPadding, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        BrandWordmark(light = true, compact = true)
-                        Spacer(Modifier.weight(1f))
-                        Box(
-                            modifier = Modifier
-                                .clip(SiriusShape)
-                                .background(Color.White.copy(alpha = 0.18f))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        AnimatedVisibility(
+                            visible = !feedbackBanner.isNullOrBlank(),
+                            enter = fadeIn(tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard)),
+                            exit = fadeOut(tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard)),
                         ) {
-                            WireText(
-                                text = profile.roleBadge,
-                                size = 11.sp,
-                                lineHeight = 13.sp,
-                                weight = FontWeight.Bold,
-                                color = Color.White,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    WireText(
-                        text = profile.fullName,
-                        size = 20.sp,
-                        lineHeight = 24.sp,
-                        weight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val orgLine = listOf(profile.position, profile.company).filter { it.isNotBlank() }.joinToString(" · ")
-                    if (orgLine.isNotBlank()) {
-                        Spacer(Modifier.height(3.dp))
-                        WireText(
-                            text = orgLine,
-                            size = 12.5.sp,
-                            lineHeight = 16.sp,
-                            color = Color.White.copy(alpha = 0.88f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                // Pure-white QR container with >=16dp quiet zone (guaranteed scannability)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(17.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.76f)
-                            .aspectRatio(1f)
-                            .clip(SiriusShape)
-                            .background(Color.White)
-                            .border(1.5.dp, SiriusColors.Line, SiriusShape)
-                            .padding(18.dp), // >= 16dp quiet zone
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        QrMatrixCanvas(
-                            payload = qrPayload,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // Live 5-minute TTL Countdown Ring + Short Rotating Token
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(SiriusShape)
-                            .background(SiriusColors.SoftBg)
-                            .padding(horizontal = 13.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TtlCountdownRing(
-                            remainingSeconds = remainingSeconds,
-                            totalSeconds = ttlSeconds,
-                            size = 44.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            WireText(
-                                text = "Динамический токен (TTL 5 мин)",
-                                size = 11.sp,
-                                lineHeight = 14.sp,
-                                color = SiriusColors.Muted,
-                            )
-                            WireText(
-                                text = currentToken,
-                                size = 14.5.sp,
-                                lineHeight = 18.sp,
-                                weight = FontWeight.ExtraBold,
-                                color = SiriusColors.Ink,
-                                letterSpacing = 0.4.sp,
-                            )
-                            WireText(
-                                text = "Обновится через ${formatMmSs(remainingSeconds)}",
-                                size = 11.5.sp,
-                                lineHeight = 15.sp,
-                                color = SiriusColors.TealDark,
-                                weight = FontWeight.SemiBold,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(SiriusShape)
-                                .background(SiriusColors.Surface)
-                                .border(1.5.dp, SiriusColors.LineStrong, SiriusShape)
-                                .clickable {
-                                    val nextStep = rotationStep + 1
-                                    rotationStep = nextStep
-                                    onRotateToken(
-                                        deriveRotatingToken(profile.userId, nextStep, profile.badgeCodePrefix),
-                                        nextStep,
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MssShapes.Badge)
+                                    .background(SiriusColors.TertiaryContainer)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = WireIcons.CheckFilledTertiary,
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                WireText(
+                                    text = feedbackBanner.orEmpty(),
+                                    size = 13.sp,
+                                    lineHeight = 18.sp,
+                                    weight = FontWeight.Medium,
+                                    color = SiriusColors.OnTertiaryContainer,
+                                    letterSpacing = 0.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .mssMenuViewPress()
+                                        .clickable { feedbackBanner = null },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = WireIcons.Close,
+                                        contentDescription = "Закрыть",
+                                        tint = SiriusColors.OnTertiaryContainer,
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+
+                        // Responsive 88dp circular avatar (MSS: rendered when height >= 480dp)
+                        if (showResponsiveAvatar) {
+                            MssAvatar(
+                                name = profile.fullName,
+                                avatarUrl = profile.avatarUrl,
+                                size = 88.dp,
+                                borderColor = SiriusColors.OutlineVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        // Badge Identity Block (`auth/common/j.java` case 9)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
+                            if (profile.roleBadge.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(MssShapes.Badge)
+                                        .background(SiriusColors.PrimaryContainer)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    WireText(
+                                        text = profile.roleBadge,
+                                        size = 12.sp,
+                                        lineHeight = 16.sp,
+                                        weight = FontWeight.Medium,
+                                        color = SiriusColors.Accent,
+                                        letterSpacing = 0.sp,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+
+                            // Name: titleLargeEmphasized (20sp / 26sp Medium, centered, maxLines = 2)
+                            WireText(
+                                text = profile.fullName,
+                                size = 20.sp,
+                                lineHeight = 26.sp,
+                                weight = FontWeight.Medium,
+                                color = SiriusColors.Ink,
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+
+                            // Position + Company sub-column (padding top=8dp, bottom=16dp, spacedBy=4dp)
+                            if (profile.position.isNotBlank() || profile.company.isNotBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp, bottom = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (profile.position.isNotBlank()) {
+                                        WireText(
+                                            text = profile.position,
+                                            size = 14.sp,
+                                            lineHeight = 20.sp,
+                                            weight = FontWeight.Medium,
+                                            color = SiriusColors.Ink,
+                                            letterSpacing = 0.sp,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (profile.company.isNotBlank()) {
+                                        WireText(
+                                            text = profile.company,
+                                            size = 14.sp,
+                                            lineHeight = 20.sp,
+                                            weight = FontWeight.Medium,
+                                            color = SiriusColors.Muted,
+                                            letterSpacing = 0.sp,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(Modifier.height(12.dp))
+                            }
+                        }
+
+                        // Exact MSS QR Frame & Code Box:
+                        // padding(horizontal = 16dp), widthIn(max = 260dp), aspectRatio(1f),
+                        // qr_frame.xml tinted colorOutline (#B1BAC6), 18dp inner padding
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .widthIn(max = 260.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.QrFrame,
+                                contentDescription = null,
+                                tint = SiriusColors.Outline,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(18.dp)
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White)
+                                    .padding(6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                QrMatrixCanvas(
+                                    payload = qrPayload,
+                                    darkColor = Color(0xFF2A333D),
+                                    lightColor = Color.White,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        // Rotating 5-minute code strip styled in MSS colorSurfaceContainer (#F6F7F8, 12dp radius)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MssShapes.Control)
+                                .background(SiriusColors.SurfaceContainer)
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TtlCountdownRing(
+                                remainingSeconds = remainingSeconds,
+                                totalSeconds = ttlSeconds,
+                                size = 40.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                WireText(
+                                    text = currentToken,
+                                    size = 14.sp,
+                                    lineHeight = 20.sp,
+                                    weight = FontWeight.Medium,
+                                    color = SiriusColors.Ink,
+                                    letterSpacing = 0.sp,
+                                )
+                                WireText(
+                                    text = "Обновится через ${formatMmSs(remainingSeconds)}",
+                                    size = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = SiriusColors.Muted,
+                                    letterSpacing = 0.sp,
+                                )
+                            }
                             WireText(
                                 text = "Обновить",
-                                size = 11.5.sp,
-                                lineHeight = 14.sp,
-                                weight = FontWeight.Bold,
-                                color = SiriusColors.Ink,
-                                softWrap = false,
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                weight = FontWeight.Medium,
+                                color = SiriusColors.Accent,
+                                letterSpacing = 0.sp,
+                                modifier = Modifier
+                                    .clip(MssShapes.Badge)
+                                    .mssMenuViewPress()
+                                    .clickable {
+                                        val nextStep = rotationStep + 1
+                                        rotationStep = nextStep
+                                        onRotateToken(
+                                            deriveRotatingToken(profile.userId, nextStep, profile.badgeCodePrefix),
+                                            nextStep,
+                                        )
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                         }
-                    }
 
-                    Spacer(Modifier.height(12.dp))
-
-                    // Action buttons: Exchange contact + 5-min Table QR Check-in
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SiriusButton(
-                            text = "Обмен контактом",
-                            onClick = {
-                                scanSheetInitialTab = 0
-                                scanSheetOpen = true
-                            },
-                            height = 46.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        SiriusButton(
-                            text = "Check-in у стола",
-                            onClick = {
-                                scanSheetInitialTab = 1
-                                scanSheetOpen = true
-                            },
-                            kind = SiriusButtonKind.Secondary,
-                            height = 46.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-
-            // Optional Active 5-Min Meeting Table Check-in Banner
-            tableCheckInState?.let { activeMeeting ->
-                Spacer(Modifier.height(12.dp))
-                AppCard(
-                    padding = PaddingValues(14.dp),
-                    background = if (activeMeeting.checkedIn) SiriusColors.OkBg else SiriusColors.WarnBg,
-                    borderColor = if (activeMeeting.checkedIn) SiriusColors.OkInk.copy(alpha = 0.35f) else SiriusColors.Warn.copy(alpha = 0.4f),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            WireStatus(
-                                text = if (activeMeeting.checkedIn) "Check-in подтверждён" else "5-мин окно Check-in",
-                                tone = if (activeMeeting.checkedIn) WireStatusTone.Ok else WireStatusTone.Warn,
-                            )
-                            Spacer(Modifier.height(6.dp))
+                        // Exact MSS Scan Hint Box (`colorSurfaceContainer` #F6F7F8, 12dp radius, 12dp padding,
+                        // bodyMedium 14sp/20sp Regular, colorOnSurface, centered)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MssShapes.Control)
+                                .background(SiriusColors.SurfaceContainer)
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             WireText(
-                                text = "Стол №${activeMeeting.tableNumber} · ${activeMeeting.partnerName}",
-                                size = 14.5.sp,
-                                lineHeight = 18.sp,
-                                weight = FontWeight.Bold,
+                                text = "Покажите этот QR-код другому участнику для быстрого обмена контактами",
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                weight = FontWeight.Normal,
                                 color = SiriusColors.Ink,
-                            )
-                            WireText(
-                                text = if (activeMeeting.checkedIn) {
-                                    "Слот ${activeMeeting.slotLabel} закреплён за вашей встречей."
-                                } else {
-                                    "Слот ${activeMeeting.slotLabel} · подтвердите QR стола в течение 5 мин, иначе стол освободится."
-                                },
-                                size = 12.sp,
-                                lineHeight = 16.sp,
-                                color = SiriusColors.Muted,
-                                modifier = Modifier.padding(top = 2.dp),
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center,
                             )
                         }
-                        if (!activeMeeting.checkedIn) {
-                            Spacer(Modifier.width(8.dp))
-                            PillButton(
-                                text = "Check-in",
-                                onClick = {
+
+                        // Active table check-in card styled per MSS attendee_meeting_item_* (8dp radius, #EDEFF2 surface)
+                        tableCheckInState?.let { activeMeeting ->
+                            Spacer(Modifier.height(4.dp))
+                            ActiveTableCheckInCard(
+                                activeMeeting = activeMeeting,
+                                onOpenCheckIn = {
                                     scanSheetInitialTab = 1
                                     scanSheetOpen = true
                                 },
-                                height = 38.dp,
+                            )
+                        }
+
+                        // Exchanged Contacts section
+                        Spacer(Modifier.height(8.dp))
+                        MssDivider()
+                        Spacer(Modifier.height(4.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WireText(
+                                text = if (contacts.isEmpty()) "Обмен контактами" else "Обмен контактами (${contacts.size})",
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                weight = FontWeight.Medium,
+                                color = SiriusColors.Muted,
+                                letterSpacing = 0.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            WireText(
+                                text = "Отметиться за столом",
+                                size = 13.sp,
+                                lineHeight = 16.sp,
+                                weight = FontWeight.Medium,
+                                color = SiriusColors.Accent,
+                                letterSpacing = 0.sp,
+                                modifier = Modifier
+                                    .clip(MssShapes.Badge)
+                                    .mssMenuViewPress()
+                                    .clickable {
+                                        scanSheetInitialTab = 1
+                                        scanSheetOpen = true
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+
+                        if (contacts.isEmpty()) {
+                            MssEmptyState(
+                                message = "Пока нет сохранённых контактов",
+                                icon = null,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                contacts.forEachIndexed { index, contact ->
+                                    if (index > 0) {
+                                        MssDivider(startIndent = 68.dp)
+                                    }
+                                    ExchangedContactRow(
+                                        contact = contact,
+                                        onChat = { onOpenContactChat(contact.id) },
+                                        onProfile = { onOpenContactProfile(contact.id) },
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    // Exact MSS `fadeBottom(16.dp)` edge gradient (`gradient_to_surface.xml`)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(16.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, SiriusColors.Surface),
+                                ),
+                            ),
+                    )
+                }
+
+                // Exact MSS pinned bottom Scan QR CTA (`a.f20125b` / `s.java` case 21):
+                // fillMaxWidth, padding(horizontal = 12dp, bottom = 12dp), 12dp radius,
+                // icon_scan_20 (20dp) + 8dp gap + single-line label
+                MssDivider()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(MssShapes.Control)
+                            .background(SiriusColors.Accent)
+                            .mssMenuViewPress()
+                            .clickable {
+                                scanSheetInitialTab = 0
+                                scanSheetOpen = true
+                            }
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.Scan,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            WireText(
+                                text = "Сканировать QR-код",
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                weight = FontWeight.Medium,
+                                color = Color.White,
+                                letterSpacing = 0.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             }
-
-            Spacer(Modifier.height(20.dp))
-            SectionTitle(
-                title = "Обменялись контактами (${contacts.size})",
-                subtitle = "Автоматически сохраняются после сканирования QR-бейджа",
-                action = if (contacts.isNotEmpty()) "+ Добавить" else null,
-                onAction = if (contacts.isNotEmpty()) {
-                    {
-                        scanSheetInitialTab = 0
-                        scanSheetOpen = true
-                    }
-                } else {
-                    null
-                },
-            )
-            Spacer(Modifier.height(10.dp))
-
-            if (contacts.isEmpty()) {
-                EmptyState(
-                    title = "Пока нет обменов контактами",
-                    text = "Покажите свой QR-бейдж собеседнику или отсканируйте код на бейдже коллеги для мгновенного обмена.",
-                    actionText = "Ввести или отсканировать код",
-                    onAction = {
-                        scanSheetInitialTab = 0
-                        scanSheetOpen = true
-                    },
-                )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    contacts.forEach { contact ->
-                        ExchangedContactCard(
-                            contact = contact,
-                            onChat = { onOpenContactChat(contact.id) },
-                            onProfile = { onOpenContactProfile(contact.id) },
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(28.dp))
         }
     }
 
@@ -628,15 +739,15 @@ fun QrBadgeScreen(
                     id = "qr-contact-${clean.hashCode()}",
                     name = "Участник ($clean)",
                     company = "Сириус.Биотех 2027",
-                    position = "Контакт по QR-токену",
+                    position = "Участник саммита",
                     exchangedAtLabel = "Только что",
                     sourceLabel = "QR-бейдж",
                 )
                 if (contacts.none { it.id == resolved.id }) {
                     contacts = listOf(resolved) + contacts
                 }
-                feedbackBanner = "Контакт «${resolved.name}» добавлен в список обменов"
-                scanSheetOpen = false
+                feedbackBanner = "Контакт «${resolved.name}» сохранён"
+                "Контакт «${resolved.name}» сохранён"
             },
             onSubmitTableCheckIn = { tableCode, tableNum ->
                 val ok = onTableQrCheckIn(tableCode)
@@ -647,8 +758,10 @@ fun QrBadgeScreen(
                         partnerName = "Встреча 1:1",
                         slotLabel = "Текущий слот",
                     )).copy(tableNumber = tableNum, checkedIn = true)
-                    feedbackBanner = "Check-in у стола №$tableNum подтверждён (автосброс отменён)"
-                    scanSheetOpen = false
+                    feedbackBanner = "Присутствие за столом №$tableNum подтверждено"
+                    "Присутствие за столом №$tableNum подтверждено"
+                } else {
+                    null
                 }
             },
         )
@@ -656,10 +769,134 @@ fun QrBadgeScreen(
 }
 
 @Composable
+private fun ActiveTableCheckInCard(
+    activeMeeting: ActiveTableCheckInUi,
+    onOpenCheckIn: () -> Unit,
+) {
+    val headerBg = if (activeMeeting.checkedIn) SiriusColors.Green else SiriusColors.Accent
+    val cardShape = MssShapes.Badge // 8dp corner radius per attendee_meeting_item_*.xml
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(SiriusColors.SurfaceDim)
+            .then(
+                if (!activeMeeting.checkedIn) {
+                    Modifier
+                        .mssMenuViewPress()
+                        .clickable(onClick = onOpenCheckIn)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        // MSS colored header strip (confirmed = #0FC42E, action needed = #356AFF)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(headerBg)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (activeMeeting.checkedIn) WireIcons.CheckOutlined else WireIcons.Meeting,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            WireText(
+                text = if (activeMeeting.checkedIn) "Присутствие подтверждено" else "Подтвердите встречу",
+                size = 15.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Medium,
+                color = Color.White,
+                letterSpacing = 0.sp,
+                modifier = Modifier.weight(1f),
+            )
+            if (!activeMeeting.checkedIn) {
+                Icon(
+                    imageVector = WireIcons.ChevronRightSmall,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(SiriusColors.Muted.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.PinSmall,
+                        contentDescription = null,
+                        tint = SiriusColors.Muted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                WireText(
+                    text = "Стол №${activeMeeting.tableNumber} · ${activeMeeting.partnerName}",
+                    size = 14.sp,
+                    lineHeight = 20.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                    letterSpacing = 0.sp,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(SiriusColors.Muted.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.ClockAlarm,
+                        contentDescription = null,
+                        tint = SiriusColors.Muted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                WireText(
+                    text = if (activeMeeting.checkedIn) {
+                        activeMeeting.slotLabel
+                    } else {
+                        "${activeMeeting.slotLabel} · отметьтесь за столом в течение 5 минут"
+                    },
+                    size = 14.sp,
+                    lineHeight = 20.sp,
+                    color = SiriusColors.Muted,
+                    letterSpacing = 0.sp,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Pure-Compose deterministic QR code matrix painter styled after MSS `qrose`
+ * (rounded finder frames, rounded finder balls, rounded dark pixel dots).
+ */
+@Composable
 fun QrMatrixCanvas(
     payload: String,
     modifier: Modifier = Modifier,
-    darkColor: Color = Color(0xFF11181A),
+    darkColor: Color = Color(0xFF2A333D),
     lightColor: Color = Color.White,
 ) {
     val matrix = remember(payload) { generateDeterministicQrMatrix(payload, size = 29) }
@@ -673,15 +910,52 @@ fun QrMatrixCanvas(
 
         drawRect(color = lightColor, topLeft = Offset(offsetX, offsetY), size = Size(side, side))
 
+        fun isInFinder(r: Int, c: Int): Boolean {
+            val topLeft = r in 0..6 && c in 0..6
+            val topRight = r in 0..6 && c in (count - 7) until count
+            val bottomLeft = r in (count - 7) until count && c in 0..6
+            return topLeft || topRight || bottomLeft
+        }
+
+        // Draw authentic rounded MSS finder patterns (frame + inner ball)
+        fun drawRoundedFinder(topRow: Int, leftCol: Int) {
+            val fx = offsetX + leftCol * cell
+            val fy = offsetY + topRow * cell
+            val frameSide = 7f * cell
+            val outerStroke = cell
+            drawRoundRect(
+                color = darkColor,
+                topLeft = Offset(fx + outerStroke / 2f, fy + outerStroke / 2f),
+                size = Size(frameSide - outerStroke, frameSide - outerStroke),
+                cornerRadius = CornerRadius(cell * 1.6f, cell * 1.6f),
+                style = Stroke(width = outerStroke),
+            )
+            drawRoundRect(
+                color = darkColor,
+                topLeft = Offset(fx + 2f * cell, fy + 2f * cell),
+                size = Size(3f * cell, 3f * cell),
+                cornerRadius = CornerRadius(cell * 0.85f, cell * 0.85f),
+            )
+        }
+
+        drawRoundedFinder(0, 0)
+        drawRoundedFinder(0, count - 7)
+        drawRoundedFinder(count - 7, 0)
+
+        // Draw rounded dark pixel dots for data modules
+        val dotRadius = CornerRadius(cell * 0.32f, cell * 0.32f)
+        val dotInset = cell * 0.06f
+        val dotSide = (cell - dotInset * 2f).coerceAtLeast(1f)
         for (r in 0 until count) {
             val row = matrix[r]
-            val y = offsetY + r * cell
+            val y = offsetY + r * cell + dotInset
             for (c in 0 until count) {
-                if (row[c]) {
-                    drawRect(
+                if (row[c] && !isInFinder(r, c)) {
+                    drawRoundRect(
                         color = darkColor,
-                        topLeft = Offset(offsetX + c * cell, y),
-                        size = Size(cell + 0.5f, cell + 0.5f),
+                        topLeft = Offset(offsetX + c * cell + dotInset, y),
+                        size = Size(dotSide, dotSide),
+                        cornerRadius = dotRadius,
                     )
                 }
             }
@@ -695,25 +969,30 @@ private fun TtlCountdownRing(
     totalSeconds: Int,
     size: Dp,
 ) {
-    val fraction = if (totalSeconds > 0) (remainingSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f) else 0f
+    val fraction = if (totalSeconds > 0) {
+        (remainingSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val animatedSweep by animateFloatAsState(
         targetValue = fraction * 360f,
         animationSpec = tween(durationMillis = 450, easing = LinearEasing),
         label = "qrTtlSweep",
     )
+    val trackColor = SiriusColors.OutlineVariant
     val ringColor = when {
         remainingSeconds <= 20 -> SiriusColors.Danger
         remainingSeconds <= 60 -> SiriusColors.Warn
-        else -> SiriusColors.Teal
+        else -> SiriusColors.Accent
     }
 
     Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val stroke = 3.5.dp.toPx()
+            val stroke = 3.dp.toPx()
             val inset = stroke / 2f
             val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
             drawArc(
-                color = SiriusColors.Line,
+                color = trackColor,
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -735,189 +1014,238 @@ private fun TtlCountdownRing(
             text = formatMmSs(remainingSeconds),
             size = 10.sp,
             lineHeight = 12.sp,
-            weight = FontWeight.ExtraBold,
+            weight = FontWeight.Medium,
             color = SiriusColors.Ink,
+            letterSpacing = 0.sp,
             softWrap = false,
         )
     }
 }
 
+/**
+ * Exact MSS `attendee_item.xml` geometry for exchanged contact rows:
+ * 56dp avatar, 8dp horizontal gap, 16sp/20sp Medium name, 13sp/17sp Medium company/position.
+ */
 @Composable
-private fun ExchangedContactCard(
+private fun ExchangedContactRow(
     contact: ExchangedContactUi,
     onChat: () -> Unit,
     onProfile: () -> Unit,
 ) {
-    AppCard(onClick = onProfile, padding = PaddingValues(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(name = contact.name, size = 44.dp)
-            Spacer(Modifier.width(11.dp))
-            Column(Modifier.weight(1f)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .mssMenuViewPress()
+            .clickable(onClick = onProfile)
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MssAvatar(
+            name = contact.name,
+            avatarUrl = null,
+            size = 56.dp,
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            WireText(
+                text = contact.name,
+                size = 16.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Medium,
+                color = SiriusColors.Ink,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val subtitle = listOf(contact.position, contact.company)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (subtitle.isNotBlank()) {
                 WireText(
-                    text = contact.name,
-                    size = 15.sp,
-                    lineHeight = 19.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
+                    text = subtitle,
+                    size = 13.sp,
+                    lineHeight = 17.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Muted,
+                    letterSpacing = 0.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = listOf(contact.position, contact.company).filter { it.isNotBlank() }.joinToString(" · ")
-                if (subtitle.isNotBlank()) {
-                    WireText(
-                        text = subtitle,
-                        size = 12.sp,
-                        lineHeight = 16.sp,
-                        color = SiriusColors.Muted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                Spacer(Modifier.height(5.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Tag(text = contact.sourceLabel, background = SiriusColors.TealTint, color = SiriusColors.TealDeep)
-                    WireText(
-                        text = contact.exchangedAtLabel,
-                        size = 11.sp,
-                        lineHeight = 14.sp,
-                        color = SiriusColors.Muted,
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(SiriusColors.TealTint)
-                    .clickable(onClick = onChat),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = WireIcons.Chat,
-                    contentDescription = "Написать",
-                    tint = SiriusColors.TealDark,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            WireText(
+                text = "${contact.sourceLabel} · ${contact.exchangedAtLabel}",
+                size = 12.sp,
+                lineHeight = 16.sp,
+                color = SiriusColors.Muted,
+                letterSpacing = 0.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(SiriusColors.AvatarPlaceholderBg)
+                .mssMenuViewPress()
+                .clickable(onClick = onChat),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = WireIcons.Chat,
+                contentDescription = "Написать",
+                tint = SiriusColors.Accent,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
 
+/**
+ * MSS `ModalBottomSheet` (`QrRequestSheet` `qr/scanner/components/a.java#c` + `bottom_sheet_view.xml`)
+ * supporting contact exchange by QR badge code, meeting table QR check-in, and `qr_complete.xml` confirmation state.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QrScanAndCheckInSheet(
     initialTab: Int,
     activeTableNumber: Int?,
     onDismiss: () -> Unit,
-    onSubmitContactToken: (String) -> Unit,
-    onSubmitTableCheckIn: (tableCode: String, tableNumber: Int) -> Unit,
+    onSubmitContactToken: (String) -> String,
+    onSubmitTableCheckIn: (tableCode: String, tableNumber: Int) -> String?,
 ) {
     var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var contactToken by remember { mutableStateOf("") }
-    var tableToken by remember(activeTableNumber) {
-        mutableStateOf(activeTableNumber?.let { "TABLE-${it.toString().padStart(2, '0')}" } ?: "")
-    }
+    var tableToken by remember(activeTableNumber) { mutableStateOf("") }
     var selectedTableNum by remember(activeTableNumber) { mutableIntStateOf(activeTableNumber ?: 5) }
+    var completedMessage by remember { mutableStateOf<String?>(null) }
 
-    WireBottomSheet(onDismiss = onDismiss) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            WireText(
-                text = "QR-сканер и Check-in",
-                size = 19.sp,
-                lineHeight = 23.sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
-                modifier = Modifier.weight(1f),
-            )
-            CloseButton(onClick = onDismiss)
-        }
-        Spacer(Modifier.height(12.dp))
-        SegmentedTabs(
-            options = listOf("Обмен контактом", "Check-in стола (5 мин)"),
-            selectedIndex = tab,
-            onSelect = { tab = it },
-        )
-        Spacer(Modifier.height(14.dp))
-
-        if (tab == 0) {
-            WireText(
-                text = "Введите 8-символьный динамический код с бейджа коллеги (действует 5 минут).",
-                size = 13.sp,
-                lineHeight = 18.sp,
-                color = SiriusColors.Muted,
-            )
-            Spacer(Modifier.height(10.dp))
-            SiriusTextField(
-                label = "Код бейджа участника",
-                value = contactToken,
-                onValueChange = { contactToken = it.uppercase().take(24) },
-                placeholder = "Введите код с бейджа",
-            )
-            Spacer(Modifier.height(12.dp))
-            SiriusButton(
-                text = "Сохранить контакт",
-                onClick = { onSubmitContactToken(contactToken) },
-                enabled = contactToken.trim().length >= 4,
-                height = 48.dp,
-            )
-        } else {
-            WireText(
-                text = "Подтвердите присутствие за переговорным столом в течение 5 минут от начала слота, чтобы избежать авто-отмены.",
-                size = 13.sp,
-                lineHeight = 18.sp,
-                color = SiriusColors.Muted,
-            )
-            Spacer(Modifier.height(10.dp))
-            WireText(
-                text = "Номер стола в зоне партнёринга",
-                size = 12.sp,
-                lineHeight = 15.sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
-            )
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                (1..12).forEach { num ->
-                    WireChip(
-                        text = "Стол $num",
-                        selected = selectedTableNum == num,
-                        onClick = {
-                            selectedTableNum = num
-                            tableToken = "TABLE-${num.toString().padStart(2, '0')}"
-                        },
+    MssBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
+        title = if (completedMessage != null) null else if (tab == 0) "Обмен контактом" else "Отметка за столом",
+        showCloseButton = completedMessage == null,
+    ) {
+        AnimatedContent(
+            targetState = completedMessage,
+            transitionSpec = {
+                fadeIn(tween(MssMotion.CrossfadeMs, easing = MssMotion.Standard)) togetherWith
+                    fadeOut(tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard))
+            },
+            label = "QrSheetState",
+        ) { successText ->
+            if (successText != null) {
+                // Exact MSS QrRequestSheet Success state (`qr_complete.xml` + centered message + OK CTA)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.QrComplete,
+                        contentDescription = null,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(104.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    WireText(
+                        text = successText,
+                        size = 16.sp,
+                        lineHeight = 22.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    SiriusButton(
+                        text = "ОК",
+                        onClick = onDismiss,
+                        kind = SiriusButtonKind.Primary,
+                        height = 48.dp,
                     )
                 }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    // Exact MSS Compose SegmentedControl (`g1.c`)
+                    SegmentedTabs(
+                        options = listOf("Контакт", "Стол встречи"),
+                        selectedIndex = tab,
+                        onSelect = { tab = it },
+                    )
+                    Spacer(Modifier.height(16.dp))
+
+                    if (tab == 0) {
+                        WireText(
+                            text = "Введите код с бейджа коллеги, чтобы сохранить его контакт.",
+                            size = 14.sp,
+                            lineHeight = 20.sp,
+                            color = SiriusColors.Muted,
+                            letterSpacing = 0.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        SiriusTextField(
+                            label = "Код бейджа",
+                            value = contactToken,
+                            onValueChange = { contactToken = it.uppercase().take(24) },
+                            placeholder = "SBS27-XXXX-XXXX",
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        SiriusButton(
+                            text = "Сохранить контакт",
+                            onClick = { completedMessage = onSubmitContactToken(contactToken) },
+                            enabled = contactToken.trim().length >= 4,
+                            height = 48.dp,
+                        )
+                    } else {
+                        WireText(
+                            text = "Выберите переговорный стол, чтобы подтвердить начало встречи.",
+                            size = 14.sp,
+                            lineHeight = 20.sp,
+                            color = SiriusColors.Muted,
+                            letterSpacing = 0.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            (1..12).forEach { num ->
+                                MssFilterChip(
+                                    text = "Стол $num",
+                                    selected = selectedTableNum == num,
+                                    onClick = { selectedTableNum = num },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        SiriusTextField(
+                            label = "Код с таблички стола",
+                            value = tableToken,
+                            onValueChange = { tableToken = it.uppercase().take(24) },
+                            placeholder = "Необязательно",
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        SiriusButton(
+                            text = "Подтвердить · Стол №$selectedTableNum",
+                            onClick = {
+                                val canonical = "TABLE-${selectedTableNum.toString().padStart(2, '0')}"
+                                val code = tableToken.trim().ifBlank { canonical }
+                                completedMessage = onSubmitTableCheckIn(code, selectedTableNum)
+                            },
+                            height = 48.dp,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
             }
-            Spacer(Modifier.height(10.dp))
-            DividerLine()
-            Spacer(Modifier.height(10.dp))
-            SiriusTextField(
-                label = "Код на табличке стола",
-                value = tableToken,
-                onValueChange = { tableToken = it.uppercase().take(24) },
-                placeholder = "Номер стола",
-            )
-            Spacer(Modifier.height(12.dp))
-            SiriusButton(
-                text = "Подтвердить встречу · Стол №$selectedTableNum",
-                onClick = {
-                    val code = tableToken.trim().ifBlank { "TABLE-${selectedTableNum.toString().padStart(2, '0')}" }
-                    onSubmitTableCheckIn(code, selectedTableNum)
-                },
-                height = 48.dp,
-            )
         }
     }
 }

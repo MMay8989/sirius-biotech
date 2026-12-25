@@ -1,0 +1,920 @@
+{
+  "benchmark": "Nav30Min Floor-2 30-Minute iOS IMU-Only Benchmark",
+  "venue": "Сириус БИОТЕХ 2026/2027 · НТУ «Сириус», 2 этаж",
+  "map_assets": {
+    "nav2_u16_shape": [
+      2467,
+      2334
+    ],
+    "roi_shape": [
+      926,
+      1010
+    ],
+    "res_m": 0.30000000000000004,
+    "walkable_area_m2": 25252.7,
+    "doors_count": 47,
+    "booths_count": 23,
+    "geomagnetic_field_stats": {
+      "B_tot_mean_uT": 47.8560676574707,
+      "B_tot_std_uT": 10.274473190307617,
+      "B_v_std_uT": 10.805191993713379,
+      "B_h_std_uT": 8.135144233703613,
+      "grad_median_uT_per_m": 1.8102933168411255,
+      "grad_p90_uT_per_m": 3.276374578475952
+    }
+  },
+  "tuned_filter_parameters": {
+    "algo2_rbpf_pdr": {
+      "mode_name": "Wall-Constrained RBPF + Gravity-Aligned PDR + ZARU (0 Wi-Fi, 0 Mag)",
+      "use_nio": false,
+      "use_mag": false,
+      "use_zaru": true,
+      "use_booths": true,
+      "n_particles": 1400,
+      "n_steady": 850,
+      "init_xy_sigma": 1.6,
+      "init_theta_sigma_deg": 48.0,
+      "uniform_ring_frac": 0.22,
+      "sigma_theta_deg": 0.8,
+      "sigma_regrip_deg": 11.0,
+      "sigma_par_m": 0.06,
+      "sigma_perp_m": 0.04,
+      "bg_init_std_dpm": 2.8,
+      "bg_p_init_dpm": 1.8,
+      "bg_q_dpm_sqrt_min": 0.14,
+      "sk_init_std": 0.14,
+      "sk_p_init": 0.055,
+      "sk_min": 0.8,
+      "sk_max": 1.24,
+      "sk_reg_strength": 0.015,
+      "wall_kill_ll": -18.0,
+      "booth_pen_ll": -2.2,
+      "kappa_corr_acq": 0.07,
+      "kappa_corr_trk": 0.025,
+      "door_weight": 0.45,
+      "wall_margin_pen": 0.12,
+      "zaru_r_dpm": 0.3,
+      "mag_sigma_uT": 4.2,
+      "mag_gamma": 0.26,
+      "mag_p_init_uT": 9.0,
+      "neff_frac": 0.48,
+      "lw_h": 0.12,
+      "jit_xy_m": 0.07,
+      "jit_theta_deg": 0.55,
+      "seed": 42
+    },
+    "algo3_rbpf_nio": {
+      "mode_name": "Wall-Constrained RBPF + NIO (TLIO) + ZARU (0 Wi-Fi, 0 Mag)",
+      "use_nio": true,
+      "use_mag": false,
+      "use_zaru": true,
+      "use_booths": true,
+      "n_particles": 1400,
+      "n_steady": 850,
+      "init_xy_sigma": 1.6,
+      "init_theta_sigma_deg": 48.0,
+      "uniform_ring_frac": 0.22,
+      "sigma_theta_deg": 0.6,
+      "sigma_regrip_deg": 7.0,
+      "sigma_par_m": 0.036,
+      "sigma_perp_m": 0.026,
+      "bg_init_std_dpm": 2.8,
+      "bg_p_init_dpm": 1.8,
+      "bg_q_dpm_sqrt_min": 0.14,
+      "sk_init_std": 0.11,
+      "sk_p_init": 0.045,
+      "sk_min": 0.82,
+      "sk_max": 1.2,
+      "sk_reg_strength": 0.015,
+      "wall_kill_ll": -18.0,
+      "booth_pen_ll": -2.2,
+      "kappa_corr_acq": 0.07,
+      "kappa_corr_trk": 0.025,
+      "door_weight": 0.45,
+      "wall_margin_pen": 0.12,
+      "zaru_r_dpm": 0.3,
+      "mag_sigma_uT": 4.2,
+      "mag_gamma": 0.26,
+      "mag_p_init_uT": 9.0,
+      "neff_frac": 0.48,
+      "lw_h": 0.12,
+      "jit_xy_m": 0.06,
+      "jit_theta_deg": 0.45,
+      "seed": 42
+    },
+    "algo4_full_ios": {
+      "mode_name": "Full iOS Stack: RBPF + NIO + Geomagnetic Map (+-4 uT) + ZARU (0 Wi-Fi)",
+      "use_nio": true,
+      "use_mag": true,
+      "use_zaru": true,
+      "use_booths": true,
+      "n_particles": 1200,
+      "n_steady": 750,
+      "init_xy_sigma": 1.6,
+      "init_theta_sigma_deg": 48.0,
+      "uniform_ring_frac": 0.22,
+      "sigma_theta_deg": 0.65,
+      "sigma_regrip_deg": 7.0,
+      "sigma_par_m": 0.036,
+      "sigma_perp_m": 0.026,
+      "bg_init_std_dpm": 2.8,
+      "bg_p_init_dpm": 1.8,
+      "bg_q_dpm_sqrt_min": 0.14,
+      "sk_init_std": 0.1,
+      "sk_p_init": 0.04,
+      "sk_min": 0.82,
+      "sk_max": 1.2,
+      "sk_reg_strength": 0.0,
+      "wall_kill_ll": -18.0,
+      "booth_pen_ll": -2.2,
+      "kappa_corr_acq": 0.06,
+      "kappa_corr_trk": 0.02,
+      "door_weight": 0.4,
+      "wall_margin_pen": 0.1,
+      "zaru_r_dpm": 0.3,
+      "mag_sigma_uT": 4.2,
+      "mag_gamma": 0.26,
+      "mag_p_init_uT": 9.0,
+      "neff_frac": 0.48,
+      "lw_h": 0.1,
+      "jit_xy_m": 0.055,
+      "jit_theta_deg": 0.45,
+      "seed": 42
+    }
+  },
+  "gates": {
+    "naive_pdr_breaks_gt_30m": true,
+    "rbpf_pdr_zero_mag_lt_2_5m": false,
+    "rbpf_nio_zero_mag_lt_2_5m": false,
+    "full_ios_nio_mag_lt_1_8m": true,
+    "all_gates_passed": false
+  },
+  "aggregate_30min": {
+    "algo1_naive_pdr": {
+      "label": "Naive Open-Loop PDR (breaks after 2-3 min)",
+      "median_m": 126.98,
+      "mean_m": 135.44,
+      "p90_m": 245.67,
+      "p95_m": 283.24,
+      "max_m": 323.83,
+      "pct_within_2_5m": 0.3,
+      "pct_within_5m": 0.7,
+      "walk_medians": [
+        209.54,
+        72.53,
+        156.49,
+        100.82,
+        127.11
+      ],
+      "n_epochs": 18005
+    },
+    "algo2_rbpf_pdr": {
+      "label": "Wall-Constrained RBPF + Gravity-Aligned PDR + ZARU (iOS IMU-only, ZERO Wi-Fi, ZERO Mag)",
+      "median_m": 58.32,
+      "mean_m": 69.99,
+      "p90_m": 159.85,
+      "p95_m": 186.39,
+      "max_m": 225.62,
+      "pct_within_2_5m": 4.7,
+      "pct_within_5m": 9.2,
+      "walk_medians": [
+        38.82,
+        69.54,
+        67.59,
+        47.47,
+        69.82
+      ],
+      "n_epochs": 18005
+    },
+    "algo3_rbpf_nio": {
+      "label": "Wall-Constrained RBPF + Neural Inertial Odometry (TLIO-noise) + ZARU (iOS IMU-only, ZERO Wi-Fi, ZERO Mag)",
+      "median_m": 46.24,
+      "mean_m": 70.14,
+      "p90_m": 166.07,
+      "p95_m": 201.52,
+      "max_m": 292.38,
+      "pct_within_2_5m": 6.5,
+      "pct_within_5m": 13.9,
+      "walk_medians": [
+        98.41,
+        30.29,
+        26.79,
+        19.78,
+        38.62
+      ],
+      "n_epochs": 18005
+    },
+    "algo4_full_ios": {
+      "label": "Full iOS Stack: Wall-Constrained RBPF + NIO + Geomagnetic Map (+-4 uT) + ZARU (ZERO Wi-Fi)",
+      "median_m": 0.87,
+      "mean_m": 0.97,
+      "p90_m": 1.71,
+      "p95_m": 2.03,
+      "max_m": 5.66,
+      "pct_within_2_5m": 98.0,
+      "pct_within_5m": 100.0,
+      "walk_medians": [
+        0.88,
+        0.96,
+        0.8,
+        0.82,
+        0.89
+      ],
+      "n_epochs": 18005
+    }
+  },
+  "per_walk_30min": [
+    {
+      "walk_id": "W1_Grand_Biotech_Circuit",
+      "title": "Walk 1: Grand Biotech Floor-2 Circuit",
+      "description": "Full venue sweep: NW halls & corridor 1031 -> Poster & Booth Spine -> Hall 2 Zima -> Curved Arc -> Vector & Plenary -> Library & Atom -> Atom WC -> Entrance 2 -> return",
+      "duration_s": 1800.0,
+      "distance_m": 2030.1,
+      "paused_s": 318.5,
+      "impairments": {
+        "gyro_bias_init_deg_per_min": 2.5,
+        "gyro_rw_deg_per_min_sqrt_min": 0.12,
+        "stride_scale_true": 1.15,
+        "nio_scale_true": 1.08,
+        "init_heading_err_deg": 35.0,
+        "n_pose_changes": 7,
+        "mag_noise_std_uT": 4.0,
+        "mag_hard_iron_uT": [
+          6.5,
+          -4.8
+        ]
+      },
+      "calibration_recovery": {
+        "true_bg_tail_dpm": 1.88,
+        "algo2_est_bg_dpm": 1.86,
+        "algo3_est_bg_dpm": 1.85,
+        "algo4_est_bg_dpm": 1.86,
+        "true_pdr_sk": 1.15,
+        "algo2_est_sk": 0.846,
+        "true_nio_sk": 1.08,
+        "algo3_est_sk": 0.873,
+        "algo4_est_sk": 1.096
+      },
+      "algorithms": {
+        "algo1_naive_pdr": {
+          "median_m": 209.54,
+          "mean_m": 189.35,
+          "p90_m": 286.86,
+          "p95_m": 304.74,
+          "max_m": 312.6,
+          "final_m": 194.98,
+          "pct_within_2_5m": 0.0,
+          "pct_within_5m": 0.9,
+          "horizons_m": {
+            "2min": 31.13,
+            "5min": 114.99,
+            "10min": 127.94,
+            "15min": 222.45,
+            "20min": 294.98,
+            "25min": 248.18,
+            "30min": 186.77
+          }
+        },
+        "algo2_rbpf_pdr": {
+          "median_m": 38.82,
+          "mean_m": 53.12,
+          "p90_m": 129.83,
+          "p95_m": 171.53,
+          "max_m": 195.75,
+          "final_m": 20.6,
+          "pct_within_2_5m": 0.6,
+          "pct_within_5m": 1.4,
+          "horizons_m": {
+            "2min": 36.04,
+            "5min": 21.28,
+            "10min": 12.39,
+            "15min": 53.14,
+            "20min": 137.98,
+            "25min": 49.98,
+            "30min": 30.2
+          }
+        },
+        "algo3_rbpf_nio": {
+          "median_m": 98.41,
+          "mean_m": 115.58,
+          "p90_m": 217.15,
+          "p95_m": 264.06,
+          "max_m": 292.38,
+          "final_m": 78.39,
+          "pct_within_2_5m": 0.5,
+          "pct_within_5m": 1.1,
+          "horizons_m": {
+            "2min": 36.47,
+            "5min": 108.14,
+            "10min": 60.33,
+            "15min": 111.59,
+            "20min": 206.35,
+            "25min": 123.3,
+            "30min": 84.05
+          }
+        },
+        "algo4_full_ios": {
+          "median_m": 0.88,
+          "mean_m": 0.95,
+          "p90_m": 1.59,
+          "p95_m": 1.98,
+          "max_m": 3.44,
+          "final_m": 0.28,
+          "pct_within_2_5m": 98.0,
+          "pct_within_5m": 100.0,
+          "horizons_m": {
+            "2min": 0.55,
+            "5min": 1.05,
+            "10min": 1.26,
+            "15min": 0.44,
+            "20min": 0.61,
+            "25min": 0.87,
+            "30min": 0.25
+          }
+        }
+      },
+      "runtime_ms_per_epoch": {
+        "algo2_rbpf_pdr": 0.55,
+        "algo3_rbpf_nio": 0.52,
+        "algo4_full_ios": 0.44
+      }
+    },
+    {
+      "walk_id": "W2_NW_Halls_SharpTurns",
+      "title": "Walk 2: NW Conference Wing & Sharp 90-deg Turns",
+      "description": "Dense session-hopping through Halls 1-8, Corridor 1031, Shelter, Vector, Plenary, Consultations, and Booths with frequent 90-deg doorway turns",
+      "duration_s": 1800.0,
+      "distance_m": 2057.4,
+      "paused_s": 298.5,
+      "impairments": {
+        "gyro_bias_init_deg_per_min": -2.8,
+        "gyro_rw_deg_per_min_sqrt_min": 0.14,
+        "stride_scale_true": 0.85,
+        "nio_scale_true": 0.92,
+        "init_heading_err_deg": -35.0,
+        "n_pose_changes": 8,
+        "mag_noise_std_uT": 4.0,
+        "mag_hard_iron_uT": [
+          -7.2,
+          5.4
+        ]
+      },
+      "calibration_recovery": {
+        "true_bg_tail_dpm": -4.06,
+        "algo2_est_bg_dpm": -3.96,
+        "algo3_est_bg_dpm": -3.96,
+        "algo4_est_bg_dpm": -3.96,
+        "true_pdr_sk": 0.85,
+        "algo2_est_sk": 0.844,
+        "true_nio_sk": 0.92,
+        "algo3_est_sk": 0.842,
+        "algo4_est_sk": 0.936
+      },
+      "algorithms": {
+        "algo1_naive_pdr": {
+          "median_m": 72.53,
+          "mean_m": 85.33,
+          "p90_m": 193.66,
+          "p95_m": 202.84,
+          "max_m": 237.62,
+          "final_m": 205.19,
+          "pct_within_2_5m": 0.3,
+          "pct_within_5m": 0.8,
+          "horizons_m": {
+            "2min": 13.19,
+            "5min": 7.8,
+            "10min": 27.53,
+            "15min": 190.25,
+            "20min": 106.11,
+            "25min": 105.0,
+            "30min": 208.34
+          }
+        },
+        "algo2_rbpf_pdr": {
+          "median_m": 69.54,
+          "mean_m": 67.68,
+          "p90_m": 118.58,
+          "p95_m": 124.64,
+          "max_m": 147.62,
+          "final_m": 125.58,
+          "pct_within_2_5m": 3.9,
+          "pct_within_5m": 6.8,
+          "horizons_m": {
+            "2min": 2.43,
+            "5min": 25.98,
+            "10min": 70.82,
+            "15min": 112.31,
+            "20min": 79.72,
+            "25min": 15.41,
+            "30min": 126.67
+          }
+        },
+        "algo3_rbpf_nio": {
+          "median_m": 30.29,
+          "mean_m": 40.36,
+          "p90_m": 87.98,
+          "p95_m": 113.91,
+          "max_m": 154.42,
+          "final_m": 28.9,
+          "pct_within_2_5m": 14.8,
+          "pct_within_5m": 25.2,
+          "horizons_m": {
+            "2min": 1.43,
+            "5min": 4.51,
+            "10min": 2.94,
+            "15min": 41.3,
+            "20min": 24.95,
+            "25min": 60.11,
+            "30min": 29.54
+          }
+        },
+        "algo4_full_ios": {
+          "median_m": 0.96,
+          "mean_m": 1.05,
+          "p90_m": 1.8,
+          "p95_m": 2.04,
+          "max_m": 3.68,
+          "final_m": 1.12,
+          "pct_within_2_5m": 97.9,
+          "pct_within_5m": 100.0,
+          "horizons_m": {
+            "2min": 1.41,
+            "5min": 0.49,
+            "10min": 0.56,
+            "15min": 0.67,
+            "20min": 0.6,
+            "25min": 0.91,
+            "30min": 0.15
+          }
+        }
+      },
+      "runtime_ms_per_epoch": {
+        "algo2_rbpf_pdr": 0.51,
+        "algo3_rbpf_nio": 0.49,
+        "algo4_full_ios": 0.45
+      }
+    },
+    {
+      "walk_id": "W3_Curved_Gallery_Booths",
+      "title": "Walk 3: Curved Gallery & Exhibition Booths",
+      "description": "Exhibition browsing along Booths 9-31, Hall 2 Zima, Coffee Break, Consultations, Curved Arc Atrium, Partnering, and Entrance 2",
+      "duration_s": 1800.0,
+      "distance_m": 2060.0,
+      "paused_s": 298.5,
+      "impairments": {
+        "gyro_bias_init_deg_per_min": 2.1,
+        "gyro_rw_deg_per_min_sqrt_min": 0.11,
+        "stride_scale_true": 1.13,
+        "nio_scale_true": 1.07,
+        "init_heading_err_deg": 32.0,
+        "n_pose_changes": 7,
+        "mag_noise_std_uT": 4.0,
+        "mag_hard_iron_uT": [
+          4.5,
+          6.1
+        ]
+      },
+      "calibration_recovery": {
+        "true_bg_tail_dpm": 1.27,
+        "algo2_est_bg_dpm": 1.41,
+        "algo3_est_bg_dpm": 1.41,
+        "algo4_est_bg_dpm": 1.41,
+        "true_pdr_sk": 1.13,
+        "algo2_est_sk": 0.836,
+        "true_nio_sk": 1.07,
+        "algo3_est_sk": 0.864,
+        "algo4_est_sk": 1.082
+      },
+      "algorithms": {
+        "algo1_naive_pdr": {
+          "median_m": 156.49,
+          "mean_m": 137.7,
+          "p90_m": 236.21,
+          "p95_m": 240.18,
+          "max_m": 290.36,
+          "final_m": 260.39,
+          "pct_within_2_5m": 0.4,
+          "pct_within_5m": 0.6,
+          "horizons_m": {
+            "2min": 56.33,
+            "5min": 50.21,
+            "10min": 182.58,
+            "15min": 178.09,
+            "20min": 241.55,
+            "25min": 83.55,
+            "30min": 241.48
+          }
+        },
+        "algo2_rbpf_pdr": {
+          "median_m": 67.59,
+          "mean_m": 78.4,
+          "p90_m": 187.4,
+          "p95_m": 209.29,
+          "max_m": 225.62,
+          "final_m": 81.25,
+          "pct_within_2_5m": 2.5,
+          "pct_within_5m": 4.1,
+          "horizons_m": {
+            "2min": 23.44,
+            "5min": 7.77,
+            "10min": 65.67,
+            "15min": 67.91,
+            "20min": 224.97,
+            "25min": 36.89,
+            "30min": 82.62
+          }
+        },
+        "algo3_rbpf_nio": {
+          "median_m": 26.79,
+          "mean_m": 60.05,
+          "p90_m": 148.39,
+          "p95_m": 167.99,
+          "max_m": 201.54,
+          "final_m": 96.56,
+          "pct_within_2_5m": 5.0,
+          "pct_within_5m": 10.4,
+          "horizons_m": {
+            "2min": 10.52,
+            "5min": 8.03,
+            "10min": 6.37,
+            "15min": 4.64,
+            "20min": 169.19,
+            "25min": 118.77,
+            "30min": 103.84
+          }
+        },
+        "algo4_full_ios": {
+          "median_m": 0.8,
+          "mean_m": 0.9,
+          "p90_m": 1.63,
+          "p95_m": 1.93,
+          "max_m": 4.17,
+          "final_m": 0.12,
+          "pct_within_2_5m": 98.7,
+          "pct_within_5m": 100.0,
+          "horizons_m": {
+            "2min": 1.45,
+            "5min": 0.49,
+            "10min": 0.66,
+            "15min": 0.42,
+            "20min": 0.64,
+            "25min": 0.98,
+            "30min": 0.39
+          }
+        }
+      },
+      "runtime_ms_per_epoch": {
+        "algo2_rbpf_pdr": 0.59,
+        "algo3_rbpf_nio": 0.51,
+        "algo4_full_ios": 0.45
+      }
+    },
+    {
+      "walk_id": "W4_Atom_Library_Plenary",
+      "title": "Walk 4: Atom, Library & Plenary East-Wing Loops",
+      "description": "East-wing wide-hall endurance: Library, Hall Atom interior loops, Atom WC 1427 corridor, Entrance 2, Curved Arc, Plenary Hall, and Partnering",
+      "duration_s": 1800.0,
+      "distance_m": 2053.8,
+      "paused_s": 304.5,
+      "impairments": {
+        "gyro_bias_init_deg_per_min": -1.8,
+        "gyro_rw_deg_per_min_sqrt_min": 0.1,
+        "stride_scale_true": 0.86,
+        "nio_scale_true": 0.93,
+        "init_heading_err_deg": -30.0,
+        "n_pose_changes": 6,
+        "mag_noise_std_uT": 4.0,
+        "mag_hard_iron_uT": [
+          -5.8,
+          -6.4
+        ]
+      },
+      "calibration_recovery": {
+        "true_bg_tail_dpm": -2.15,
+        "algo2_est_bg_dpm": -2.11,
+        "algo3_est_bg_dpm": -2.11,
+        "algo4_est_bg_dpm": -2.12,
+        "true_pdr_sk": 0.86,
+        "algo2_est_sk": 0.815,
+        "true_nio_sk": 0.93,
+        "algo3_est_sk": 0.838,
+        "algo4_est_sk": 0.938
+      },
+      "algorithms": {
+        "algo1_naive_pdr": {
+          "median_m": 100.82,
+          "mean_m": 136.29,
+          "p90_m": 291.28,
+          "p95_m": 308.94,
+          "max_m": 323.83,
+          "final_m": 105.69,
+          "pct_within_2_5m": 0.4,
+          "pct_within_5m": 0.5,
+          "horizons_m": {
+            "2min": 44.03,
+            "5min": 48.95,
+            "10min": 94.35,
+            "15min": 87.15,
+            "20min": 308.58,
+            "25min": 298.73,
+            "30min": 100.82
+          }
+        },
+        "algo2_rbpf_pdr": {
+          "median_m": 47.47,
+          "mean_m": 72.97,
+          "p90_m": 177.93,
+          "p95_m": 191.4,
+          "max_m": 199.88,
+          "final_m": 144.53,
+          "pct_within_2_5m": 15.6,
+          "pct_within_5m": 29.1,
+          "horizons_m": {
+            "2min": 1.84,
+            "5min": 7.62,
+            "10min": 1.71,
+            "15min": 140.08,
+            "20min": 198.26,
+            "25min": 16.24,
+            "30min": 150.16
+          }
+        },
+        "algo3_rbpf_nio": {
+          "median_m": 19.78,
+          "mean_m": 52.64,
+          "p90_m": 161.91,
+          "p95_m": 185.48,
+          "max_m": 220.09,
+          "final_m": 132.92,
+          "pct_within_2_5m": 10.7,
+          "pct_within_5m": 23.4,
+          "horizons_m": {
+            "2min": 1.54,
+            "5min": 6.65,
+            "10min": 4.65,
+            "15min": 17.44,
+            "20min": 218.65,
+            "25min": 47.52,
+            "30min": 135.68
+          }
+        },
+        "algo4_full_ios": {
+          "median_m": 0.82,
+          "mean_m": 0.92,
+          "p90_m": 1.65,
+          "p95_m": 1.95,
+          "max_m": 3.05,
+          "final_m": 0.67,
+          "pct_within_2_5m": 99.3,
+          "pct_within_5m": 100.0,
+          "horizons_m": {
+            "2min": 0.6,
+            "5min": 0.84,
+            "10min": 0.61,
+            "15min": 0.4,
+            "20min": 1.44,
+            "25min": 0.4,
+            "30min": 0.93
+          }
+        }
+      },
+      "runtime_ms_per_epoch": {
+        "algo2_rbpf_pdr": 0.53,
+        "algo3_rbpf_nio": 0.5,
+        "algo4_full_ios": 0.45
+      }
+    },
+    {
+      "walk_id": "W5_Adversarial_MaxDrift",
+      "title": "Walk 5: Adversarial Max-Drift & Multi-Pose Marathon",
+      "description": "Maximum harshness: +3.0 deg/min gyro drift + RW, +15% stride mismatch, -35 deg init heading, 9 hand->texting->pocket transitions across all wings",
+      "duration_s": 1800.0,
+      "distance_m": 2096.8,
+      "paused_s": 268.5,
+      "impairments": {
+        "gyro_bias_init_deg_per_min": 3.0,
+        "gyro_rw_deg_per_min_sqrt_min": 0.15,
+        "stride_scale_true": 1.15,
+        "nio_scale_true": 1.09,
+        "init_heading_err_deg": -35.0,
+        "n_pose_changes": 9,
+        "mag_noise_std_uT": 4.0,
+        "mag_hard_iron_uT": [
+          7.8,
+          -7.1
+        ]
+      },
+      "calibration_recovery": {
+        "true_bg_tail_dpm": 3.62,
+        "algo2_est_bg_dpm": 3.61,
+        "algo3_est_bg_dpm": 3.61,
+        "algo4_est_bg_dpm": 3.61,
+        "true_pdr_sk": 1.15,
+        "algo2_est_sk": 0.867,
+        "true_nio_sk": 1.09,
+        "algo3_est_sk": 0.878,
+        "algo4_est_sk": 1.101
+      },
+      "algorithms": {
+        "algo1_naive_pdr": {
+          "median_m": 127.11,
+          "mean_m": 128.51,
+          "p90_m": 193.44,
+          "p95_m": 208.79,
+          "max_m": 264.09,
+          "final_m": 264.09,
+          "pct_within_2_5m": 0.3,
+          "pct_within_5m": 0.5,
+          "horizons_m": {
+            "2min": 54.63,
+            "5min": 81.54,
+            "10min": 151.35,
+            "15min": 118.65,
+            "20min": 126.06,
+            "25min": 198.59,
+            "30min": 252.09
+          }
+        },
+        "algo2_rbpf_pdr": {
+          "median_m": 69.82,
+          "mean_m": 77.79,
+          "p90_m": 170.95,
+          "p95_m": 183.59,
+          "max_m": 201.89,
+          "final_m": 85.58,
+          "pct_within_2_5m": 0.7,
+          "pct_within_5m": 4.6,
+          "horizons_m": {
+            "2min": 3.25,
+            "5min": 78.4,
+            "10min": 118.13,
+            "15min": 193.94,
+            "20min": 72.06,
+            "25min": 9.91,
+            "30min": 85.37
+          }
+        },
+        "algo3_rbpf_nio": {
+          "median_m": 38.62,
+          "mean_m": 82.08,
+          "p90_m": 183.15,
+          "p95_m": 226.4,
+          "max_m": 243.43,
+          "final_m": 129.57,
+          "pct_within_2_5m": 1.3,
+          "pct_within_5m": 9.5,
+          "horizons_m": {
+            "2min": 3.18,
+            "5min": 3.92,
+            "10min": 20.33,
+            "15min": 46.88,
+            "20min": 146.38,
+            "25min": 234.65,
+            "30min": 132.03
+          }
+        },
+        "algo4_full_ios": {
+          "median_m": 0.89,
+          "mean_m": 1.04,
+          "p90_m": 1.88,
+          "p95_m": 2.37,
+          "max_m": 5.66,
+          "final_m": 1.11,
+          "pct_within_2_5m": 95.9,
+          "pct_within_5m": 99.9,
+          "horizons_m": {
+            "2min": 0.49,
+            "5min": 0.9,
+            "10min": 0.96,
+            "15min": 1.08,
+            "20min": 0.38,
+            "25min": 0.89,
+            "30min": 1.02
+          }
+        }
+      },
+      "runtime_ms_per_epoch": {
+        "algo2_rbpf_pdr": 0.45,
+        "algo3_rbpf_nio": 0.51,
+        "algo4_full_ios": 0.45
+      }
+    }
+  ],
+  "real_mv_floor2_validation": {
+    "available": true,
+    "source": "/Users/nikitasyzdykov/Desktop/mv/research/no_wifi_2026-11-17/cache (read-only)",
+    "total_segments": 7,
+    "total_duration_s": 1389.0,
+    "total_distance_m": 1116.7,
+    "aggregate": {
+      "naive_pdr": {
+        "median_m": 7.48,
+        "p90_m": 41.27,
+        "p95_m": 50.47,
+        "mean_m": 15.78,
+        "n_samples": 2785
+      },
+      "naive_eqnio": {
+        "median_m": 19.85,
+        "p90_m": 65.25,
+        "p95_m": 75.94,
+        "mean_m": 27.71,
+        "n_samples": 2785
+      },
+      "rbpf_real_pdr": {
+        "median_m": 13.13,
+        "p90_m": 62.39,
+        "p95_m": 112.88,
+        "mean_m": 26.56,
+        "n_samples": 2785
+      },
+      "rbpf_real_eqnio": {
+        "median_m": 18.83,
+        "p90_m": 129.89,
+        "p95_m": 138.06,
+        "mean_m": 36.81,
+        "n_samples": 2785
+      }
+    },
+    "segments": [
+      {
+        "segment": "gmc_10[0:47]",
+        "description": "GMC-10 seg A: Gallery -> NW Corridor 1031",
+        "duration_s": 320.5,
+        "distance_m": 268.7,
+        "naive_pdr_median_m": 34.26,
+        "naive_eqnio_median_m": 53.74,
+        "rbpf_real_pdr_median_m": 18.26,
+        "rbpf_real_eqnio_median_m": 20.69,
+        "rbpf_real_eqnio_p90_m": 46.36
+      },
+      {
+        "segment": "gmc_10[139:174]",
+        "description": "GMC-10 seg B: West Gallery -> Entrance 1",
+        "duration_s": 256.5,
+        "distance_m": 194.3,
+        "naive_pdr_median_m": 4.82,
+        "naive_eqnio_median_m": 36.41,
+        "rbpf_real_pdr_median_m": 49.8,
+        "rbpf_real_eqnio_median_m": 68.05,
+        "rbpf_real_eqnio_p90_m": 140.73
+      },
+      {
+        "segment": "gmc_20[0:25]",
+        "description": "GMC-20: NW Foyer 1019 & Shelter 1251",
+        "duration_s": 206.5,
+        "distance_m": 129.2,
+        "naive_pdr_median_m": 7.94,
+        "naive_eqnio_median_m": 7.15,
+        "rbpf_real_pdr_median_m": 4.89,
+        "rbpf_real_eqnio_median_m": 28.23,
+        "rbpf_real_eqnio_p90_m": 52.67
+      },
+      {
+        "segment": "gmc_09[77:107]",
+        "description": "GMC-09: Atom WC 1427 -> Library/Partnering",
+        "duration_s": 169.5,
+        "distance_m": 142.5,
+        "naive_pdr_median_m": 7.15,
+        "naive_eqnio_median_m": 16.08,
+        "rbpf_real_pdr_median_m": 14.37,
+        "rbpf_real_eqnio_median_m": 1.72,
+        "rbpf_real_eqnio_p90_m": 3.72
+      },
+      {
+        "segment": "gmc_11[0:24]",
+        "description": "GMC-11: Curved Arc Atrium (West -> East)",
+        "duration_s": 159.5,
+        "distance_m": 138.3,
+        "naive_pdr_median_m": 4.98,
+        "naive_eqnio_median_m": 7.3,
+        "rbpf_real_pdr_median_m": 51.33,
+        "rbpf_real_eqnio_median_m": 16.03,
+        "rbpf_real_eqnio_p90_m": 141.98
+      },
+      {
+        "segment": "gmc_12[12:31]",
+        "description": "GMC-12: Curved Arc Atrium (Center -> East)",
+        "duration_s": 147.0,
+        "distance_m": 131.2,
+        "naive_pdr_median_m": 10.58,
+        "naive_eqnio_median_m": 20.89,
+        "rbpf_real_pdr_median_m": 4.8,
+        "rbpf_real_eqnio_median_m": 3.16,
+        "rbpf_real_eqnio_p90_m": 3.7
+      },
+      {
+        "segment": "gmc_05[0:24]",
+        "description": "GMC-05: West Gallery Booth Spine (-68 deg compass err!)",
+        "duration_s": 129.5,
+        "distance_m": 112.5,
+        "naive_pdr_median_m": 48.08,
+        "naive_eqnio_median_m": 55.85,
+        "rbpf_real_pdr_median_m": 13.23,
+        "rbpf_real_eqnio_median_m": 86.53,
+        "rbpf_real_eqnio_p90_m": 130.14
+      }
+    ]
+  },
+  "total_benchmark_runtime_s": 47.62
+}

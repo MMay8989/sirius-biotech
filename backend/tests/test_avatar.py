@@ -56,12 +56,13 @@ def test_upload_normalizes_and_exposes_public_link(client, fmt, mime):
     url = profile['avatar_url']
     assert profile['id'] == person['id']
     assert m.AVATAR_NAME.fullmatch(url.rsplit('/', 1)[1])
-    public = client.get(url)
-    assert public.status_code == 200
-    assert public.headers['content-type'] == 'image/webp'
-    assert public.headers['cache-control'] == 'public, max-age=31536000, immutable'
-    assert public.headers['x-content-type-options'] == 'nosniff'
-    image = Image.open(BytesIO(public.content))
+    assert client.get(url).status_code == 401
+    private = client.get(url, headers=headers)
+    assert private.status_code == 200
+    assert private.headers['content-type'] == 'image/webp'
+    assert private.headers['cache-control'] == 'private, no-store'
+    assert private.headers['x-content-type-options'] == 'nosniff'
+    image = Image.open(BytesIO(private.content))
     assert image.size == (512, 512)
     assert image.format == 'WEBP'
     assert not image.getexif() and not any(k in image.info for k in ('exif','icc_profile','xmp'))
@@ -119,10 +120,32 @@ def test_organizer_accepts_only_existing_controlled_paths(client, tmp_path):
     outside.write_bytes(picture())
     link = m.AVATAR_DIR / ('e' * 64 + '.png')
     link.symlink_to(outside)
-    assert client.get('/media/avatars/' + link.name).status_code == 404
+    # Unauthenticated requests ALWAYS return 401 (BT-I-002).
+    assert client.get('/media/avatars/' + link.name).status_code == 401
+    assert client.get(url).status_code == 401
+    # PATCH /admin/api/participants/{id} revoked person's earlier Bearer token, so it must return 401.
+    assert client.get('/media/avatars/' + link.name, headers=headers).status_code == 401
+    # Valid authenticated attendee (Another Test Guest) can access valid avatars and gets 404 on symlinks/traversal.
+    attendee_token = client.post('/api/v1/auth/login', json={'code': created.json()['code']}).json()['access_token']
+    attendee_headers = {'Authorization': 'Bearer ' + attendee_token}
+    assert client.get(url, headers=attendee_headers).status_code == 200
+    assert client.get('/media/avatars/' + link.name, headers=attendee_headers).status_code == 404
     assert client.patch(endpoint, headers=admin, json={'avatar_url': '/media/avatars/' + link.name}).status_code == 422
-    assert client.get('/media/avatars/' + 'f' * 64 + '.png').status_code == 404
-    assert client.get('/media/avatars/%2e%2e%2fsecret.png').status_code == 404
+    assert client.get('/media/avatars/' + 'f' * 64 + '.png', headers=attendee_headers).status_code == 404
+    assert client.get('/media/avatars/%2e%2e%2fsecret.png', headers=attendee_headers).status_code == 404
+    # Valid authenticated organizer/admin (via Bearer token or admin web cookie) can also access /media/avatars/*
+    # and /admin/api/avatars/*, including for deactivated accounts, while symlinks remain 404.
+    admin_token = client.post('/api/v1/auth/login', json={'code': os.environ['ADMIN_CODE']}).json()['access_token']
+    admin_bearer = {'Authorization': 'Bearer ' + admin_token}
+    admin_cookie_val = client.cookies.get(m.COOKIE)
+    assert admin_cookie_val
+    assert client.patch('/admin/api/participants/' + created.json()['profile']['id'], headers=admin, json={'active': False}).status_code == 200
+    assert client.get(url, headers=admin_bearer).status_code == 200
+    assert client.get('/media/avatars/' + link.name, headers=admin_bearer).status_code == 404
+    assert client.get(url, headers={'Cookie': f'{m.COOKIE}={admin_cookie_val}'}).status_code == 200
+    assert client.get('/media/avatars/' + link.name, headers={'Cookie': f'{m.COOKIE}={admin_cookie_val}'}).status_code == 404
+    assert client.get('/admin/api/avatars/' + url.rsplit('/', 1)[1]).status_code == 200
+    assert client.get('/admin/api/avatars/' + link.name).status_code == 404
 
 
 def test_additive_migration_preserves_existing_people(tmp_path, monkeypatch):
@@ -146,6 +169,7 @@ def test_legacy_avatar_alias_resolves_new_format(client):
     result=upload(client,headers).json();new=result['avatar_url'].rsplit('/',1)[1]
     old='a'*64+'.png'; aliases=m.AVATAR_DIR/'aliases';aliases.mkdir(exist_ok=True)
     (aliases/(old+'.alias')).write_text(new,encoding='ascii')
-    response=client.get('/media/avatars/'+old)
+    assert client.get('/media/avatars/'+old).status_code == 401
+    response=client.get('/media/avatars/'+old, headers=headers)
     assert response.status_code==200 and response.headers['content-type']=='image/webp'
-    assert response.content==client.get(result['avatar_url']).content
+    assert response.content==client.get(result['avatar_url'], headers=headers).content

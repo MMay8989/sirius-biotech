@@ -1,0 +1,30 @@
+[Unit]
+Description=Sirius.Biotech 2027 Encrypted Online SQLite Backup
+Documentation=file:///opt/sirius-biotech/deploy/README.md
+After=docker.service network-online.target
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/sirius-biotech
+Environment=DEPLOY_ROOT=/opt/sirius-biotech
+Environment=ENV_FILE=/opt/sirius-biotech/.env
+Environment=RETENTION_DAYS=7
+EnvironmentFile=-/opt/sirius-biotech/.env
+UMask=0077
+ExecStart=/opt/sirius-biotech/deploy/cloud-backup.sh --encrypt
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sbs-backup

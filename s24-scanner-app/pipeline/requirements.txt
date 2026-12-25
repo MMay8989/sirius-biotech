@@ -1,0 +1,14 @@
+# Core CPU / Local Verification Dependencies (zero-GPU self-test & TSDF/GLB/SPZ/Radio/Mag)
+numpy>=1.26.0
+scipy>=1.12.0
+Pillow>=10.0.0
+
+# Optional Colab A100 GPU Reconstruction Stack (install in Colab A100 runtime):
+# torch>=2.4.0
+# opencv-python-headless>=4.10.0
+# open3d>=0.18.0
+# trimesh>=4.4.0
+# xatlas>=0.0.9
+# gsplat>=1.4.0
+# nerfstudio>=1.1.5
+# npm install -g @gltf-transform/cli  # for KTX2 BasisU ETC1S/UASTC + EXT_meshopt_compression

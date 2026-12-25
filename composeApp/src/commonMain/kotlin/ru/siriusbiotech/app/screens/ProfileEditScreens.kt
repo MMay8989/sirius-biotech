@@ -1,5 +1,10 @@
 package ru.siriusbiotech.app.screens
 
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,9 +13,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -34,305 +40,605 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
 import ru.siriusbiotech.app.data.OwnProfilePatch
 import ru.siriusbiotech.app.data.normalizeProfileCategory
-import ru.siriusbiotech.app.design.AppCard
-import ru.siriusbiotech.app.design.CloseButton
-import ru.siriusbiotech.app.design.DashedAddButton
-import ru.siriusbiotech.app.design.DetailTopBar
-import ru.siriusbiotech.app.design.EmptyState
-import ru.siriusbiotech.app.design.PillButton
-import ru.siriusbiotech.app.design.RemotePhoto
-import ru.siriusbiotech.app.design.SiriusButton
-import ru.siriusbiotech.app.design.SiriusColors
-import ru.siriusbiotech.app.design.SiriusShape
-import ru.siriusbiotech.app.design.SiriusTextField
-import ru.siriusbiotech.app.design.WireBottomSheet
-import ru.siriusbiotech.app.design.WireChip
+import ru.siriusbiotech.app.design.AppSpacing
+import ru.siriusbiotech.app.design.MssBottomSheet
+import ru.siriusbiotech.app.design.MssBottomSheetItem
+import ru.siriusbiotech.app.design.MssDivider
+import ru.siriusbiotech.app.design.MssEmptyState
+import ru.siriusbiotech.app.design.MssFilterChip
+import ru.siriusbiotech.app.design.MssFiltersHeader
+import ru.siriusbiotech.app.design.MssMotion
+import ru.siriusbiotech.app.design.MssTopBar
+import ru.siriusbiotech.app.design.MssZoomableImageOverlay
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.design.mssMenuViewPress
 import ru.siriusbiotech.app.rememberPhotoPicker
+
+// ---------------------------------------------------------------------------
+// EditProfileScreen — 100% Authentic MSS Profile Edit + Tags Selection
+// ---------------------------------------------------------------------------
 
 @Composable
 fun EditProfileScreen(state: AppState) {
+    val ru = state.lang != "en"
     val profile = state.profile
     if (profile == null) {
-        Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-            DetailTopBar(title = "Редактировать", onBack = { state.handleBack() })
-            EmptyState("Профиль недоступен", "Войдите в аккаунт ещё раз.")
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ProfileMssColors.Canvas),
+        ) {
+            ProfileMssTopBar(
+                title = if (ru) "Профиль" else "Profile",
+                onBack = { state.handleBack() },
+            )
+            ProfileMssSheet(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MssEmptyState(
+                        message = if (ru) "Профиль недоступен" else "Profile unavailable",
+                        icon = WireIcons.EmptyAttendees,
+                        iconSize = 84.dp,
+                    )
+                }
+            }
         }
         return
     }
-    var surname by rememberSaveable { mutableStateOf(profile.surname.ifBlank { profile.name.split(" ").lastOrNull().orEmpty() }) }
-    var givenName by rememberSaveable { mutableStateOf(profile.givenName.ifBlank { profile.name.split(" ").firstOrNull().orEmpty() }) }
-    var patronymic by rememberSaveable { mutableStateOf(profile.patronymic) }
-    var category by rememberSaveable { mutableStateOf(normalizeProfileCategory(profile.category)) }
-    var company by rememberSaveable { mutableStateOf(profile.company) }
-    var position by rememberSaveable { mutableStateOf(profile.position) }
-    var phone by rememberSaveable { mutableStateOf(profile.phone) }
-    var bio by rememberSaveable { mutableStateOf(profile.bio) }
-    var interests by rememberSaveable { mutableStateOf(profile.interests) }
+
+    val scrollState = rememberScrollState()
+    val scrolled = scrollState.value > 0
+
+    var surname by rememberSaveable(profile.id, profile.surname) {
+        mutableStateOf(profile.surname.ifBlank { profile.name.split(" ").drop(1).joinToString(" ") })
+    }
+    var givenName by rememberSaveable(profile.id, profile.givenName) {
+        mutableStateOf(profile.givenName.ifBlank { profile.name.split(" ").firstOrNull().orEmpty() })
+    }
+    var patronymic by rememberSaveable(profile.id, profile.patronymic) { mutableStateOf(profile.patronymic) }
+    var category by rememberSaveable(profile.id, profile.category) { mutableStateOf(normalizeProfileCategory(profile.category)) }
+    var company by rememberSaveable(profile.id, profile.company) { mutableStateOf(profile.company) }
+    var position by rememberSaveable(profile.id, profile.position) { mutableStateOf(profile.position) }
+    var phone by rememberSaveable(profile.id, profile.phone) { mutableStateOf(profile.phone) }
+    var bio by rememberSaveable(profile.id, profile.bio) { mutableStateOf(profile.bio) }
+    var interests by rememberSaveable(profile.id, profile.interests) { mutableStateOf(profile.interests) }
+
     var categorySheet by remember { mutableStateOf(false) }
-    var interestSheet by remember { mutableStateOf(false) }
-    var customInterest by remember { mutableStateOf("") }
+    var tagsSelectionOpen by remember { mutableStateOf(false) }
+    var zoomAvatarUrl by remember { mutableStateOf<String?>(null) }
+
     val pickPhoto = rememberPhotoPicker { picked ->
         if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        DetailTopBar(title = "Редактировать", onBack = { state.handleBack() })
+    val displayName = listOf(givenName, surname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { profile.name }
+    val effectiveInterests = remember(interests, state.interestProfile) {
+        collectEffectiveUserInterests(interests, state.interestProfile)
+    }
+    val completionPercent = calculateProfileCompletionPercent(
+        name = listOf(givenName, surname).filter { it.isNotBlank() }.joinToString(" "),
+        avatarUrl = profile.avatarUrl,
+        company = company,
+        position = position,
+        bio = bio,
+        phone = phone,
+        email = profile.email,
+        interests = effectiveInterests,
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ProfileMssColors.Canvas),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            ProfileMssTopBar(
+                title = if (ru) "Редактировать профиль" else "Edit profile",
+                onBack = { state.handleBack() },
+                scrolled = scrolled,
+            )
+
+            ProfileMssSheet(modifier = Modifier.weight(1f)) {
+                ProfileMssCompletionBar(percent = completionPercent, ru = ru)
+                ProfileMssInlineShadow(scrolled = scrolled)
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(AppSpacing.contentCardPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Profile,
+                        title = if (ru) "Основные данные" else "Personal info",
+                    )
+
+                    ProfileMssPhotoPicker(
+                        name = displayName,
+                        avatarUrl = profile.avatarUrl,
+                        loading = state.avatarUploading,
+                        ru = ru,
+                        onPreviewAvatar = { url -> zoomAvatarUrl = url },
+                        onPickPhoto = pickPhoto,
+                    )
+
+                    ProfileMssField(
+                        label = if (ru) "Имя" else "First name",
+                        value = givenName,
+                        onValueChange = { givenName = it.take(60) },
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Фамилия" else "Last name",
+                        value = surname,
+                        onValueChange = { surname = it.take(60) },
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Отчество" else "Middle name",
+                        value = patronymic,
+                        onValueChange = { patronymic = it.take(60) },
+                    )
+                    EditSelectField(
+                        label = if (ru) "Категория" else "Category",
+                        value = category,
+                        onClick = { categorySheet = true },
+                    )
+
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Todo,
+                        title = if (ru) "Организация и должность" else "Organization & role",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Организация" else "Organization",
+                        value = company,
+                        onValueChange = { company = it.take(120) },
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Должность" else "Position",
+                        value = position,
+                        onValueChange = { position = it.take(120) },
+                    )
+
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Info,
+                        title = if (ru) "О себе" else "About",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "О себе" else "About",
+                        value = bio,
+                        onValueChange = { bio = it.take(600) },
+                        placeholder = if (ru) "Расскажите об опыте и задачах" else "Experience and goals",
+                        singleLine = false,
+                        minHeight = 96.dp,
+                    )
+
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Phone,
+                        title = if (ru) "Контакты" else "Contacts",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Почта" else "Email",
+                        value = profile.email,
+                        onValueChange = {},
+                        enabled = false,
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Телефон" else "Phone",
+                        value = phone,
+                        onValueChange = { phone = it.take(40) },
+                        placeholder = "+7 (999) 123-45-67",
+                        keyboardType = KeyboardType.Phone,
+                    )
+
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Tags,
+                        title = if (ru) "Интересы" else "Interests",
+                        iconTint = Color.Unspecified,
+                    )
+                    EditInterestTags(
+                        interests = interests,
+                        ru = ru,
+                        onRemove = { value -> interests = interests - value },
+                        onAdd = { tagsSelectionOpen = true },
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                MssDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ProfileMssColors.Sheet)
+                        .navigationBarsPadding()
+                        .padding(AppSpacing.contentCardPadding),
+                ) {
+                    val error = state.profileError
+                    if (!error.isNullOrBlank()) {
+                        WireText(
+                            text = error,
+                            size = 12.sp,
+                            lineHeight = 16.sp,
+                            color = ProfileMssColors.Danger,
+                            letterSpacing = 0.sp,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+                    ProfileMssPrimaryButton(
+                        text = if (ru) "Сохранить" else "Save",
+                        onClick = {
+                            state.saveOwnProfile(
+                                OwnProfilePatch(
+                                    surname = surname.trim(),
+                                    givenName = givenName.trim(),
+                                    patronymic = patronymic.trim(),
+                                    category = category,
+                                    company = company.trim(),
+                                    position = position.trim(),
+                                    phone = phone.trim(),
+                                    bio = bio.trim(),
+                                    interests = interests,
+                                ),
+                                successMessage = if (ru) "Профиль сохранён" else "Profile saved",
+                            ) { state.handleBack() }
+                        },
+                        enabled = (givenName.isNotBlank() || surname.isNotBlank()) && !state.profileSaving,
+                        loading = state.profileSaving,
+                        height = 52.dp,
+                    )
+                }
+            }
+        }
+
+        // Authentic MSS Category Bottom Sheet (bottom_sheet_view.xml + bottom_sheet_item_view.xml)
+        MssBottomSheet(
+            visible = categorySheet,
+            onDismiss = { categorySheet = false },
+            title = if (ru) "Категория участника" else "Participant category",
+            showCloseButton = true,
+        ) {
+            ONBOARDING_CATEGORIES.forEachIndexed { index, value ->
+                if (index > 0) {
+                    MssDivider(startIndent = 16.dp)
+                }
+                MssBottomSheetItem(
+                    text = value,
+                    selected = category == value,
+                    onClick = {
+                        category = value
+                        categorySheet = false
+                    },
+                )
+            }
+        }
+
+        // Authentic MSS tags_selection_view.xml checklist modal
+        if (tagsSelectionOpen) {
+            MssTagsSelectionOverlay(
+                selectedTags = interests,
+                ru = ru,
+                onDismiss = { tagsSelectionOpen = false },
+                onConfirm = { chosen ->
+                    interests = chosen
+                    tagsSelectionOpen = false
+                },
+            )
+        }
+
+        // Fullscreen pinch-to-zoom MSS image viewer on avatar tap
+        MssZoomableImageOverlay(
+            imageUrl = zoomAvatarUrl,
+            onDismiss = { zoomAvatarUrl = null },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Authentic MSS tags_selection_view.xml + filters_header_item_view.xml +
+// tag_selection_item_view.xml
+// ---------------------------------------------------------------------------
+
+@Composable
+internal fun MssTagsSelectionOverlay(
+    selectedTags: List<String>,
+    ru: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit,
+    maxTags: Int = 20,
+) {
+    var draft by remember(selectedTags) { mutableStateOf(selectedTags) }
+    var customTopic by remember { mutableStateOf("") }
+    var customAdded by remember(selectedTags) {
+        mutableStateOf(selectedTags.filter { it !in BIOPHARMA_INTERESTS })
+    }
+    val allTags = remember(customAdded) {
+        (customAdded + BIOPHARMA_INTERESTS).distinct()
+    }
+    val listScroll = rememberScrollState()
+    val scrolled = listScroll.value > 0
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 17.dp),
+                .background(ProfileMssColors.Canvas),
         ) {
-            Spacer(Modifier.height(10.dp))
-            AppCard(padding = PaddingValues(13.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RemotePhoto(url = profile.avatarUrl, size = 56.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        WireText("Фото профиля", size = 14.5.sp, lineHeight = 18.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                        WireText(
-                            "JPG или PNG, до 10 МБ",
-                            size = 12.sp,
-                            lineHeight = 15.sp,
-                            color = SiriusColors.Muted,
-                            modifier = Modifier.padding(top = 3.dp),
+            // Top bar matching tags_selection_view.xml (56dp + Back ← + right actionView)
+            MssTopBar(
+                title = if (ru) "Интересы" else "Topics",
+                onBack = onDismiss,
+                scrolled = scrolled,
+                backgroundColor = ProfileMssColors.Canvas,
+                contentColor = ProfileMssColors.Ink,
+                actions = {
+                    WireText(
+                        text = if (draft.isNotEmpty()) {
+                            if (ru) "Сбросить" else "Clear"
+                        } else {
+                            if (ru) "Не сейчас" else "Not now"
+                        },
+                        size = 14.sp,
+                        lineHeight = 20.sp,
+                        weight = FontWeight.Medium,
+                        color = ProfileMssColors.Blue,
+                        letterSpacing = 0.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .mssMenuViewPress()
+                            .clickable {
+                                if (draft.isNotEmpty()) {
+                                    draft = emptyList()
+                                } else {
+                                    onDismiss()
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                    )
+                },
+            )
+
+            // Widget.Eventicious.ContentCard (10dp H margin, 6dp top corners, 1dp elevation)
+            ProfileMssSheet(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(listScroll),
+                ) {
+                    // Exact filters_header_item_view.xml
+                    MssFiltersHeader(
+                        title = if (ru) "Выберите темы" else "Choose topics",
+                        description = if (ru) {
+                            "Отметьте интересные направления биотехнологий"
+                        } else {
+                            "Select biotech topics that match your work"
+                        },
+                        showTagsGlyph = true,
+                    )
+
+                    // Optional custom topic input in MSS 8dp filled input style
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ProfileMssField(
+                            label = "",
+                            value = customTopic,
+                            onValueChange = { customTopic = it.take(60) },
+                            placeholder = if (ru) "Добавить свою тему" else "Add custom topic",
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val canAdd = customTopic.isNotBlank() && draft.size < maxTags
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(ProfileMssFieldShape)
+                                .background(if (canAdd) ProfileMssColors.Blue else ProfileMssColors.FieldBg)
+                                .mssMenuViewPress(enabled = canAdd)
+                                .clickable(enabled = canAdd) {
+                                    val clean = customTopic.trim()
+                                    if (clean.isNotEmpty()) {
+                                        if (clean !in customAdded && clean !in BIOPHARMA_INTERESTS) {
+                                            customAdded = listOf(clean) + customAdded
+                                        }
+                                        if (clean !in draft && draft.size < maxTags) {
+                                            draft = listOf(clean) + draft
+                                        }
+                                    }
+                                    customTopic = ""
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.Plus,
+                                contentDescription = if (ru) "Добавить" else "Add",
+                                tint = if (canAdd) Color.White else ProfileMssColors.Muted,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    MssDivider()
+
+                    // Exact tag_selection_item_view.xml checklist rows
+                    allTags.forEachIndexed { index, tag ->
+                        val isSelected = tag in draft
+                        MssTagSelectionRow(
+                            title = tag,
+                            dotColor = mssTagDotColor(tag),
+                            selected = isSelected,
+                            showDivider = index < allTags.lastIndex,
+                            onClick = {
+                                draft = when {
+                                    isSelected -> draft - tag
+                                    draft.size >= maxTags -> draft
+                                    else -> draft + tag
+                                }
+                            },
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    PillButton(
-                        text = if (profile.avatarUrl.isBlank()) "Добавить" else "Заменить",
-                        onClick = pickPhoto,
-                        primary = false,
-                        enabled = !state.avatarUploading,
-                        loading = state.avatarUploading,
-                        height = 36.dp,
-                        horizontalPadding = 11.dp,
-                        fontSize = 12.sp,
-                    )
+
+                    Spacer(Modifier.height(8.dp))
                 }
-            }
 
-            ProfileSection("Личные данные")
-            SiriusTextField("Фамилия", surname, { surname = it }, placeholder = "Петрова")
-            Spacer(Modifier.height(8.dp))
-            SiriusTextField("Имя", givenName, { givenName = it }, placeholder = "Анна")
-            Spacer(Modifier.height(8.dp))
-            SiriusTextField("Отчество", patronymic, { patronymic = it }, placeholder = "Сергеевна")
-            Spacer(Modifier.height(8.dp))
-            ProfileSelectField(label = "Категория", value = category, onClick = { categorySheet = true })
-
-            ProfileSection("Работа")
-            SiriusTextField("Организация", company, { company = it }, placeholder = "BIOCAD")
-            Spacer(Modifier.height(8.dp))
-            SiriusTextField("Должность", position, { position = it }, placeholder = "Руководитель направления")
-
-            ProfileSection("Контакты")
-            SiriusTextField("Почта", profile.email, {}, placeholder = "name@example.com", enabled = false)
-            Spacer(Modifier.height(8.dp))
-            SiriusTextField("Телефон", phone, { phone = it }, placeholder = "+7 (999) 123-45-67", keyboardType = KeyboardType.Phone)
-
-            ProfileSection("О себе")
-            SiriusTextField("", bio, { bio = it.take(600) }, placeholder = "Расскажите о своём опыте и интересах", singleLine = false)
-
-            ProfileSection("Интересы")
-            EditInterestTags(
-                interests = interests,
-                onRemove = { value -> interests = interests - value },
-                onAdd = { interestSheet = true },
-            )
-
-            ProfileSection("Портфолио")
-            AppCard(padding = PaddingValues(17.dp)) {
-                WireText("Проекты и публикации", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                WireText(
-                    "Редактирование появится позже",
-                    size = 12.5.sp,
-                    lineHeight = 16.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            }
-
-            val error = state.profileError
-            if (!error.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                WireText(error, size = 12.5.sp, lineHeight = 17.sp, color = SiriusColors.Danger)
-            }
-            Spacer(Modifier.height(16.dp))
-            SiriusButton(
-                text = "Сохранить",
-                onClick = {
-                    state.saveOwnProfile(
-                        OwnProfilePatch(
-                            surname = surname.trim(),
-                            givenName = givenName.trim(),
-                            patronymic = patronymic.trim(),
-                            category = category,
-                            company = company.trim(),
-                            position = position.trim(),
-                            phone = phone.trim(),
-                            bio = bio.trim(),
-                            interests = interests,
-                        ),
-                        successMessage = "Профиль сохранён",
-                    ) { state.handleBack() }
-                },
-                enabled = surname.isNotBlank() && givenName.isNotBlank() && category.isNotBlank() && !state.profileSaving,
-                loading = state.profileSaving,
-                height = 52.dp,
-            )
-            Spacer(Modifier.height(28.dp))
-        }
-    }
-
-    if (categorySheet) {
-        WireBottomSheet(onDismiss = { categorySheet = false }) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                WireText(
-                    "Категория участника",
-                    size = 19.sp,
-                    lineHeight = 23.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    modifier = Modifier.weight(1f),
-                )
-                CloseButton(onClick = { categorySheet = false })
-            }
-            Spacer(Modifier.height(12.dp))
-            ONBOARDING_CATEGORIES.forEach { value ->
-                val selected = category == value
-                val shape = SiriusShape
-                Row(
+                // Exact tags_selection_view.xml footer: MaterialDivider + full-width confirmButton
+                MssDivider()
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 7.dp)
-                        .clip(shape)
-                        .background(if (selected) SiriusColors.TealTint else SiriusColors.Surface)
-                        .border(1.5.dp, if (selected) SiriusColors.TealDark else SiriusColors.Line, shape)
-                        .clickable {
-                            category = value
-                            categorySheet = false
-                        }
-                        .padding(horizontal = 13.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(ProfileMssColors.Sheet)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    WireText(
-                        value,
-                        size = 13.5.sp,
-                        lineHeight = 17.sp,
-                        weight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = SiriusColors.Ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(21.dp)
-                            .clip(SiriusShape)
-                            .background(if (selected) SiriusColors.TealDark else SiriusColors.Surface)
-                            .border(1.5.dp, if (selected) SiriusColors.TealDark else SiriusColors.LineStrong, SiriusShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (selected) Icon(WireIcons.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    val confirmLabel = when {
+                        draft.isEmpty() -> if (ru) "Применить выбор" else "Apply selection"
+                        else -> if (ru) "Применить выбор (${draft.size})" else "Apply selection (${draft.size})"
                     }
+                    ProfileMssPrimaryButton(
+                        text = confirmLabel,
+                        onClick = { onConfirm(draft) },
+                        height = 52.dp,
+                    )
                 }
             }
         }
     }
+}
 
-    if (interestSheet) {
-        WireBottomSheet(onDismiss = { interestSheet = false }) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                WireText(
-                    "Добавить интерес",
-                    size = 19.sp,
-                    lineHeight = 23.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    modifier = Modifier.weight(1f),
-                )
-                CloseButton(onClick = { interestSheet = false })
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                SiriusTextField("", customInterest, { customInterest = it.take(60) }, placeholder = "Свой интерес", modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                PillButton(
-                    text = "+",
-                    onClick = {
-                        val clean = customInterest.trim()
-                        if (clean.isNotEmpty() && clean !in interests && interests.size < 20) interests = interests + clean
-                        customInterest = ""
-                    },
-                    enabled = customInterest.isNotBlank(),
-                    height = 50.dp,
-                    horizontalPadding = 16.dp,
-                    fontSize = 18.sp,
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            WireText("Популярные темы", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
-            Spacer(Modifier.height(8.dp))
-            InterestSuggestionChipsForEdit(
-                selected = interests,
-                onToggle = { value ->
-                    interests = when {
-                        value in interests -> interests - value
-                        interests.size >= 20 -> interests
-                        else -> interests + value
-                    }
-                },
+/**
+ * Exact `res/layout/tag_selection_item_view.xml` (`ui/schedule/tags/h.java`):
+ * - `12dp × 12dp` color dot (`marginStart = 14dp`).
+ * - `16sp Regular` `#2A333D` title (`marginHorizontal = 16dp`, `marginVertical = 14dp`).
+ * - Trailing `24dp` `icon_check_24` tinted `#356AFF` (`marginHorizontal = 16dp`, animated visibility).
+ * - Inset `1dp` `MaterialDivider` starting at `42dp` (`14 + 12 + 16`) aligned with title text.
+ */
+@Composable
+private fun MssTagSelectionRow(
+    title: String,
+    dotColor: Color,
+    selected: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .mssMenuViewPress()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(start = 14.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
             )
-            Spacer(Modifier.height(16.dp))
-            SiriusButton("Готово", { interestSheet = false }, height = 50.dp)
+            Spacer(Modifier.width(16.dp))
+            WireText(
+                text = title,
+                size = 16.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Normal,
+                color = ProfileMssColors.Ink,
+                letterSpacing = 0.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(16.dp))
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selected,
+                    enter = fadeIn(tween(150, easing = MssMotion.Standard)) +
+                        scaleIn(tween(150, easing = MssMotion.Standard), initialScale = 0.75f),
+                    exit = fadeOut(tween(120, easing = MssMotion.Standard)) +
+                        scaleOut(tween(120, easing = MssMotion.Standard), targetScale = 0.75f),
+                ) {
+                    Icon(
+                        imageVector = WireIcons.Check,
+                        contentDescription = null,
+                        tint = ProfileMssColors.Blue,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+        }
+        if (showDivider) {
+            MssDivider(startIndent = 42.dp)
         }
     }
 }
 
 @Composable
-private fun ProfileSection(title: String) {
-    Spacer(Modifier.height(18.dp))
-    WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-    Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-private fun ProfileSelectField(label: String, value: String, onClick: () -> Unit) {
-    val shape = SiriusShape
-    Box(
+private fun EditSelectField(label: String, value: String, onClick: () -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(SiriusColors.Surface)
-            .border(1.5.dp, SiriusColors.Line, shape)
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(ProfileMssFieldShape)
+            .background(ProfileMssColors.FieldBg)
+            .mssMenuViewPress()
             .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column {
-            WireText(label, size = 11.sp, lineHeight = 14.sp, color = SiriusColors.Muted)
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                WireText(
-                    value,
-                    size = 14.5.sp,
-                    lineHeight = 19.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.Ink,
-                    modifier = Modifier.weight(1f),
-                )
-                WireText("›", size = 17.sp, lineHeight = 18.sp, color = SiriusColors.Muted, softWrap = false)
-            }
+        Column(modifier = Modifier.weight(1f)) {
+            WireText(
+                text = label,
+                size = 12.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Medium,
+                color = ProfileMssColors.Muted,
+                letterSpacing = 0.sp,
+            )
+            Spacer(Modifier.height(2.dp))
+            WireText(
+                text = value,
+                size = 16.sp,
+                lineHeight = 20.sp,
+                color = ProfileMssColors.Ink,
+                letterSpacing = 0.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = ProfileMssIcons.ChevronRight,
+            contentDescription = null,
+            tint = ProfileMssColors.Muted,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -340,138 +646,271 @@ private fun ProfileSelectField(label: String, value: String, onClick: () -> Unit
 @Composable
 private fun EditInterestTags(
     interests: List<String>,
+    ru: Boolean,
     onRemove: (String) -> Unit,
     onAdd: () -> Unit,
 ) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ProfileMssFieldShape)
+            .background(ProfileMssColors.FieldBg)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        interests.forEach { interest ->
-            val shape = SiriusShape
-            Row(
-                modifier = Modifier
-                    .clip(shape)
-                    .background(SiriusColors.Surface)
-                    .border(1.5.dp, SiriusColors.Line, shape)
-                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        if (interests.isEmpty()) {
+            WireText(
+                text = if (ru) "Интересы не выбраны" else "No topics selected",
+                size = 14.sp,
+                lineHeight = 20.sp,
+                color = ProfileMssColors.Muted,
+                letterSpacing = 0.sp,
+            )
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                WireText(interest, size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Ink, maxLines = 1)
-                Spacer(Modifier.width(5.dp))
-                Box(Modifier.size(20.dp).clip(SiriusShape).clickable { onRemove(interest) }, contentAlignment = Alignment.Center) {
-                    WireText("×", size = 16.sp, lineHeight = 17.sp, color = SiriusColors.Muted, softWrap = false)
+                interests.forEach { interest ->
+                    Row(
+                        modifier = Modifier
+                            .clip(ProfileMssChipShape)
+                            .background(ProfileMssColors.Sheet)
+                            .border(1.dp, ProfileMssColors.Hairline, ProfileMssChipShape)
+                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(mssTagDotColor(interest)),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        WireText(
+                            text = interest,
+                            size = 13.sp,
+                            lineHeight = 16.sp,
+                            weight = FontWeight.Medium,
+                            color = ProfileMssColors.Ink,
+                            letterSpacing = 0.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .mssMenuViewPress()
+                                .clickable { onRemove(interest) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = ProfileMssIcons.Close,
+                                contentDescription = null,
+                                tint = ProfileMssColors.Muted,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
-        DashedAddButton(text = "+ Добавить", onClick = onAdd)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun InterestSuggestionChipsForEdit(selected: List<String>, onToggle: (String) -> Unit) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        BIOPHARMA_INTERESTS.forEach { item ->
-            WireChip(item, selected = item in selected, onClick = { onToggle(item) })
+        Box(
+            modifier = Modifier
+                .clip(ProfileMssChipShape)
+                .background(ProfileMssColors.BlueSoft)
+                .mssMenuViewPress()
+                .clickable(onClick = onAdd)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            WireText(
+                text = if (ru) "+ Выбрать темы" else "+ Choose topics",
+                size = 13.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Medium,
+                color = ProfileMssColors.Blue,
+                letterSpacing = 0.sp,
+            )
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// ContactVisibilityScreen — Authentic MSS Contact Privacy Controls
+// ---------------------------------------------------------------------------
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContactVisibilityScreen(state: AppState) {
+    val ru = state.lang != "en"
     val profile = state.profile
+    val scrollState = rememberScrollState()
+    val scrolled = scrollState.value > 0
+
     var emailVisibility by rememberSaveable { mutableStateOf(profile?.emailVisibility ?: "after_meeting") }
     var phoneVisibility by rememberSaveable { mutableStateOf(profile?.phoneVisibility ?: "after_meeting") }
-    val options = listOf("all" to "Всем", "after_meeting" to "После встречи", "nobody" to "Никому")
+    val options = if (ru) {
+        listOf("all" to "Всем", "after_meeting" to "После встречи", "nobody" to "Никому")
+    } else {
+        listOf("all" to "Everyone", "after_meeting" to "After meeting", "nobody" to "No one")
+    }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        DetailTopBar(title = "Видимость контактов", onBack = { state.handleBack() })
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 17.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ProfileMssColors.Canvas),
+    ) {
+        ProfileMssTopBar(
+            title = if (ru) "Видимость контактов" else "Contact visibility",
+            onBack = { state.handleBack() },
+            scrolled = scrolled,
+        )
+        ProfileMssSheet(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(AppSpacing.contentCardPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                WireText(
+                    text = if (ru) {
+                        "Выберите, кому будут видны ваши контактные данные."
+                    } else {
+                        "Choose who can see your contact details."
+                    },
+                    size = 14.sp,
+                    lineHeight = 20.sp,
+                    color = ProfileMssColors.Muted,
+                    letterSpacing = 0.sp,
+                )
+
+                VisibilityGroupBlock(
+                    title = if (ru) "Почта" else "Email",
+                    value = profile?.email.orEmpty().ifBlank { if (ru) "Не указана" else "Not set" },
+                    options = options,
+                    selectedValue = emailVisibility,
+                    onSelect = { emailVisibility = it },
+                )
+
+                VisibilityGroupBlock(
+                    title = if (ru) "Телефон" else "Phone",
+                    value = profile?.phone.orEmpty().ifBlank { if (ru) "Не указан" else "Not set" },
+                    options = options,
+                    selectedValue = phoneVisibility,
+                    onSelect = { phoneVisibility = it },
+                )
+
+                WireText(
+                    text = if (ru) {
+                        "«После встречи» — контакты открываются участникам с подтверждённой встречей."
+                    } else {
+                        "\"After meeting\" shares contacts with participants who have a confirmed meeting."
+                    },
+                    size = 12.sp,
+                    lineHeight = 16.sp,
+                    color = ProfileMssColors.Muted,
+                    letterSpacing = 0.sp,
+                )
+            }
+
+            MssDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ProfileMssColors.Sheet)
+                    .navigationBarsPadding()
+                    .padding(AppSpacing.contentCardPadding),
+            ) {
+                val error = state.profileError
+                if (!error.isNullOrBlank()) {
+                    WireText(
+                        text = error,
+                        size = 12.sp,
+                        lineHeight = 16.sp,
+                        color = ProfileMssColors.Danger,
+                        letterSpacing = 0.sp,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+                ProfileMssPrimaryButton(
+                    text = if (ru) "Сохранить" else "Save",
+                    onClick = {
+                        state.saveOwnProfile(
+                            OwnProfilePatch(
+                                emailVisibility = emailVisibility,
+                                phoneVisibility = phoneVisibility,
+                            ),
+                            successMessage = if (ru) "Видимость контактов сохранена" else "Contact visibility saved",
+                        ) { state.handleBack() }
+                    },
+                    enabled = !state.profileSaving,
+                    loading = state.profileSaving,
+                    height = 52.dp,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VisibilityGroupBlock(
+    title: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    selectedValue: String,
+    onSelect: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ProfileMssFieldShape)
+            .background(ProfileMssColors.FieldBg)
+            .padding(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.height(10.dp))
-            WireText("Выберите, кто увидит ваши контактные данные в профиле.", size = 14.sp, lineHeight = 20.sp, color = SiriusColors.Muted)
-            Spacer(Modifier.height(12.dp))
-            AppCard(padding = PaddingValues(17.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    WireText("Почта", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, modifier = Modifier.weight(1f))
-                    WireText(
-                        profile?.email.orEmpty().ifBlank { "Не указана" },
-                        size = 12.sp,
-                        lineHeight = 15.sp,
-                        color = SiriusColors.Muted,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    options.forEach { (value, label) ->
-                        WireChip(label, selected = emailVisibility == value, onClick = { emailVisibility = value })
-                    }
-                }
-            }
-            Spacer(Modifier.height(9.dp))
-            AppCard(padding = PaddingValues(17.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    WireText("Телефон", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, modifier = Modifier.weight(1f))
-                    WireText(
-                        profile?.phone.orEmpty().ifBlank { "Не указан" },
-                        size = 12.sp,
-                        lineHeight = 15.sp,
-                        color = SiriusColors.Muted,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    options.forEach { (value, label) ->
-                        WireChip(label, selected = phoneVisibility == value, onClick = { phoneVisibility = value })
-                    }
-                }
-            }
             WireText(
-                "«После встречи» — контакты видны только тем, с кем у вас есть подтверждённая встреча.",
-                size = 12.sp,
-                lineHeight = 16.sp,
-                color = SiriusColors.Muted,
-                modifier = Modifier.padding(top = 10.dp),
+                text = title,
+                size = 16.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Medium,
+                color = ProfileMssColors.Ink,
+                letterSpacing = 0.sp,
+                modifier = Modifier.weight(1f),
             )
-            val error = state.profileError
-            if (!error.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                WireText(error, size = 12.5.sp, lineHeight = 17.sp, color = SiriusColors.Danger)
+            Spacer(Modifier.width(8.dp))
+            WireText(
+                text = value,
+                size = 13.sp,
+                lineHeight = 18.sp,
+                color = ProfileMssColors.Muted,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (optionValue, label) ->
+                MssFilterChip(
+                    text = label,
+                    selected = selectedValue == optionValue,
+                    onClick = { onSelect(optionValue) },
+                )
             }
-            Spacer(Modifier.height(14.dp))
-            SiriusButton(
-                text = "Сохранить",
-                onClick = {
-                    state.saveOwnProfile(
-                        OwnProfilePatch(emailVisibility = emailVisibility, phoneVisibility = phoneVisibility),
-                        successMessage = "Видимость контактов сохранена",
-                    ) { state.handleBack() }
-                },
-                enabled = !state.profileSaving,
-                loading = state.profileSaving,
-                height = 52.dp,
-            )
-            Spacer(Modifier.height(28.dp))
         }
     }
 }

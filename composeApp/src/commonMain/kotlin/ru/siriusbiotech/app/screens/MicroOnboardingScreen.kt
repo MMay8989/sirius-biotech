@@ -1,11 +1,18 @@
 package ru.siriusbiotech.app.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,19 +24,21 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,23 +48,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ru.siriusbiotech.app.design.BrandWordmark
-import ru.siriusbiotech.app.design.SiriusButton
-import ru.siriusbiotech.app.design.SiriusButtonKind
+import ru.siriusbiotech.app.design.AppSpacing
+import ru.siriusbiotech.app.design.MssAnimatedProgressBar
+import ru.siriusbiotech.app.design.MssDivider
+import ru.siriusbiotech.app.design.MssElevation
+import ru.siriusbiotech.app.design.MssExpandableCardContent
+import ru.siriusbiotech.app.design.MssFiltersHeader
+import ru.siriusbiotech.app.design.MssMotion
+import ru.siriusbiotech.app.design.MssShakeContainer
+import ru.siriusbiotech.app.design.MssShapes
+import ru.siriusbiotech.app.design.MssTopBar
 import ru.siriusbiotech.app.design.SiriusColors
-import ru.siriusbiotech.app.design.SiriusShape
-import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
-import kotlin.math.roundToInt
+import ru.siriusbiotech.app.design.mssFadeTransition
+import ru.siriusbiotech.app.design.mssMenuViewPress
+import ru.siriusbiotech.app.design.mssSpringFromRight
 
 // ---------------------------------------------------------------------------
-// Self-contained Models for <=15s Zero-Text 4-Step Chip Micro-Onboarding
+// Public Models for 2-Tap MSS Interest Onboarding (RU / EN)
 // ---------------------------------------------------------------------------
 
 enum class MicroOnboardingLanguage { RU, EN }
@@ -69,38 +87,38 @@ enum class OnboardingPersonaOption(
 ) {
     PHARMA_BD(
         id = "pharma_bd",
-        titleRu = "Pharma BD",
-        titleEn = "Pharma BD",
-        hintRu = "Скаутинг, лицензирование, R&D-партнёрства",
-        hintEn = "Scouting, in-licensing, R&D partnering",
+        titleRu = "Фармкомпания / Развитие бизнеса",
+        titleEn = "Pharma / Business Development",
+        hintRu = "Лицензирование, поиск проектов и партнёрств",
+        hintEn = "Licensing, scouting, and R&D partnerships",
     ),
     BIOTECH_STARTUP(
         id = "biotech_startup",
         titleRu = "Биотех-стартап",
         titleEn = "Biotech Startup",
-        hintRu = "Разработка актива, фандрайзинг, пилоты",
-        hintEn = "Asset R&D, fundraising, pharma pilots",
+        hintRu = "Разработка препаратов, инвестиции и пилоты",
+        hintEn = "Asset development, fundraising, and pilots",
     ),
     INVESTOR_VC(
         id = "investor_vc",
-        titleRu = "Инвестор / VC",
-        titleEn = "Investor / VC",
-        hintRu = "Венчурный капитал, CVC, гранты и синдикаты",
-        hintEn = "Venture capital, CVC, grants & syndicates",
+        titleRu = "Инвестор / Фонд",
+        titleEn = "Investor / Fund",
+        hintRu = "Венчурные инвестиции, гранты и соинвестиции",
+        hintEn = "Venture capital, grants, and syndicates",
     ),
     ACADEMIA_CAREER(
         id = "academia_career",
-        titleRu = "Академия / Карьера",
+        titleRu = "Наука / Карьера",
         titleEn = "Academia / Career",
-        hintRu = "Учёные, лаборатории, TTO, постдоки и студенты",
-        hintEn = "Scientists, labs, TTO, postdocs & students",
+        hintRu = "Лаборатории, трансфер технологий, студенты",
+        hintEn = "Labs, tech transfer, postdocs, and students",
     ),
     CRO_CDMO(
         id = "cro_cdmo",
         titleRu = "CRO / CDMO",
         titleEn = "CRO / CDMO",
-        hintRu = "Доклиника, КИ, контрактное GMP-производство",
-        hintEn = "Preclinical, clinical CRO, GMP manufacturing",
+        hintRu = "Доклиника, клинические исследования и GMP",
+        hintEn = "Preclinical, clinical trials, and GMP",
     ),
 }
 
@@ -123,84 +141,114 @@ data class MicroOnboardingResult(
 )
 
 private const val MAX_TOPIC_CHIPS = 5
+private const val MAX_INTENT_CHIPS = 2
+
+// Exact MSS tag palette from res/values/colors.xml & res/drawable/icon_tags_24.xml
+private val MssTagPrimaryBlue = Color(0xFF356AFF)
+private val MssTagGreen = Color(0xFF0FC42E)
+private val MssTagPurple = Color(0xFF511BDF)
+private val MssTagAzure = Color(0xFF0F94F3)
+private val MssTagCyan = Color(0xFF3BC9DB)
+private val MssTagCoral = Color(0xFFFA5251)
+private val MssTagYellow = Color(0xFFFFD800)
+private val MssTagLime = Color(0xFF94D82E)
+
+private fun personaTagDotColor(persona: OnboardingPersonaOption): Color = when (persona) {
+    OnboardingPersonaOption.PHARMA_BD -> MssTagPrimaryBlue
+    OnboardingPersonaOption.BIOTECH_STARTUP -> MssTagGreen
+    OnboardingPersonaOption.INVESTOR_VC -> MssTagPurple
+    OnboardingPersonaOption.ACADEMIA_CAREER -> MssTagAzure
+    OnboardingPersonaOption.CRO_CDMO -> MssTagCyan
+}
+
+private fun topicTagDotColor(id: String): Color = when (id) {
+    "small_molecules" -> MssTagPrimaryBlue
+    "biologics_adc" -> MssTagPurple
+    "cell_gene" -> MssTagGreen
+    "rna_lnp" -> MssTagCyan
+    "diagnostics_ai" -> MssTagAzure
+    "gmp_cdmo" -> MssTagLime
+    "oncology" -> MssTagCoral
+    "immunology" -> MssTagPrimaryBlue
+    "cns_neuro" -> MssTagPurple
+    "rare_orphan" -> MssTagYellow
+    "metabolic_infectious" -> MssTagGreen
+    "platform_agnostic" -> MssTagCyan
+    else -> MssTagPrimaryBlue
+}
 
 private fun intentsForPersona(persona: OnboardingPersonaOption): List<OnboardingChipOption> = when (persona) {
     OnboardingPersonaOption.PHARMA_BD -> listOf(
-        OnboardingChipOption("in_licensing", "In-licensing / Покупка актива", "In-licensing / Asset acquisition", "Готовые молекулы и платформы", "Assets & platforms"),
-        OnboardingChipOption("co_development", "Со-разработка (Co-dev)", "Co-development", "Совместные R&D-программы и пилоты", "Joint R&D & pilots"),
-        OnboardingChipOption("seek_cro_cdmo", "Поиск CRO / CDMO", "Find CRO / CDMO", "Доклиника, КИ, масштабирование", "Preclinical, trials, GMP"),
-        OnboardingChipOption("hiring", "Технологии и таланты", "Tech & talent scouting", "Поиск R&D-специалистов и команд", "R&D experts & teams"),
+        OnboardingChipOption("in_licensing", "Лицензирование разработок", "In-licensing & assets"),
+        OnboardingChipOption("co_development", "Совместная разработка", "Co-development"),
+        OnboardingChipOption("seek_cro_cdmo", "Поиск CRO / CDMO", "Find CRO / CDMO"),
+        OnboardingChipOption("hiring", "Поиск специалистов", "Talent scouting"),
     )
     OnboardingPersonaOption.BIOTECH_STARTUP -> listOf(
-        OnboardingChipOption("out_licensing", "Out-licensing / Фарм-партнёр", "Out-licensing / Pharma partner", "Лицензирование и пилоты с фармой", "Licensing & pharma pilots"),
-        OnboardingChipOption("seek_investment", "Привлечение инвестиций", "Fundraising", "Встречи с VC, CVC и фондами", "VC, CVC & funds"),
-        OnboardingChipOption("seek_cro_cdmo", "Поиск CRO / CDMO", "Find CRO / CDMO", "GLP-доклиника, синтез, GMP", "GLP, synthesis, GMP"),
-        OnboardingChipOption("hiring", "Найм R&D-команды", "R&D hiring", "Поиск исследователей и лидов", "Scientists & R&D leads"),
+        OnboardingChipOption("out_licensing", "Фарм-партнёрство", "Pharma partner"),
+        OnboardingChipOption("seek_investment", "Привлечение инвестиций", "Fundraising"),
+        OnboardingChipOption("seek_cro_cdmo", "Поиск CRO / CDMO", "Find CRO / CDMO"),
+        OnboardingChipOption("hiring", "Поиск команды", "R&D hiring"),
     )
     OnboardingPersonaOption.INVESTOR_VC -> listOf(
-        OnboardingChipOption("provide_investment_early", "Deal flow (Seed – Series A)", "Deal flow (Seed – Series A)", "Ранние биотех-стартапы и спинауты", "Early startups & spinouts"),
-        OnboardingChipOption("provide_investment_late", "Series B+ / Поздние стадии", "Series B+ / Late stage", "Клинические и коммерческие активы", "Clinical & commercial assets"),
-        OnboardingChipOption("co_development", "Со-инвестиции и синдикаты", "Co-investment & syndicates", "Партнёрство с фондами и фармой", "Syndicates & corporate VCs"),
-        OnboardingChipOption("tech_transfer_ip", "Трансфер технологий / IP", "Tech transfer / IP", "Университетские проекты и патенты", "University spinouts & IP"),
+        OnboardingChipOption("provide_investment_early", "Ранние проекты (Seed – A)", "Early stage (Seed – A)"),
+        OnboardingChipOption("provide_investment_late", "Поздние стадии (B+)", "Late stage (Series B+)"),
+        OnboardingChipOption("co_development", "Соинвестиции", "Co-investment"),
+        OnboardingChipOption("tech_transfer_ip", "Трансфер технологий", "Tech transfer"),
     )
     OnboardingPersonaOption.ACADEMIA_CAREER -> listOf(
-        OnboardingChipOption("tech_transfer_ip", "Лицензирование IP / Спинаут", "IP licensing / Spinout", "Коммерциализация разработок и TTO", "Commercialization & TTO"),
-        OnboardingChipOption("co_development", "Гранты и заказное R&D", "Grants & sponsored R&D", "Индустриальные партнёры для лабораторий", "Industry lab collaborations"),
-        OnboardingChipOption("seek_job_internship", "Работа / Постдок / Стажировка", "Job / Postdoc / Internship", "Карьера в фарме и биотехе", "Pharma & biotech careers"),
-        OnboardingChipOption("mentorship", "Наставничество (Менторство)", "Mentorship", "Экспертный разбор и соруководство", "Expert advice & mentoring"),
+        OnboardingChipOption("tech_transfer_ip", "Коммерциализация и патенты", "Tech transfer & IP"),
+        OnboardingChipOption("co_development", "Гранты и R&D-проекты", "Grants & lab R&D"),
+        OnboardingChipOption("seek_job_internship", "Работа или стажировка", "Job or internship"),
+        OnboardingChipOption("mentorship", "Наставничество", "Mentorship"),
     )
     OnboardingPersonaOption.CRO_CDMO -> listOf(
-        OnboardingChipOption("offer_cro_preclinical", "Предлагаю доклинику / CRO", "Offer Preclinical / CRO", "DMPK, токсикология, биоаналитика, КИ", "DMPK, tox, bioanalytics, trials"),
-        OnboardingChipOption("offer_cdmo_gmp", "Предлагаю GMP / CDMO", "Offer GMP / CDMO", "Масштабирование, API, розлив, QC", "Scale-up, API, fill-finish, QC"),
-        OnboardingChipOption("offer_cro_cdmo", "Ищу заказчиков-спонсоров", "Find biotech/pharma sponsors", "Биотех-проекты и фарм-компании", "Biotech & pharma sponsors"),
-        OnboardingChipOption("co_development", "R&D-пилоты и технологии", "R&D pilots & tech", "Совместная валидация платформ", "Joint platform validation"),
+        OnboardingChipOption("offer_cro_preclinical", "Доклиника и КИ", "Preclinical & clinical CRO"),
+        OnboardingChipOption("offer_cdmo_gmp", "Производство GMP", "GMP / CDMO services"),
+        OnboardingChipOption("offer_cro_cdmo", "Поиск заказчиков", "Find sponsors"),
+        OnboardingChipOption("co_development", "Совместные пилоты", "Joint pilots"),
     )
 }
 
 private fun stagesForPersona(persona: OnboardingPersonaOption): List<OnboardingChipOption> =
     if (persona == OnboardingPersonaOption.ACADEMIA_CAREER) {
         listOf(
-            OnboardingChipOption("student_phd", "Студент / Магистрант", "Student / MSc", "Ищу стажировку, диплом или первый проект", "Internship, thesis or first role"),
-            OnboardingChipOption("student_phd_cand", "Аспирант (PhD)", "PhD Candidate", "Диссертация, гранты, индустриальный трек", "Thesis, grants, industry track"),
-            OnboardingChipOption("postdoc_junior", "Постдок / Младший научный", "Postdoc / Junior Scientist", "R&D-позиции, коллаборации, менторство", "R&D roles, collaborations"),
-            OnboardingChipOption("senior_pi", "Ведущий учёный / PI / TTO", "Senior Scientist / PI / TTO", "Руководитель группы, трансфер IP и спинауты", "Lab head, IP transfer & spinouts"),
+            OnboardingChipOption("student_phd", "Студент / Магистрант", "Student / MSc"),
+            OnboardingChipOption("student_phd_cand", "Аспирант", "PhD Candidate"),
+            OnboardingChipOption("postdoc_junior", "Постдок / Учёный", "Postdoc / Scientist"),
+            OnboardingChipOption("senior_pi", "Руководитель / TTO", "Lab Lead / PI / TTO"),
         )
     } else {
         listOf(
-            OnboardingChipOption("discovery", "Discovery / Target ID", "Discovery / Target ID", "Поиск мишеней, хиты, ранняя наука", "Target ID, hits, early research"),
-            OnboardingChipOption("preclinical", "Доклиника / IND-enabling", "Preclinical / IND-enabling", "In vivo, DMPK, подготовка к КИ", "In vivo, DMPK, IND package"),
-            OnboardingChipOption("phase_1_2", "КИ Phase I–II", "Clinical Phase I–II", "Клинический PoC, безопасность и эффективность", "Clinical PoC, safety & efficacy"),
-            OnboardingChipOption("phase_3_commercial", "КИ Phase III+ / Коммерция / GMP", "Phase III+ / Commercial / GMP", "Регистрация, масштабирование, выпуск", "Registration, scale-up, launch"),
+            OnboardingChipOption("discovery", "Discovery", "Discovery"),
+            OnboardingChipOption("preclinical", "Доклиника", "Preclinical"),
+            OnboardingChipOption("phase_1_2", "Клиника I–II", "Clinical Phase I–II"),
+            OnboardingChipOption("phase_3_commercial", "Фаза III и GMP", "Phase III & GMP"),
         )
     }
 
 private val MODALITY_OPTIONS = listOf(
-    OnboardingChipOption("small_molecules", "Малые молекулы", "Small Molecules"),
-    OnboardingChipOption("biologics_adc", "Биопрепараты (mAbs / ADC)", "Biologics (mAbs / ADC)"),
-    OnboardingChipOption("cell_gene", "Клеточная и генная терапия", "Cell & Gene Therapy"),
-    OnboardingChipOption("rna_lnp", "РНК / мРНК и LNP", "RNA / mRNA & LNP"),
-    OnboardingChipOption("diagnostics_ai", "Диагностика / AI-Bio", "Diagnostics / AI-Bio"),
-    OnboardingChipOption("gmp_cdmo", "GMP / Производство", "GMP / Manufacturing"),
+    OnboardingChipOption("small_molecules", "Малые молекулы", "Small molecules"),
+    OnboardingChipOption("biologics_adc", "Биопрепараты и антитела", "Biologics & antibodies"),
+    OnboardingChipOption("cell_gene", "Клеточная и генная терапия", "Cell & gene therapy"),
+    OnboardingChipOption("rna_lnp", "мРНК и доставка (LNP)", "mRNA & delivery"),
+    OnboardingChipOption("diagnostics_ai", "Диагностика и биоинформатика", "Diagnostics & bioinformatics"),
+    OnboardingChipOption("gmp_cdmo", "Производство и GMP", "GMP manufacturing"),
 )
 
 private val THERAPEUTIC_AREA_OPTIONS = listOf(
     OnboardingChipOption("oncology", "Онкология", "Oncology"),
-    OnboardingChipOption("immunology", "Иммунология / I&I", "Immunology / I&I"),
-    OnboardingChipOption("cns_neuro", "ЦНС / Нейро", "CNS / Neuro"),
-    OnboardingChipOption("rare_orphan", "Орфанные / Редкие", "Rare / Orphan"),
-    OnboardingChipOption("metabolic_infectious", "Метаболика / Инфекции", "Metabolic / Infectious"),
-    OnboardingChipOption("platform_agnostic", "Платформенный фокус", "Platform-agnostic"),
+    OnboardingChipOption("immunology", "Иммунология", "Immunology"),
+    OnboardingChipOption("cns_neuro", "Неврология", "Neurology"),
+    OnboardingChipOption("rare_orphan", "Редкие заболевания", "Rare diseases"),
+    OnboardingChipOption("metabolic_infectious", "Метаболизм и инфекции", "Metabolic & infectious"),
+    OnboardingChipOption("platform_agnostic", "Широкий профиль", "Broad focus"),
 )
 
 /**
- * 4-step <=15s Zero-Text Chip Micro-Onboarding Wizard (RU/EN ready).
- *
- * Key UX guarantees:
- * - Endowed Progress Bar starts at 35% (pre-filled from registration/PIN).
- * - Strictly 4–7 crisp tappable chips per step, zero text inputs.
- * - Dynamic branching on Step 2 (Directional Intent) and Step 3 (R&D Stage vs Career Seniority).
- * - Step 4 multi-select capped strictly at 5 chips with live counter (`3/5`).
- * - Prominent `Пропустить (автоподбор)` button on every step (never wipes profile).
+ * 2-tap interest onboarding rebuilt 1:1 on authentic MSS `tags_selection_view.xml`,
+ * `filters_header_item_view.xml`, `tag_selection_item_view.xml`, `MssTopBar`,
+ * `MssAnimatedProgressBar`, `Modifier.mssSpringFromRight`, and animated MSS fill chips.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -213,43 +261,64 @@ fun MicroOnboardingScreen(
     onBack: (() -> Unit)? = null,
 ) {
     var lang by remember(initialLanguage) { mutableStateOf(initialLanguage) }
-    var step by remember { mutableIntStateOf(0) } // 0..3
+    var step by remember { mutableIntStateOf(0) }
     var selectedPersona by remember(preselectedPersona) { mutableStateOf(preselectedPersona) }
-    var selectedIntents by remember { mutableStateOf(setOf<String>()) }
-    var selectedStage by remember { mutableStateOf<String?>(null) }
-    var selectedTopics by remember { mutableStateOf(setOf<String>()) }
+    var selectedIntents by remember(preselectedPersona) {
+        mutableStateOf(
+            preselectedPersona?.let { setOf(intentsForPersona(it).first().id) } ?: emptySet(),
+        )
+    }
+    var selectedStage by remember(preselectedPersona) {
+        mutableStateOf(preselectedPersona?.let { stagesForPersona(it).first().id })
+    }
+    var selectedTopics by remember { mutableStateOf(emptySet<String>()) }
+    var capShakeKey by remember { mutableIntStateOf(0) }
+    var contentScrolled by remember { mutableStateOf(false) }
 
     val ru = lang == MicroOnboardingLanguage.RU
 
-    // Endowed Progress starts at 35% on Step 1 and advances smoothly to 100%
-    val targetProgress = when (step) {
-        0 -> if (selectedPersona != null) 0.45f else 0.35f
-        1 -> if (selectedIntents.isNotEmpty()) 0.65f else 0.55f
-        2 -> if (selectedStage != null) 0.85f else 0.78f
-        else -> if (selectedTopics.isNotEmpty()) 1.00f else 0.92f
+    val progress = when {
+        step == 0 && selectedPersona == null -> 0.25f
+        step == 0 -> 0.50f
+        selectedTopics.isEmpty() -> 0.75f
+        else -> 1.0f
     }
-    val animatedProgress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        label = "endowedProgress",
-    )
-    val progressPercent = (animatedProgress * 100f).roundToInt().coerceIn(35, 100)
 
     val canContinue = when (step) {
         0 -> selectedPersona != null
-        1 -> selectedIntents.isNotEmpty()
-        2 -> selectedStage != null
-        else -> true // Step 4 allows finishing with 0..5 topics (no blocking wall)
+        else -> true
     }
 
-    fun finishWizard() {
+    fun selectPersona(option: OnboardingPersonaOption) {
+        if (selectedPersona != option) {
+            selectedPersona = option
+            selectedIntents = setOf(intentsForPersona(option).first().id)
+            selectedStage = stagesForPersona(option).first().id
+        }
+    }
+
+    fun toggleTopic(topicId: String) {
+        if (topicId in selectedTopics) {
+            selectedTopics = selectedTopics - topicId
+        } else if (selectedTopics.size < MAX_TOPIC_CHIPS) {
+            selectedTopics = selectedTopics + topicId
+        } else {
+            capShakeKey += 1
+        }
+    }
+
+    fun finishOnboarding() {
         val persona = selectedPersona ?: OnboardingPersonaOption.BIOTECH_STARTUP
+        val resolvedIntents = selectedIntents.ifEmpty {
+            setOf(intentsForPersona(persona).first().id)
+        }
+        val resolvedStage = selectedStage ?: stagesForPersona(persona).first().id
         onComplete(
             MicroOnboardingResult(
                 personaId = persona.id,
                 personaLabel = if (ru) persona.titleRu else persona.titleEn,
-                intentIds = selectedIntents.toList(),
-                stageId = selectedStage.orEmpty(),
+                intentIds = resolvedIntents.toList(),
+                stageId = resolvedStage,
                 topicIds = selectedTopics.toList(),
                 skipped = false,
                 language = lang,
@@ -257,571 +326,666 @@ fun MicroOnboardingScreen(
         )
     }
 
+    val topBarBackHandler: () -> Unit = {
+        if (step > 0) {
+            step = 0
+        } else {
+            onBack?.invoke() ?: onSkip()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .background(SiriusColors.Background),
     ) {
-        // Top header: Brand + RU/EN pill + Prominent Skip button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 17.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (step > 0 || onBack != null) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(SiriusShape)
-                        .background(SiriusColors.Surface)
-                        .border(1.5.dp, SiriusColors.Line, SiriusShape)
-                        .clickable {
-                            if (step > 0) step -= 1 else onBack?.invoke()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    WireText("←", size = 19.sp, lineHeight = 20.sp, color = SiriusColors.Ink, softWrap = false)
-                }
-                Spacer(Modifier.width(10.dp))
-            } else {
-                BrandWordmark(compact = true)
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            // Compact RU / EN language switcher
-            Row(
-                modifier = Modifier
-                    .clip(SiriusShape)
-                    .background(SiriusColors.SoftBg)
-                    .border(1.dp, SiriusColors.Line, SiriusShape)
-                    .padding(2.dp),
-            ) {
-                LanguageMiniPill(
-                    label = "RU",
-                    active = ru,
-                    onClick = { lang = MicroOnboardingLanguage.RU },
-                )
-                LanguageMiniPill(
-                    label = "EN",
-                    active = !ru,
-                    onClick = { lang = MicroOnboardingLanguage.EN },
-                )
-            }
-
-            Spacer(Modifier.width(8.dp))
-
-            // Prominent "Пропустить (автоподбор)" action
-            Box(
-                modifier = Modifier
-                    .clip(SiriusShape)
-                    .background(SiriusColors.TealTint)
-                    .border(1.dp, SiriusColors.TealTintStrong, SiriusShape)
-                    .clickable(onClick = onSkip)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-            ) {
+        // Authentic MSS TopBar (56dp actionBarSize, icon_back_24, 20sp/26sp Medium, scroll shadow, clean «Пропустить»)
+        MssTopBar(
+            title = if (ru) "Интересы" else "Interests",
+            subtitle = if (ru) "Шаг ${step + 1} из 2" else "Step ${step + 1} of 2",
+            onBack = topBarBackHandler,
+            scrolled = contentScrolled,
+            backContentDescription = if (ru) "Назад" else "Back",
+            backgroundColor = SiriusColors.Background,
+            contentColor = SiriusColors.Ink,
+            actions = {
                 WireText(
-                    text = if (ru) "Пропустить (автоподбор)" else "Skip (auto-match)",
-                    size = 11.5.sp,
-                    lineHeight = 14.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.TealDeep,
+                    text = if (ru) "EN" else "RU",
+                    size = 13.sp,
+                    lineHeight = 16.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Muted,
+                    letterSpacing = 0.sp,
                     maxLines = 1,
                     softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .mssMenuViewPress()
+                        .clickable {
+                            lang = if (ru) MicroOnboardingLanguage.EN else MicroOnboardingLanguage.RU
+                        }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                 )
-            }
-        }
+                Spacer(Modifier.width(2.dp))
+                // Exact tags_selection_view.xml #actionView (14sp Medium, 8dp padding, 4dp cornerRadius)
+                WireText(
+                    text = if (ru) "Пропустить" else "Skip",
+                    size = 14.sp,
+                    lineHeight = 18.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Accent,
+                    letterSpacing = 0.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .mssMenuViewPress()
+                        .clickable(onClick = onSkip)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+            },
+        )
 
-        // Endowed Progress Bar (starts at 35%)
+        // Authentic MssAnimatedProgressBar (300ms FastOutExtraSlowIn + completion sheen pulse)
+        MssAnimatedProgressBar(
+            progress = progress,
+            trackColor = SiriusColors.OutlineVariant,
+            fillColor = SiriusColors.Accent,
+            modifier = Modifier.padding(
+                start = AppSpacing.contentCardMarginH,
+                end = AppSpacing.contentCardMarginH,
+                top = 2.dp,
+                bottom = 8.dp,
+            ),
+        )
+
+        // Authentic MSS tags_selection_view.xml ContentCard (10dp H margins, 6dp top corners, 1dp elevation)
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 17.dp),
+                .padding(
+                    start = AppSpacing.contentCardMarginH,
+                    end = AppSpacing.contentCardMarginH,
+                    top = 1.dp,
+                )
+                .then(
+                    if (!SiriusColors.isDark) {
+                        Modifier.shadow(MssElevation.ContentCard, MssShapes.ContentCardTop)
+                    } else {
+                        Modifier
+                    },
+                )
+                .clip(MssShapes.ContentCardTop)
+                .background(SiriusColors.Surface),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WireText(
-                    text = if (ru) "Шаг ${step + 1} из 4 · Настройка рекомендаций" else "Step ${step + 1} of 4 · Smart Matching",
-                    size = 12.sp,
-                    lineHeight = 15.sp,
-                    weight = FontWeight.SemiBold,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.weight(1f),
-                )
-                Tag(
-                    text = "$progressPercent%",
-                    background = SiriusColors.TealTint,
-                    color = SiriusColors.TealDeep,
-                )
-            }
-            Spacer(Modifier.height(7.dp))
-            Box(
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = { mssFadeTransition() },
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(SiriusShape)
-                    .background(SiriusColors.SoftBg),
-            ) {
-                Box(
+                    .weight(1f)
+                    .fillMaxWidth(),
+                label = "MssOnboardingStepContent",
+            ) { currentStep ->
+                val scrollState = rememberScrollState()
+                LaunchedEffect(scrollState.value > 0) {
+                    contentScrolled = scrollState.value > 0
+                }
+
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth(animatedProgress.coerceIn(0.35f, 1f))
-                        .fillMaxHeight()
-                        .clip(SiriusShape)
-                        .background(SiriusColors.HeroGradient),
-                )
-            }
-            Spacer(Modifier.height(5.dp))
-            WireText(
-                text = if (ru) {
-                    "Уточните профессиональные интересы для точного подбора встреч"
-                } else {
-                    "Select your professional focus for relevant meetings"
-                },
-                size = 11.5.sp,
-                lineHeight = 15.sp,
-                color = SiriusColors.TealDark,
-            )
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // Step content
-        AnimatedContent(
-            targetState = step,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(160))
-            },
-            modifier = Modifier.weight(1f),
-            label = "microOnboardingStep",
-        ) { currentStep ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 17.dp),
-            ) {
-                when (currentStep) {
-                    0 -> {
-                        StepHeading(
-                            title = if (ru) "Кто вы на саммите?" else "What is your role at the summit?",
-                            subtitle = if (ru) "Выберите 1 роль — это отсечёт нерелевантные встречи и подстроит шаги ниже." else "Pick 1 persona to unlock tailored partnering matches.",
+                        .fillMaxSize()
+                        .verticalScroll(scrollState),
+                ) {
+                    if (currentStep == 0) {
+                        // Tap 1: Role checklist (tag_selection_item_view.xml) + expandable quick focus chips
+                        val greeting = userDisplayName.trim().takeIf { it.isNotBlank() }
+                        MssFiltersHeader(
+                            title = if (ru) "Ваша роль на саммите" else "Your role at the summit",
+                            description = if (greeting != null) {
+                                if (ru) "$greeting, выберите направление для подбора встреч."
+                                else "$greeting, choose your focus for relevant matches."
+                            } else {
+                                if (ru) "Выберите направление для точного подбора встреч."
+                                else "Choose your focus for relevant summit matches."
+                            },
+                            showTagsGlyph = true,
                         )
-                        Spacer(Modifier.height(14.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            OnboardingPersonaOption.entries.forEach { option ->
-                                val isSelected = selectedPersona == option
-                                OnboardingOptionCard(
-                                    title = if (ru) option.titleRu else option.titleEn,
-                                    subtitle = if (ru) option.hintRu else option.hintEn,
-                                    selected = isSelected,
-                                    onClick = {
-                                        if (selectedPersona != option) {
-                                            selectedPersona = option
-                                            // Reset branched selections when persona changes
-                                            selectedIntents = emptySet()
-                                            selectedStage = null
+
+                        OnboardingPersonaOption.entries.forEachIndexed { index, option ->
+                            MssTagSelectionRow(
+                                title = if (ru) option.titleRu else option.titleEn,
+                                subtitle = if (ru) option.hintRu else option.hintEn,
+                                dotColor = personaTagDotColor(option),
+                                selected = selectedPersona == option,
+                                showDivider = index < OnboardingPersonaOption.entries.lastIndex,
+                                onClick = { selectPersona(option) },
+                                modifier = Modifier.mssSpringFromRight(index = index),
+                            )
+                        }
+
+                        // Optional 1-tap refinement chips revealed smoothly once role is picked
+                        val activePersona = selectedPersona
+                        MssExpandableCardContent(expanded = activePersona != null) {
+                            if (activePersona != null) {
+                                val intents = remember(activePersona) { intentsForPersona(activePersona) }
+                                val stages = remember(activePersona) { stagesForPersona(activePersona) }
+                                val isCareerBranch = activePersona == OnboardingPersonaOption.ACADEMIA_CAREER
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp),
+                                ) {
+                                    MssDivider()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                                    ) {
+                                        WireText(
+                                            text = if (ru) "Цель встреч · до $MAX_INTENT_CHIPS" else "Meeting goals · up to $MAX_INTENT_CHIPS",
+                                            size = 12.sp,
+                                            lineHeight = 16.sp,
+                                            weight = FontWeight.Medium,
+                                            color = SiriusColors.Muted,
+                                            letterSpacing = 0.sp,
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            intents.forEach { intent ->
+                                                val isSelected = intent.id in selectedIntents
+                                                MssAnimatedChoiceChip(
+                                                    label = if (ru) intent.labelRu else intent.labelEn,
+                                                    dotColor = personaTagDotColor(activePersona),
+                                                    selected = isSelected,
+                                                    onClick = {
+                                                        selectedIntents = if (isSelected) {
+                                                            if (selectedIntents.size > 1) selectedIntents - intent.id else selectedIntents
+                                                        } else if (selectedIntents.size < MAX_INTENT_CHIPS) {
+                                                            selectedIntents + intent.id
+                                                        } else {
+                                                            selectedIntents.drop(1).toSet() + intent.id
+                                                        }
+                                                    },
+                                                )
+                                            }
                                         }
-                                    },
-                                )
-                            }
-                        }
-                    }
 
-                    1 -> {
-                        val persona = selectedPersona ?: OnboardingPersonaOption.BIOTECH_STARTUP
-                        val intents = remember(persona) { intentsForPersona(persona) }
-                        StepHeading(
-                            title = if (ru) "Главная цель встреч?" else "What is your primary goal?",
-                            subtitle = if (ru) {
-                                "Ветка для «${persona.titleRu}» · можно выбрать 1–2 направления."
-                            } else {
-                                "Tailored for ${persona.titleEn} · select 1–2 intents."
-                            },
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            intents.forEach { intent ->
-                                val isSelected = intent.id in selectedIntents
-                                OnboardingOptionCard(
-                                    title = if (ru) intent.labelRu else intent.labelEn,
-                                    subtitle = if (ru) intent.hintRu else intent.hintEn,
-                                    selected = isSelected,
-                                    onClick = {
-                                        selectedIntents = if (isSelected) {
-                                            selectedIntents - intent.id
-                                        } else if (selectedIntents.size < 2) {
-                                            selectedIntents + intent.id
-                                        } else {
-                                            // Replace oldest when picking a 3rd to stay crisp
-                                            selectedIntents.drop(1).toSet() + intent.id
+                                        Spacer(Modifier.height(16.dp))
+
+                                        WireText(
+                                            text = if (isCareerBranch) {
+                                                if (ru) "Этап карьеры" else "Career stage"
+                                            } else {
+                                                if (ru) "Этап проектов" else "Project stage"
+                                            },
+                                            size = 12.sp,
+                                            lineHeight = 16.sp,
+                                            weight = FontWeight.Medium,
+                                            color = SiriusColors.Muted,
+                                            letterSpacing = 0.sp,
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            stages.forEach { st ->
+                                                MssAnimatedChoiceChip(
+                                                    label = if (ru) st.labelRu else st.labelEn,
+                                                    dotColor = null,
+                                                    selected = selectedStage == st.id,
+                                                    onClick = { selectedStage = st.id },
+                                                )
+                                            }
                                         }
-                                    },
-                                )
+                                    }
+                                }
                             }
                         }
-                    }
-
-                    2 -> {
-                        val persona = selectedPersona ?: OnboardingPersonaOption.BIOTECH_STARTUP
-                        val isCareerBranch = persona == OnboardingPersonaOption.ACADEMIA_CAREER
-                        val stages = remember(persona) { stagesForPersona(persona) }
-                        StepHeading(
-                            title = if (isCareerBranch) {
-                                if (ru) "Ваш академический / карьерный уровень?" else "Your career / academic level?"
-                            } else {
-                                if (ru) "Целевая стадия разработки?" else "Target development stage?"
-                            },
-                            subtitle = if (isCareerBranch) {
-                                if (ru) "Подберём подходящие лаборатории, стажировки или TTO-контакты." else "Matches you with labs, internships, or TTO leads."
-                            } else {
-                                if (ru) "Stage-Gate фильтр: показываем только совместимые по стадии активы и партнёров." else "Stage-Gate filter: only stage-compatible assets & partners."
-                            },
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            stages.forEach { st ->
-                                OnboardingOptionCard(
-                                    title = if (ru) st.labelRu else st.labelEn,
-                                    subtitle = if (ru) st.hintRu else st.hintEn,
-                                    selected = selectedStage == st.id,
-                                    onClick = { selectedStage = st.id },
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
+                    } else {
+                        // Tap 2: Authentic MSS tags_selection_view + animated chips + tag_selection_item_view rows
                         val count = selectedTopics.size
                         val atCap = count >= MAX_TOPIC_CHIPS
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                StepHeading(
-                                    title = if (ru) "Модальность и терапия" else "Modality & Therapeutic Area",
-                                    subtitle = if (ru) {
-                                        "Выберите до 5 тем — точный фокус без информационного шума."
-                                    } else {
-                                        "Pick up to 5 topics for focused, high-precision matches."
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            // Live counter strictly capped at 5 (e.g., 3/5)
-                            Box(
-                                modifier = Modifier
-                                    .clip(SiriusShape)
-                                    .background(if (atCap) SiriusColors.Dark else SiriusColors.TealTint)
-                                    .border(1.5.dp, if (atCap) SiriusColors.Dark else SiriusColors.Teal, SiriusShape)
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                            ) {
-                                WireText(
-                                    text = "$count/$MAX_TOPIC_CHIPS",
-                                    size = 13.5.sp,
-                                    lineHeight = 16.sp,
-                                    weight = FontWeight.ExtraBold,
-                                    color = if (atCap) Color.White else SiriusColors.TealDeep,
-                                    softWrap = false,
-                                )
-                            }
-                        }
 
-                        Spacer(Modifier.height(14.dp))
-                        WireText(
-                            text = if (ru) "Модальность и платформа" else "Modality & Platform",
-                            size = 12.5.sp,
-                            lineHeight = 16.sp,
-                            weight = FontWeight.Bold,
-                            color = SiriusColors.Muted,
+                        MssFiltersHeader(
+                            title = if (ru) "Выберите темы" else "Pick some topics",
+                            description = if (ru) {
+                                "Выберите до $MAX_TOPIC_CHIPS направлений — их можно изменить позже в профиле."
+                            } else {
+                                "Choose up to $MAX_TOPIC_CHIPS topics — you can update them later in your profile."
+                            },
+                            showTagsGlyph = true,
                         )
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            MODALITY_OPTIONS.forEach { chip ->
-                                val isSelected = chip.id in selectedTopics
-                                val locked = !isSelected && atCap
-                                CappedTopicChip(
-                                    label = if (ru) chip.labelRu else chip.labelEn,
-                                    selected = isSelected,
-                                    locked = locked,
-                                    onClick = {
-                                        selectedTopics = if (isSelected) {
-                                            selectedTopics - chip.id
-                                        } else if (selectedTopics.size < MAX_TOPIC_CHIPS) {
-                                            selectedTopics + chip.id
-                                        } else {
-                                            selectedTopics
-                                        }
-                                    },
-                                )
-                            }
-                        }
 
-                        Spacer(Modifier.height(16.dp))
-                        WireText(
-                            text = if (ru) "Терапевтическая область" else "Macro Therapeutic Area",
-                            size = 12.5.sp,
-                            lineHeight = 16.sp,
-                            weight = FontWeight.Bold,
-                            color = SiriusColors.Muted,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            THERAPEUTIC_AREA_OPTIONS.forEach { chip ->
-                                val isSelected = chip.id in selectedTopics
-                                val locked = !isSelected && atCap
-                                CappedTopicChip(
-                                    label = if (ru) chip.labelRu else chip.labelEn,
-                                    selected = isSelected,
-                                    locked = locked,
-                                    onClick = {
-                                        selectedTopics = if (isSelected) {
-                                            selectedTopics - chip.id
-                                        } else if (selectedTopics.size < MAX_TOPIC_CHIPS) {
-                                            selectedTopics + chip.id
-                                        } else {
-                                            selectedTopics
-                                        }
-                                    },
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(14.dp))
-                        // Instant feedback preview card
+                        // Section 1: Technologies & platforms as MSS animated fill chips
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(SiriusShape)
-                                .background(SiriusColors.OkBg)
-                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = WireIcons.Check,
-                                contentDescription = null,
-                                tint = SiriusColors.OkInk,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(9.dp))
-                            val estSessions = 10 + count * 3
-                            val estContacts = 5 + count * 2
                             WireText(
-                                text = if (ru) {
-                                    if (atCap) "Выбрано 5/5 (максимум) · подобрано ~$estSessions сессий и $estContacts контактов"
-                                    else "Выбрано $count/5 · уже готово ~$estSessions сессий и $estContacts контактов"
-                                } else {
-                                    if (atCap) "5/5 selected (limit) · ~$estSessions sessions & $estContacts matches ready"
-                                    else "$count/5 selected · ~$estSessions sessions & $estContacts matches ready"
-                                },
-                                size = 12.5.sp,
+                                text = if (ru) "Технологии и платформы" else "Technologies & platforms",
+                                size = 12.sp,
                                 lineHeight = 16.sp,
-                                weight = FontWeight.SemiBold,
-                                color = SiriusColors.OkInk,
+                                weight = FontWeight.Medium,
+                                color = SiriusColors.Muted,
+                                letterSpacing = 0.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MssShakeContainer(triggerKey = capShakeKey) {
+                                val badgeBg by animateColorAsState(
+                                    targetValue = if (atCap) SiriusColors.Accent else SiriusColors.SecondaryContainer,
+                                    animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+                                    label = "MssTopicCapBadgeBg",
+                                )
+                                val badgeFg by animateColorAsState(
+                                    targetValue = if (atCap) Color.White else SiriusColors.OnSecondaryContainer,
+                                    animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+                                    label = "MssTopicCapBadgeFg",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(MssShapes.Badge)
+                                        .background(badgeBg)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    WireText(
+                                        text = "$count / $MAX_TOPIC_CHIPS",
+                                        size = 12.sp,
+                                        lineHeight = 16.sp,
+                                        weight = FontWeight.Medium,
+                                        color = badgeFg,
+                                        letterSpacing = 0.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MODALITY_OPTIONS.forEachIndexed { index, chip ->
+                                val isSelected = chip.id in selectedTopics
+                                val locked = !isSelected && atCap
+                                MssAnimatedChoiceChip(
+                                    label = if (ru) chip.labelRu else chip.labelEn,
+                                    dotColor = topicTagDotColor(chip.id),
+                                    selected = isSelected,
+                                    locked = locked,
+                                    onClick = { toggleTopic(chip.id) },
+                                    modifier = Modifier.mssSpringFromRight(index = index),
+                                )
+                            }
+                        }
+
+                        MssDivider()
+
+                        // Section 2: Therapeutic areas as authentic tag_selection_item_view.xml checklist rows
+                        WireText(
+                            text = if (ru) "Области медицины" else "Therapeutic areas",
+                            size = 12.sp,
+                            lineHeight = 16.sp,
+                            weight = FontWeight.Medium,
+                            color = SiriusColors.Muted,
+                            letterSpacing = 0.sp,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                        )
+
+                        THERAPEUTIC_AREA_OPTIONS.forEachIndexed { index, topic ->
+                            val isSelected = topic.id in selectedTopics
+                            val locked = !isSelected && atCap
+                            MssTagSelectionRow(
+                                title = if (ru) topic.labelRu else topic.labelEn,
+                                dotColor = topicTagDotColor(topic.id),
+                                selected = isSelected,
+                                locked = locked,
+                                showDivider = index < THERAPEUTIC_AREA_OPTIONS.lastIndex,
+                                onClick = { toggleTopic(topic.id) },
+                                modifier = Modifier.mssSpringFromRight(index = index + 4),
                             )
                         }
                     }
-                }
-                Spacer(Modifier.height(20.dp))
-            }
-        }
 
-        // Bottom CTA footer
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SiriusColors.Surface)
-                .border(1.dp, SiriusColors.Line)
-                .padding(horizontal = 17.dp, vertical = 12.dp),
-        ) {
-            SiriusButton(
-                text = when {
-                    step < 3 -> if (ru) "Далее (${step + 2}/4)" else "Continue (${step + 2}/4)"
-                    else -> if (ru) "Показать мои рекомендации" else "Show my recommendations"
-                },
-                onClick = {
-                    if (step < 3) step += 1 else finishWizard()
-                },
-                enabled = canContinue,
-                height = 50.dp,
-            )
-            if (step == 0) {
-                Spacer(Modifier.height(6.dp))
-                SiriusButton(
-                    text = if (ru) "Пропустить (автоподбор по профилю)" else "Skip (auto-match from profile)",
-                    onClick = onSkip,
-                    kind = SiriusButtonKind.Ghost,
-                    height = 38.dp,
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+
+            // Authentic tags_selection_view.xml bottom MaterialDivider + confirmButton
+            MssDivider()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                val buttonText = when {
+                    step == 0 -> if (ru) "Далее" else "Next"
+                    selectedTopics.isNotEmpty() -> {
+                        val n = selectedTopics.size
+                        if (ru) "Применить выбор ($n)" else "Apply ($n)"
+                    }
+                    else -> if (ru) "Применить выбор" else "Apply"
+                }
+                MssTagsConfirmButton(
+                    text = buttonText,
+                    enabled = canContinue,
+                    onClick = {
+                        if (step == 0) {
+                            step = 1
+                        } else {
+                            finishOnboarding()
+                        }
+                    },
                 )
             }
         }
     }
 }
 
+/**
+ * Exact `res/layout/tag_selection_item_view.xml` (`com.eventicious.ui.schedule.tags.h`):
+ * - `12dp` circular color dot (`@+id/colorView`, `marginStart = 14dp`)
+ * - `16sp` Regular `colorOnSurface` title (`@+id/nameView`, `marginHorizontal = 16dp`, `marginVertical = 14dp`)
+ * - Animated trailing `24dp` `icon_check_24` tinted `colorPrimary` (`#356AFF`, `marginHorizontal = 16dp`)
+ * - Inset `1dp` `MaterialDivider` (`startIndent = 42dp` = `14dp + 12dp + 16dp`)
+ */
 @Composable
-private fun LanguageMiniPill(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(SiriusShape)
-            .background(if (active) SiriusColors.Surface else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-    ) {
-        WireText(
-            text = label,
-            size = 11.sp,
-            lineHeight = 13.sp,
-            weight = if (active) FontWeight.Bold else FontWeight.Medium,
-            color = if (active) SiriusColors.Ink else SiriusColors.Muted,
-            softWrap = false,
-        )
-    }
-}
-
-@Composable
-private fun StepHeading(title: String, subtitle: String) {
-    WireText(
-        text = title,
-        size = 22.sp,
-        lineHeight = 26.sp,
-        weight = FontWeight.ExtraBold,
-        color = SiriusColors.Ink,
-        letterSpacing = (-0.5).sp,
-    )
-    Spacer(Modifier.height(5.dp))
-    WireText(
-        text = subtitle,
-        size = 13.5.sp,
-        lineHeight = 19.sp,
-        color = SiriusColors.Muted,
-    )
-}
-
-@Composable
-private fun OnboardingOptionCard(
+private fun MssTagSelectionRow(
     title: String,
-    subtitle: String,
+    dotColor: Color,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    locked: Boolean = false,
+    showDivider: Boolean = true,
 ) {
-    val bg = if (selected) SiriusColors.TealTint else SiriusColors.Surface
-    val border = if (selected) SiriusColors.TealDark else SiriusColors.Line
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(SiriusShape)
-            .background(bg)
-            .border(1.5.dp, border, SiriusShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            WireText(
-                text = title,
-                size = 15.sp,
-                lineHeight = 19.sp,
-                weight = FontWeight.Bold,
-                color = if (selected) SiriusColors.TealDeep else SiriusColors.Ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) SiriusColors.AccentSoft.copy(alpha = 0.55f) else Color.Transparent,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssTagRowBg",
+    )
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (locked) MssMotion.DisabledAlpha else 1f,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssTagRowAlpha",
+    )
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .background(rowBg)
+                .mssMenuViewPress(enabled = !locked || selected)
+                .clickable(onClick = onClick)
+                .alpha(contentAlpha)
+                .padding(start = 14.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // @+id/colorView (12dp x 12dp @drawable/circle)
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
             )
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
+            // @+id/nameView (16sp Regular, 16dp H / 14dp V margins, letterSpacing = 0sp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
                 WireText(
-                    text = subtitle,
-                    size = 12.sp,
-                    lineHeight = 16.sp,
-                    color = if (selected) SiriusColors.TealDark else SiriusColors.Muted,
+                    text = title,
+                    size = 16.sp,
+                    lineHeight = 20.sp,
+                    weight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    color = SiriusColors.Ink,
+                    letterSpacing = 0.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    WireText(
+                        text = subtitle,
+                        size = 13.sp,
+                        lineHeight = 17.sp,
+                        weight = FontWeight.Normal,
+                        color = SiriusColors.Muted,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            // @+id/selectedView (24dp icon_check_24 tinted colorPrimary #356AFF)
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selected,
+                    enter = fadeIn(tween(180, easing = MssMotion.Standard)) +
+                        scaleIn(tween(200, easing = MssMotion.FastOutExtraSlowIn), initialScale = 0.65f),
+                    exit = fadeOut(tween(140, easing = MssMotion.Standard)) +
+                        scaleOut(tween(140, easing = MssMotion.Standard), targetScale = 0.65f),
+                ) {
+                    Icon(
+                        imageVector = WireIcons.Check,
+                        contentDescription = null,
+                        tint = SiriusColors.Accent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
             }
         }
-        Spacer(Modifier.width(10.dp))
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(SiriusShape)
-                .background(if (selected) SiriusColors.TealDark else SiriusColors.SoftBg)
-                .border(1.5.dp, if (selected) SiriusColors.TealDark else SiriusColors.LineStrong, SiriusShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Icon(
-                    imageVector = WireIcons.Check,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
+        if (showDivider) {
+            // Inset divider aligned exactly to @+id/nameView (14dp + 12dp + 16dp = 42dp)
+            MssDivider(startIndent = 42.dp)
         }
     }
 }
 
+/**
+ * MSS filter/topic chip (`MssShapes.FilterChip` 20dp radius) with smooth animated fill,
+ * border, label tint, morphing leading dot -> checkmark, and crisp selection scale pop.
+ */
 @Composable
-private fun CappedTopicChip(
+private fun MssAnimatedChoiceChip(
     label: String,
+    dotColor: Color?,
     selected: Boolean,
-    locked: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    locked: Boolean = false,
 ) {
-    val bg = when {
-        selected -> SiriusColors.Dark
-        else -> SiriusColors.Surface
-    }
-    val border = when {
-        selected -> SiriusColors.Dark
-        else -> SiriusColors.Line
-    }
-    val textColor = when {
-        selected -> Color.White
-        else -> SiriusColors.Ink
-    }
-    Row(
-        modifier = Modifier
-            .alpha(if (locked) 0.45f else 1f)
-            .clip(SiriusShape)
-            .background(bg)
-            .border(1.5.dp, border, SiriusShape)
-            .clickable(enabled = !locked || selected, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val shape = MssShapes.FilterChip
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) SiriusColors.Accent else SiriusColors.SurfaceContainer,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssChoiceChipFill",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) Color.White else SiriusColors.Ink,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssChoiceChipText",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) SiriusColors.Accent else SiriusColors.OutlineVariant,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssChoiceChipBorder",
+    )
+    val chipAlpha by animateFloatAsState(
+        targetValue = if (locked) MssMotion.DisabledAlpha else 1f,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssChoiceChipAlpha",
+    )
+
+    val popScale = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(selected) {
+        if (!initialized) {
+            initialized = true
+            return@LaunchedEffect
+        }
         if (selected) {
-            Icon(
-                imageVector = WireIcons.Check,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(14.dp),
+            popScale.animateTo(
+                targetValue = 1f,
+                animationSpec = keyframes {
+                    durationMillis = 220
+                    0.94f at 45 using MssMotion.Accelerate
+                    1.03f at 135 using MssMotion.Decelerate
+                    1.0f at 220 using MssMotion.Standard
+                },
             )
-            Spacer(Modifier.width(5.dp))
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = popScale.value
+                scaleY = popScale.value
+            }
+            .alpha(chipAlpha)
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(shape)
+            .background(containerColor)
+            .border(1.dp, borderColor, shape)
+            .mssMenuViewPress(enabled = !locked || selected)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (dotColor != null) {
+            AnimatedContent(
+                targetState = selected,
+                transitionSpec = {
+                    (fadeIn(tween(160)) + scaleIn(tween(180), initialScale = 0.6f)) togetherWith
+                        (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.6f))
+                },
+                label = "MssChipLeadingGlyph",
+            ) { isChecked ->
+                if (isChecked) {
+                    Icon(
+                        imageVector = WireIcons.CheckSingle,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                }
+            }
+            Spacer(Modifier.width(7.dp))
+        } else {
+            AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(tween(160, easing = MssMotion.Standard)) +
+                    expandHorizontally(tween(180, easing = MssMotion.FastOutExtraSlowIn)),
+                exit = fadeOut(tween(120, easing = MssMotion.Standard)) +
+                    shrinkHorizontally(tween(140, easing = MssMotion.Standard)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = WireIcons.CheckSingle,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+            }
         }
         WireText(
             text = label,
-            size = 13.sp,
-            lineHeight = 16.sp,
-            weight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = textColor,
+            size = 14.sp,
+            lineHeight = 18.sp,
+            weight = FontWeight.Medium,
+            color = contentColor,
+            letterSpacing = 0.sp,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             softWrap = false,
         )
+    }
+}
+
+/**
+ * Exact `tags_selection_view.xml` `#confirmButton` (`Widget.Eventicious.Button`):
+ * `minHeight = 52dp`, `cornerRadius = 12dp` (`MssShapes.Control`), `14sp/20sp Medium`,
+ * `0sp` letterSpacing, smooth animated enabled/disabled fill, `mssMenuViewPress()`.
+ */
+@Composable
+private fun MssTagsConfirmButton(
+    text: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = MssShapes.Control
+    val containerColor by animateColorAsState(
+        targetValue = if (enabled) SiriusColors.Dark else SiriusColors.Ink.copy(alpha = 0.12f),
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssConfirmBtnBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (enabled) Color.White else SiriusColors.Ink.copy(alpha = MssMotion.DisabledAlpha),
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "MssConfirmBtnFg",
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(shape)
+            .background(containerColor)
+            .mssMenuViewPress(enabled = enabled)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                fadeIn(tween(160, easing = MssMotion.Standard)) togetherWith
+                    fadeOut(tween(120, easing = MssMotion.Standard))
+            },
+            label = "MssConfirmBtnLabel",
+        ) { label ->
+            WireText(
+                text = label,
+                size = 14.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Medium,
+                color = contentColor,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

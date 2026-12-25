@@ -884,3 +884,233 @@ def test_auth_blocking_privacy_and_model2vec_worker(client, tmp_path):
     assert stats["backend"] == "model2vec_int8"
     assert stats["updated"] > 0
 
+
+# ---------------------------------------------------------------------------
+# 9. Zero-Shot Semantic Prototype Classification & Interest-Aware Completion
+# ---------------------------------------------------------------------------
+
+def test_taxonomy_chips_lazy_loader_and_semantic_prototype_classification(tmp_path):
+    """Verify lazy cached loading of 34 A100 prototypes (`taxonomy_chips_128d.bin`),
+    graceful no-op when absent, exact prototype retrieval, and `min_cos` abstention.
+    """
+    engine.clear_semantic_caches()
+    protos = engine.load_taxonomy_chip_prototypes()
+    assert protos is not None
+    assert protos["count"] == 34
+    assert len(protos["chip_ids"]) == 28
+    assert len(protos["goal_ids"]) == 6
+    # Lazy cache returns identical object on subsequent calls
+    assert engine.load_taxonomy_chip_prototypes() is protos
+
+    # Graceful no-op when binary file is absent
+    missing_path = tmp_path / "absent_taxonomy_chips_128d.bin"
+    assert engine.load_taxonomy_chip_prototypes(missing_path) is None
+    empty_res = engine.infer_semantic_chips_from_vector(
+        protos["vectors_by_id"]["chip_oncology"],
+        top_k=4,
+        min_cos=0.22,
+        prototypes_path=missing_path,
+    )
+    assert empty_res["source"] == "none"
+    assert empty_res["chip_ids"] == [] and empty_res["goal_ids"] == []
+
+    # Exact prototype retrieval for float32 vector and stored INT8 (bytes, scale) tuple
+    onc_vec = protos["vectors_by_id"]["chip_oncology"]
+    res_onc = engine.infer_semantic_chips_from_vector(onc_vec, top_k=4, min_cos=0.22)
+    assert res_onc["source"] == "taxonomy_chips_128d"
+    assert res_onc["chip_ids"][0] == "chip_oncology"
+    assert "oncology" in res_onc["therapeutic_areas"]
+
+    cart_q = engine.quantize_int8(protos["vectors_by_id"]["chip_cell_cart"])
+    res_cart = engine.infer_semantic_chips_from_vector(cart_q, top_k=4, min_cos=0.22)
+    assert res_cart["chip_ids"][0] == "chip_cell_cart"
+    assert "cell_gene_therapy" in res_cart["modalities"]
+
+    inv_vec = protos["vectors_by_id"]["goal_investment"]
+    res_inv = engine.infer_semantic_chips_from_vector(inv_vec, top_k=4, min_cos=0.22, persona="investor_vc")
+    assert res_inv["goal_ids"][0] == "goal_investment"
+    assert "deal_flow" in res_inv["seeking_intents"]
+
+    # Zero vector and anti-mean vector below min_cos=0.22 cleanly abstain
+    assert engine.infer_semantic_chips_from_vector([0.0] * engine.VECTOR_DIM, top_k=4, min_cos=0.22)["chip_ids"] == []
+    anti_mean = [-x for x in protos["chips_group"]["mean"]]
+    assert engine.infer_semantic_chips_from_vector(anti_mean, top_k=4, min_cos=0.22)["chip_ids"] == []
+
+
+def test_zero_shot_semantic_fallback_unseen_ru_en_university_and_biotech_bios(client):
+    """Unseen Russian & English university/biotech bios that miss keyword rules
+    resolve semantically via `taxonomy_chips_128d.bin` when skipping onboarding.
+    """
+    # 1. Unseen English university bio (zero keyword hits -> semantic CAR-T / immunology)
+    en_harvard = {
+        "id": "u_sem_en_harvard",
+        "name": "Dr. Alex Kim",
+        "company": "Harvard Medical School",
+        "position": "Research Associate",
+        "bio": "Engineered chimeric T-cell lymphoma therapeutics and adoptive cellular immunity.",
+    }
+    en_blob = f"{en_harvard['company']} {en_harvard['position']} {en_harvard['bio']}"
+    assert engine.extract_modalities(en_blob) == []
+    assert engine.extract_therapeutic_areas(en_blob) == []
+    res_en = engine.resolve_profile(en_harvard, {"skip_onboarding": True})
+    assert res_en["semantic_fallback_used"] is True
+    assert "chip_cell_cart" in res_en["semantic_chips"]
+    assert "cell_gene_therapy" in res_en["modalities"]
+    assert "immunology" in res_en["therapeutic_areas"]
+
+    # 2. Unseen Russian university bio #1 (zero keyword hits -> vaccines/immunology & infectious)
+    ru_ngu = {
+        "id": "u_sem_ru_ngu",
+        "name": "Антон Морозов",
+        "company": "НГУ Новосибирск",
+        "position": "Младший исследователь",
+        "bio": "Гуморальный иммунитет, адъюванты и профилактическая иммунизация против респираторных патогенов.",
+    }
+    ru_ngu_blob = f"{ru_ngu['company']} {ru_ngu['position']} {ru_ngu['bio']}"
+    assert engine.extract_modalities(ru_ngu_blob) == []
+    assert engine.extract_therapeutic_areas(ru_ngu_blob) == []
+    res_ru_ngu = engine.resolve_profile(ru_ngu, {"skip_onboarding": True})
+    assert res_ru_ngu["semantic_fallback_used"] is True
+    assert "chip_vaccines_immuno" in res_ru_ngu["semantic_chips"]
+    assert "biologics_mab_adc" in res_ru_ngu["modalities"]
+    assert "immunology" in res_ru_ngu["therapeutic_areas"]
+
+    # 3. Unseen Russian university bio #2 (zero keyword hits -> LNP/RNA delivery)
+    ru_itmo = {
+        "id": "u_sem_ru_itmo",
+        "name": "Максим Волков",
+        "company": "ИТМО",
+        "position": "Магистрант",
+        "bio": "Липосомальные носители и целевой транспорт нуклеиновых кислот в клетки печени.",
+    }
+    ru_itmo_blob = f"{ru_itmo['company']} {ru_itmo['position']} {ru_itmo['bio']}"
+    assert engine.extract_modalities(ru_itmo_blob) == []
+    assert engine.extract_therapeutic_areas(ru_itmo_blob) == []
+    res_ru_itmo = engine.resolve_profile(ru_itmo, {"skip_onboarding": True})
+    assert res_ru_itmo["semantic_fallback_used"] is True
+    assert "chip_lnp_nano" in res_ru_itmo["semantic_chips"]
+    assert "rna_mrna_lnp" in res_ru_itmo["modalities"]
+
+    # 4. Stored ONNX vector path in resolve_profile() for opaque bio
+    protos = engine.load_taxonomy_chip_prototypes()
+    assert protos is not None
+    stored_cns_q = engine.quantize_int8(protos["vectors_by_id"]["chip_cns"])
+    opaque_user = {
+        "id": "u_sem_stored_vec",
+        "name": "Иван Соколов",
+        "company": "Альпийская Лаборатория",
+        "position": "Исследователь",
+        "bio": "Работаю над новым исследовательским проектом.",
+    }
+    res_stored = engine.resolve_profile(opaque_user, {"skip_onboarding": True}, semantic_vector=stored_cns_q)
+    assert res_stored["semantic_fallback_used"] is True
+    assert "cns_neuro" in res_stored["therapeutic_areas"]
+
+    # 5. End-to-end API skip_onboarding flow with unseen English bio
+    a = _admin_headers(client)
+    _, h_skip = _create_user(
+        client, a,
+        name="Dr. Alex Kim",
+        company="Harvard Medical School",
+        position="Research Associate",
+        bio="Engineered chimeric T-cell lymphoma therapeutics and adoptive cellular immunity.",
+    )
+    api_resp = client.put("/api/v1/recsys/profile", headers=h_skip, json={"skip_onboarding": True})
+    assert api_resp.status_code == 200, api_resp.text
+    api_prof = api_resp.json()
+    assert api_prof["skip_onboarding"] is True
+    assert api_prof["auto_inferred"] is True
+    assert "cell_gene_therapy" in api_prof["modalities"]
+    assert "immunology" in api_prof["therapeutic_areas"]
+
+
+def test_interest_aware_endowed_progress_completion(client):
+    """Profile completion explicitly accounts for `user.interests` AND selected
+    `modalities`/`therapeutic_areas`/`seeking_intents`/`offering_intents`:
+    without interests it MUST stay strictly below 100%, and filling interests visibly raises it.
+    """
+    base_user = {
+        "id": "u_prog",
+        "name": "Мария Иванова",
+        "company": "ГенТех",
+        "position": "Руководитель разработки",
+        "bio": "Разрабатываем таргетную терапию и доклинические препараты.",
+        "interests": [],
+    }
+
+    # No explicit profile & no user.interests -> 55% (< 100%)
+    pct_meta_only = engine.compute_endowed_progress(base_user)
+    assert 55 <= pct_meta_only < 100
+
+    # Persona + dev_stages WITHOUT any interests -> still strictly < 100%
+    pct_no_interests = engine.compute_endowed_progress(
+        base_user,
+        {"persona": "biotech_startup", "dev_stages": ["preclinical_ind"]},
+    )
+    assert pct_no_interests < 100
+
+    # Filling structured RecSys preferences (intents + modalities + TAs) WITHOUT user.interests
+    # visibly raises completion, yet MUST still remain strictly < 100%!
+    full_recsys_prefs = {
+        "persona": "biotech_startup",
+        "dev_stages": ["preclinical_ind"],
+        "seeking_intents": ["fundraising", "out_licensing"],
+        "offering_intents": ["out_licensing"],
+        "modalities": ["biologics_mab_adc"],
+        "therapeutic_areas": ["oncology"],
+    }
+    pct_prefs_no_user_interests = engine.compute_endowed_progress(base_user, full_recsys_prefs)
+    assert pct_prefs_no_user_interests > pct_no_interests + 15
+    assert pct_prefs_no_user_interests < 100
+
+    # Adding user.interests on top of meta-only visibly raises completion, while staying < 100%
+    user_with_interests = {**base_user, "interests": ["ADC", "Онкология"]}
+    pct_user_interests_only = engine.compute_endowed_progress(user_with_interests)
+    assert pct_user_interests_only >= pct_meta_only + 10
+    assert pct_user_interests_only < 100
+
+    # Filling BOTH user.interests AND structured RecSys preferences reaches 100%
+    pct_complete = engine.compute_endowed_progress(user_with_interests, full_recsys_prefs)
+    assert pct_complete > pct_prefs_no_user_interests
+    assert pct_complete == 100
+
+    # End-to-end API progression check via /api/v1/recsys/profile + /api/v1/me/profile
+    a = _admin_headers(client)
+    _, h_u = _create_user(
+        client, a,
+        name="Мария Прогресс",
+        company="ГенТех Био",
+        position="CSO",
+        bio="Разрабатываем таргетную терапию для клинических партнёрств.",
+    )
+    p0 = client.get("/api/v1/recsys/profile", headers=h_u).json()["endowed_progress_pct"]
+    assert 55 <= p0 < 100
+
+    p1 = client.put(
+        "/api/v1/recsys/profile",
+        headers=h_u,
+        json={"persona": "biotech_startup", "dev_stages": ["preclinical_ind"]},
+    ).json()["endowed_progress_pct"]
+    assert p0 < p1 < 100
+
+    p2 = client.put(
+        "/api/v1/recsys/profile",
+        headers=h_u,
+        json={
+            "seeking_intents": ["fundraising"],
+            "offering_intents": ["out_licensing"],
+            "modalities": ["biologics_mab_adc"],
+            "therapeutic_areas": ["oncology"],
+        },
+    ).json()["endowed_progress_pct"]
+    assert p1 < p2 < 100
+
+    assert client.patch(
+        "/api/v1/me/profile",
+        headers=h_u,
+        json={"interests": ["Антитела и ADC", "Онкология"]},
+    ).status_code == 200
+    p3 = client.get("/api/v1/recsys/profile", headers=h_u).json()["endowed_progress_pct"]
+    assert p3 > p2
+    assert p3 == 100
+

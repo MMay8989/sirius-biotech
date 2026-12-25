@@ -74,6 +74,7 @@ sealed interface Route {
     data object Partners : Route
     data object QrBadge : Route
     data object MeetingAvailability : Route
+    data object NewsFeed : Route
 }
 
 data class UpcomingRouteSuggestion(
@@ -433,7 +434,7 @@ class LocalRecSysEngine {
                 id = "business-${target.id}",
                 tone = "business",
                 toneLabel = "Деловой",
-                text = "Здравствуйте, $firstName! Я${myOrg}, работаю с направлением «$topicPhrase». Увидел ваш профиль$orgContext на Сириус.Биотех 2027 — предлагаю провести короткий 15-минутный non-confidential triage в зоне партнёринга, чтобы обсудить точки пересечения.",
+                text = "Здравствуйте, $firstName! Я${myOrg}, работаю с направлением «$topicPhrase». Увидел ваш профиль$orgContext на Сириус.Биотех 2027 — предлагаю провести короткую 15-минутную ознакомительную встречу в зоне партнёринга, чтобы обсудить точки пересечения.",
                 groundedFacts = facts,
                 nonConfidentialFrame = true,
             ),
@@ -517,7 +518,7 @@ class AppState(private val repo: AppRepository) {
 
     var stage by mutableStateOf(AppStage.Loading)
         private set
-    var loginMethod by mutableStateOf(LoginMethod.EmailCode)
+    var loginMethod by mutableStateOf(LoginMethod.ParticipantCode)
         private set
     var loginBusy by mutableStateOf(false)
         private set
@@ -544,6 +545,12 @@ class AppState(private val repo: AppRepository) {
         private set
     var onboardingDone by mutableStateOf(false)
         private set
+    var onboardingConsentAccepted by mutableStateOf(false)
+    var onboardingRequiresConsent by mutableStateOf(false)
+        private set
+    var onboardingNotice by mutableStateOf<String?>(null)
+        private set
+    var draftEmail by mutableStateOf("")
     var draftSurname by mutableStateOf("")
     var draftGivenName by mutableStateOf("")
     var draftPatronymic by mutableStateOf("")
@@ -1179,10 +1186,13 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun showLogin() {
+        loginMethod = LoginMethod.ParticipantCode
         loginError = null
         authScreen = AuthScreen.Login
         authCandidates = emptyList()
         otpDemoCode = ""
+        onboardingRequiresConsent = false
+        onboardingNotice = null
         recoveryError = null
         resetRecoveryState()
         stage = AppStage.Login
@@ -1200,6 +1210,37 @@ class AppState(private val repo: AppRepository) {
         authCandidates = emptyList()
     }
 
+    private fun isOnboardingRequiredError(error: Throwable): Boolean {
+        val msg = error.message.orEmpty().lowercase()
+        return "onboarding_required" in msg ||
+            "onboarding required" in msg ||
+            "verify_email" in msg ||
+            "email_verification_required" in msg
+    }
+
+    private fun isProfileMarkedOnboardingRequired(user: UserProfile): Boolean =
+        user.role.equals("onboarding_required", ignoreCase = true)
+
+    private fun beginServerOnboardingFlow(user: UserProfile?, notice: String? = null) {
+        if (user != null) {
+            profile = user
+            initOnboarding(user)
+            onboardingRequiresConsent = true
+            onboardingConsentAccepted = false
+            onboardingNotice = notice ?: "Заполните обязательные данные профиля и подтвердите согласие"
+            onboardingStep = 0
+            onboardingError = null
+            loginError = null
+            stage = AppStage.Login
+            authScreen = AuthScreen.Onboarding
+        } else {
+            loginMethod = LoginMethod.EmailCode
+            authScreen = AuthScreen.Login
+            stage = AppStage.Login
+            loginError = notice ?: "Для первого входа подтвердите почту и согласие на обработку данных"
+        }
+    }
+
     fun login(participantCode: String) {
         val code = participantCode.trim()
         if (code.length != 6 || code.any { !it.isDigit() }) {
@@ -1214,23 +1255,36 @@ class AppState(private val repo: AppRepository) {
                 val loggedIn = repo.loginByCode(code)
                 profile = loggedIn
                 loginBusy = false
+                if (isProfileMarkedOnboardingRequired(loggedIn)) {
+                    beginServerOnboardingFlow(loggedIn)
+                    return@launch
+                }
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1700)
+                delay(1400)
                 try {
                     load.await()
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                 } catch (e: Exception) {
-                    repo.logout()
-                    profile = null
-                    stage = AppStage.Login
-                    loginError = e.message ?: "Не удалось загрузить данные"
+                    if (isOnboardingRequiredError(e)) {
+                        beginServerOnboardingFlow(loggedIn)
+                    } else {
+                        repo.logout()
+                        profile = null
+                        stage = AppStage.Login
+                        loginError = e.message ?: "Не удалось загрузить данные"
+                    }
                 }
             } catch (e: Exception) {
                 loginBusy = false
-                loginError = e.message ?: "Не удалось войти"
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull()
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    loginError = e.message ?: "Не удалось войти"
+                }
             }
         }
     }
@@ -1394,9 +1448,13 @@ class AppState(private val repo: AppRepository) {
                 val loggedIn = repo.passwordLogin(email, password)
                 profile = loggedIn
                 loginBusy = false
+                if (isProfileMarkedOnboardingRequired(loggedIn)) {
+                    beginServerOnboardingFlow(loggedIn)
+                    return@launch
+                }
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1500)
+                delay(1400)
                 try {
                     load.await()
                     stage = AppStage.Main
@@ -1404,20 +1462,30 @@ class AppState(private val repo: AppRepository) {
                     stack = emptyList()
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
-                    repo.logout()
-                    profile = null
-                    stage = AppStage.Login
-                    loginError = e.message ?: "Не удалось загрузить данные"
+                    if (isOnboardingRequiredError(e)) {
+                        beginServerOnboardingFlow(loggedIn)
+                    } else {
+                        repo.logout()
+                        profile = null
+                        stage = AppStage.Login
+                        loginError = e.message ?: "Не удалось загрузить данные"
+                    }
                 }
             } catch (e: Exception) {
                 loginBusy = false
-                loginError = e.message ?: "Не удалось войти"
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull()
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    loginError = e.message ?: "Не удалось войти"
+                }
             }
         }
     }
 
     private fun initOnboarding(profile: UserProfile) {
         val nameParts = profile.name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        draftEmail = profile.email
         draftSurname = profile.surname.ifBlank { nameParts.lastOrNull().orEmpty() }
         draftGivenName = profile.givenName.ifBlank { nameParts.firstOrNull().orEmpty() }
         draftPatronymic = profile.patronymic
@@ -1427,6 +1495,8 @@ class AppState(private val repo: AppRepository) {
         draftPhone = profile.phone
         draftBio = profile.bio
         draftInterests = profile.interests
+        onboardingConsentAccepted = !onboardingRequiresConsent
+        onboardingNotice = null
         onboardingDone = false
     }
 
@@ -1454,6 +1524,10 @@ class AppState(private val repo: AppRepository) {
                 }
                 if (draftCategory.isBlank()) {
                     onboardingError = "Выберите категорию участника"
+                    return
+                }
+                if (onboardingRequiresConsent && !onboardingConsentAccepted) {
+                    onboardingError = "Подтвердите согласие на обработку персональных данных"
                     return
                 }
                 onboardingStep = 1
@@ -1503,6 +1577,8 @@ class AppState(private val repo: AppRepository) {
                 if (cleanPassword.isNotEmpty()) updated = repo.setPassword(cleanPassword)
                 profile = updated
                 onboardingDone = true
+                onboardingRequiresConsent = false
+                onboardingNotice = null
                 onboardingBusy = false
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
@@ -1681,11 +1757,14 @@ class AppState(private val repo: AppRepository) {
     fun openGuestLogin() {
         guestPrompt = null
         isGuest = false
+        loginMethod = LoginMethod.ParticipantCode
         loginBusy = false
         loginError = null
         authCandidates = emptyList()
         otpContact = ""
         otpDemoCode = ""
+        onboardingRequiresConsent = false
+        onboardingNotice = null
         authScreen = AuthScreen.Login
         stage = AppStage.Login
     }
@@ -1703,7 +1782,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun showNotificationsHint() {
-        showToast("Уведомления появятся после подключения backend")
+        showToast("Уведомления временно недоступны")
     }
 
     fun showBookingUnavailable() {
@@ -1778,7 +1857,6 @@ class AppState(private val repo: AppRepository) {
         repo.setBaseUrl(url)
         serverUrl = repo.getBaseUrl()
         loginError = null
-        showToast("Адрес сервера: $serverUrl")
     }
 
     fun getSuggestedServerUrls(): List<String> = repo.getSuggestedBaseUrls()
@@ -1891,6 +1969,11 @@ class AppState(private val repo: AppRepository) {
         onboardingBusy = false
         onboardingError = null
         onboardingDone = false
+        onboardingConsentAccepted = false
+        onboardingRequiresConsent = false
+        onboardingNotice = null
+        draftEmail = ""
+        loginMethod = LoginMethod.ParticipantCode
         recoveryBusy = false
         recoveryError = null
         resetRecoveryState()
@@ -1904,6 +1987,43 @@ class AppState(private val repo: AppRepository) {
         _pendingAutoRoutePoiId.value = null
         stack = emptyList()
         tab = next
+    }
+
+    fun goHome() {
+        pendingForwards.clear()
+        mapFocus = null
+        selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
+        stack = emptyList()
+        tab = MainTab.Home
+    }
+
+    fun openProgram() {
+        scheduleTab = 1
+        selectTab(MainTab.Schedule)
+    }
+
+    fun openMySchedule() {
+        scheduleTab = 0
+        selectTab(MainTab.Schedule)
+    }
+
+    fun openNewsFeed() {
+        stack = stack + Route.NewsFeed
+    }
+
+    fun openMeetingsHub() {
+        peopleTab = 2
+        meetingsTab = 0
+        selectTab(MainTab.People)
+    }
+
+    fun openChats() {
+        selectTab(MainTab.Chats)
+    }
+
+    fun openMap() {
+        selectTab(MainTab.Map)
     }
 
     fun clearMapFocus() {
@@ -4207,8 +4327,21 @@ class AppState(private val repo: AppRepository) {
         }
         scope.launch {
             runCatching { repo.upvoteSessionQa(sessionId, qaId) }.getOrNull()?.let { updated ->
-                sessionQaMap[sessionId] = sessionQaMap[sessionId].orEmpty().map {
-                    if (it.id == qaId) updated else it
+                sessionQaMap[sessionId] = sessionQaMap[sessionId].orEmpty().map { existing ->
+                    if (existing.id != qaId) {
+                        existing
+                    } else {
+                        existing.copy(
+                            upvotes = updated.upvotes,
+                            upvoted = updated.upvoted,
+                            text = updated.text.ifBlank { existing.text },
+                            authorName = updated.authorName.ifBlank { existing.authorName },
+                            authorAvatarUrl = updated.authorAvatarUrl.ifBlank { existing.authorAvatarUrl },
+                            answer = updated.answer.ifBlank { existing.answer },
+                            answeredBy = updated.answeredBy.ifBlank { existing.answeredBy },
+                            createdAt = updated.createdAt.ifBlank { existing.createdAt },
+                        )
+                    }
                 }
             }
         }

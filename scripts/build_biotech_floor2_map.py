@@ -41,10 +41,11 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
-from matplotlib.collections import LineCollection
+from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.patches import FancyBboxPatch, Polygon as MplPolygon
 import numpy as np
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 # =============================================================================
 # PATHS & CONSTANTS
@@ -1216,6 +1217,206 @@ def render_qa_overlay_png(
 
 
 # =============================================================================
+# SPATIAL DOOR CLUSTERING, PASSAGE/EVACUATION FILTERING & WALL-GAP SEALING
+# =============================================================================
+
+def cluster_door_segments(segs: np.ndarray, thresh: float = 1.6) -> List[List[int]]:
+    """Group line segments (N, 2, 2) via Union-Find when endpoints/midpoints are within `thresh` metres."""
+    n = len(segs)
+    if n == 0:
+        return []
+    pts = np.concatenate([segs[:, 0, :], segs[:, 1, :], segs.mean(axis=1)], axis=0)
+    seg_ids = np.tile(np.arange(n), 3)
+    tree = cKDTree(pts)
+    parent = list(range(n))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for i, j in tree.query_pairs(r=thresh):
+        ri, rj = find(int(seg_ids[i])), find(int(seg_ids[j]))
+        if ri != rj:
+            parent[ri] = rj
+
+    groups: Dict[int, List[int]] = {}
+    for s in range(n):
+        groups.setdefault(find(s), []).append(s)
+    return list(groups.values())
+
+
+def dijkstra_verify_all_paths(
+    nav: np.ndarray,
+    start_rc: Tuple[int, int],
+    goal_rcs: Sequence[Tuple[int, int]],
+    res: float,
+) -> Tuple[int, int]:
+    """
+    Single-source 8-connected Dijkstra (exact same no-corner-cutting transitions as astar_path)
+    to verify every goal_rc is reachable with 0 masked-cell intrusions.
+    Returns (reachable_count, intrusion_count).
+    """
+    sr, sc = start_rc
+    if nav[sr, sc] == 0:
+        return 0, len(goal_rcs)
+
+    rs_nz, cs_nz = np.where(nav > 0)
+    r_min, r_max = int(rs_nz.min()), int(rs_nz.max())
+    c_min, c_max = int(cs_nz.min()), int(cs_nz.max())
+    H = r_max - r_min + 1
+    W = c_max - c_min + 1
+    sub = (nav[r_min : r_max + 1, c_min : c_max + 1] > 0)
+
+    sr0, sc0 = sr - r_min, sc - c_min
+    SQ2 = 1.4142135623730951
+    dist = np.full(H * W, np.inf, dtype=np.float64)
+    parent = np.full(H * W, -1, dtype=np.int32)
+    start_idx = sr0 * W + sc0
+    dist[start_idx] = 0.0
+
+    pq: List[Tuple[float, int]] = [(0.0, start_idx)]
+    dirs = [
+        (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+        (-1, -1, SQ2), (-1, 1, SQ2), (1, -1, SQ2), (1, 1, SQ2),
+    ]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist[u] + 1e-9:
+            continue
+        r, c = divmod(u, W)
+        for dr, dc, step in dirs:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < H and 0 <= nc < W and sub[nr, nc]:
+                if dr != 0 and dc != 0 and not (sub[r + dr, c] and sub[r, c + dc]):
+                    continue
+                v = nr * W + nc
+                nd = d + step
+                if nd < dist[v]:
+                    dist[v] = nd
+                    parent[v] = u
+                    heapq.heappush(pq, (nd, v))
+
+    reachable = 0
+    intrusions = 0
+    for gr, gc in goal_rcs:
+        g_idx = (gr - r_min) * W + (gc - c_min)
+        if not (0 <= gr - r_min < H and 0 <= gc - c_min < W) or not math.isfinite(dist[g_idx]):
+            continue
+        reachable += 1
+        cur = g_idx
+        while cur != -1:
+            rr, cc = divmod(cur, W)
+            if nav[rr + r_min, cc + c_min] == 0:
+                intrusions += 1
+            cur = int(parent[cur])
+    return reachable, intrusions
+
+
+def render_doors_qa_png(
+    out_path: Path,
+    room_xy: np.ndarray,
+    room_idx: np.ndarray,
+    room_rgb: np.ndarray,
+    wall_xy: np.ndarray,
+    wall_idx: np.ndarray,
+    escalator_segs: np.ndarray,
+    kept_src_segs: np.ndarray,
+    carved_segs: np.ndarray,
+    removed_src_segs: np.ndarray,
+    sealed_wall_lines: List[Tuple[Tuple[float, float], Tuple[float, float]]],
+    stats: Dict[str, Any],
+) -> None:
+    """Render high-res diagnostic PNG plotting kept public/evacuation doors in bright green and removed dead-end doors in red."""
+    plt.rcParams["font.family"] = ["PT Sans", "Helvetica Neue", "Arial", "DejaVu Sans"]
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fig = plt.figure(figsize=(18.0, 12.2), dpi=180, facecolor="#ffffff")
+    ax = fig.add_axes([0.035, 0.05, 0.72, 0.88], facecolor="#ffffff")
+    ax_panel = fig.add_axes([0.77, 0.05, 0.215, 0.88], facecolor="#f8fafc")
+    ax_panel.set_xlim(0, 1)
+    ax_panel.set_ylim(0, 1)
+    ax_panel.axis("off")
+
+    rtris = room_xy[room_idx.reshape(-1, 3)]
+    rcols = room_rgb[room_idx.reshape(-1, 3)[:, 0]] / 255.0
+    ax.add_collection(PolyCollection(rtris, facecolors=rcols, edgecolors="none", zorder=1))
+
+    wtris = wall_xy[wall_idx.reshape(-1, 3)]
+    ax.add_collection(PolyCollection(wtris, facecolors="#334155", edgecolors="none", zorder=2))
+
+    if len(escalator_segs) > 0:
+        ax.add_collection(LineCollection(escalator_segs, colors="#0284c7", linewidths=1.2, zorder=3))
+    if sealed_wall_lines:
+        ax.add_collection(LineCollection(sealed_wall_lines, colors="#f59e0b", linewidths=2.2, zorder=4))
+    if len(removed_src_segs) > 0:
+        ax.add_collection(LineCollection(removed_src_segs, colors="#ef4444", linewidths=1.4, alpha=0.92, zorder=5))
+    if len(kept_src_segs) > 0:
+        ax.add_collection(LineCollection(kept_src_segs, colors="#16a34a", linewidths=2.0, zorder=6))
+    if len(carved_segs) > 0:
+        ax.add_collection(LineCollection(carved_segs, colors="#15803d", linewidths=2.6, zorder=7))
+
+    ax.set_xlim(-146, 166)
+    ax.set_ylim(-78, 204)
+    ax.set_aspect("equal")
+    ax.grid(True, color="#475569", alpha=0.20, linewidth=0.5, zorder=0)
+    ax.set_xlabel("Local X (metres, North-Up Floor 2)", fontsize=9)
+    ax.set_ylabel("Local Y (metres, North-Up Floor 2)", fontsize=9)
+    ax.set_title(
+        "Floor-2 Doors QA: Kept Public / Carved / Evacuation Doors (GREEN) vs Removed Dead-End Service Doors (RED)",
+        fontsize=12.0,
+        fontweight="bold",
+        pad=10,
+    )
+
+    ax_panel.add_patch(FancyBboxPatch((0.02, 0.01), 0.96, 0.98, boxstyle="round,pad=0.01,rounding_size=0.02", facecolor="#f8fafc", edgecolor="#cbd5e1", linewidth=1.2))
+    y = 0.95
+    ax_panel.text(0.06, y, "FLOOR-2 DOORS FILTER QA", fontsize=11.0, fontweight="bold", color="#0f172a", va="top")
+    y -= 0.05
+    summary_lines = [
+        ("BEFORE door segments", f"{stats['before_total_segs']:,} ({stats['before_src_segs']:,} src + {stats['carved_segs']} carved)", "#334155"),
+        ("AFTER door segments", f"{stats['after_total_segs']:,} ({stats['after_src_segs']:,} src + {stats['carved_segs']} carved)", "#15803d"),
+        ("Removed door segments", f"{stats['removed_src_segs']:,} ({stats['removed_pct']:.1f}% reduction)", "#dc2626"),
+        ("Total door clusters", f"{stats['total_clusters']}", "#0f172a"),
+        ("Kept clusters", f"{stats['kept_clusters']} (+ {stats['carved_segs']} carved openings)", "#15803d"),
+        ("Removed clusters", f"{stats['removed_clusters']}", "#dc2626"),
+        ("Wall gaps sealed", f"{stats['wall_gaps_sealed']} (0.35 m wall quads)", "#d97706"),
+    ]
+    for k_lbl, v_lbl, col in summary_lines:
+        ax_panel.text(0.06, y, k_lbl, fontsize=8.3, color="#475569", va="top")
+        y -= 0.024
+        ax_panel.text(0.06, y, v_lbl, fontsize=9.0, fontweight="bold", color=col, va="top")
+        y -= 0.042
+
+    y -= 0.015
+    ax_panel.text(0.06, y, "KEPT BY CATEGORY", fontsize=9.5, fontweight="bold", color="#0f172a", va="top")
+    y -= 0.032
+    for cat_key, cat_cnt in sorted(stats["kept_by_reason"].items()):
+        ax_panel.text(0.08, y, f"• {cat_key}: {cat_cnt}", fontsize=8.4, color="#166534", fontweight="semibold", va="top")
+        y -= 0.028
+
+    y -= 0.025
+    ax_panel.text(0.06, y, "COLOR LEGEND", fontsize=9.5, fontweight="bold", color="#0f172a", va="top")
+    y -= 0.034
+    leg_entries = [
+        ("#16a34a", 3.2, "Kept public / evacuation doors"),
+        ("#15803d", 3.6, "Carved NW conference doorways (9)"),
+        ("#ef4444", 2.6, "Removed dead-end / masked doors"),
+        ("#f59e0b", 3.0, "Added wall seals across removed gaps"),
+        ("#334155", 2.6, "Architectural walls (wall_xy)"),
+        ("#0284c7", 2.4, "Public escalators (3)"),
+    ]
+    for col, lw, lbl in leg_entries:
+        ax_panel.plot([0.06, 0.16], [y - 0.008, y - 0.008], color=col, linewidth=lw)
+        ax_panel.text(0.19, y - 0.008, lbl, fontsize=8.1, color="#1e293b", va="center")
+        y -= 0.034
+
+    fig.savefig(out_path, dpi=180, facecolor="#ffffff")
+    plt.close(fig)
+
+
+# =============================================================================
 # MAIN PIPELINE
 # =============================================================================
 
@@ -1224,6 +1425,8 @@ def main() -> None:
     print(f"[1/8] Reading source assets from {SRC_DIR} (read-only)...")
     meta_src = json.loads((SRC_DIR / "meta.json").read_text(encoding="utf-8"))
     places_src = json.loads((SRC_DIR / "places.json").read_text(encoding="utf-8"))
+    stairs_src_path = SRC_DIR / "stairs.json"
+    stairs_src = json.loads(stairs_src_path.read_text(encoding="utf-8")) if stairs_src_path.exists() else {}
     bin_src = read_floor_bin(SRC_DIR / "floor2.bin")
 
     grid = meta_src["grid"]
@@ -1615,31 +1818,13 @@ def main() -> None:
         wall_idx_parts.append(qi + np.uint32(w_v_off))
         w_v_off += len(qv)
 
-    wall_xy = np.vstack(wall_verts_parts).astype("<f4")
-    wall_idx = np.concatenate(wall_idx_parts).astype("<u4")
+    # Spatial trees over kept architectural walls (for floating-door detection & dead-end wall-gap sealing)
+    kept_w_verts = kept_w_tris.reshape(-1, 2)
+    kept_w_cent = kept_w_tris.mean(axis=1)
+    w_vert_tree = cKDTree(kept_w_verts)
+    w_cent_tree = cKDTree(kept_w_cent)
 
-    # Filter door_xy strictly to kept public doors + add our 8 carved doorways
-    near_door_mask = ndimage.binary_dilation(nav_clean > 0, iterations=3)
-    src_doors = bin_src["door_xy"].reshape(-1, 2, 2)
-    d_mid = src_doors.mean(axis=1)
-    dc_c = np.clip(np.floor((d_mid[:, 0] + cx - x0) / res).astype(int), 0, cols - 1)
-    dc_r = np.clip(np.floor((y1 - (d_mid[:, 1] + cy)) / res).astype(int), 0, rows - 1)
-    keep_door = near_door_mask[dc_r, dc_c] & (d_mid[:, 0] > -137.5) & (d_mid[:, 1] < 197.5)
-    kept_doors = src_doors[keep_door]
-
-    # Add 8 crisp carved doorway lines
-    new_door_segs = []
-    for dw in CARVED_DOORWAYS:
-        xa, xb, ya, yb = dw["box"]
-        if dw["axis"] == "x":
-            xm = 0.5 * (xa + xb)
-            new_door_segs.append([[xm, ya], [xm, yb]])
-        else:
-            ym = 0.5 * (ya + yb)
-            new_door_segs.append([[xa, ym], [xb, ym]])
-    door_xy = np.vstack([kept_doors, np.array(new_door_segs, dtype="<f4")]).reshape(-1, 2).astype("<f4")
-
-    # Filter stair_xy strictly to the 3 public escalators
+    # Filter stair_xy strictly to the 3 public escalators (needed before door classification)
     src_stairs = bin_src["stair_xy"].reshape(-1, 2, 2)
     s_mid = src_stairs.mean(axis=1)
     esc_boxes = [
@@ -1652,6 +1837,358 @@ def main() -> None:
         keep_stair |= (s_mid[:, 0] >= xb0) & (s_mid[:, 0] <= xb1) & (s_mid[:, 1] >= yb0) & (s_mid[:, 1] <= yb1)
     escalator_segs = src_stairs[keep_stair]
     stair_xy = escalator_segs.reshape(-1, 2).astype("<f4")
+
+    # Build evacuation stairwell reference (original stair_xy + stairs.json Floor-2 multi-flight stairwells + ext=True doors)
+    evac_stair_pts_list: List[np.ndarray] = [s_mid]
+    for _sid, floors_map in stairs_src.items():
+        f2_st = floors_map.get("2") if isinstance(floors_map, dict) else None
+        if f2_st and isinstance(f2_st.get("stair"), list) and len(f2_st["stair"]) >= 20:
+            arr_st = np.array(f2_st["stair"], dtype=np.float64)
+            mids_local = np.column_stack([
+                0.5 * (arr_st[:, 0] + arr_st[:, 2]) - cx,
+                0.5 * (arr_st[:, 1] + arr_st[:, 3]) - cy,
+            ])
+            evac_stair_pts_list.append(mids_local)
+    stair_tree = cKDTree(np.vstack(evac_stair_pts_list))
+
+    rooms_src_f2 = {r["id"]: r for r in places_src["rooms"] if r["floor"] == 2}
+    near_evac_mask = ndimage.binary_dilation(nav_clean > 0, iterations=6)  # ~1.8m
+    evac_stair_rids = set()
+    for rid_s, rinfo_s in rooms_src_f2.items():
+        txt_s = " ".join(rinfo_s.get("nums", []) + rinfo_s.get("names", []) + rinfo_s.get("func", [])).lower()
+        if "лестниц" in txt_s and np.any((nav_src == rid_s) & near_evac_mask):
+            evac_stair_rids.add(rid_s)
+    ext_door_pts = np.array(
+        [[d["x"] - cx, d["y"] - cy] for d in places_src["doors"] if d["floor"] == 2 and d.get("ext")],
+        dtype=np.float64,
+    )
+
+    # Build SKUD access-control index from places_src["access"] & places_src["doors"] (Floor 2)
+    # Distinguish:
+    #   (1) HARD-LOCKED SKUD doors/lines (electrical switchboards "электрощитов*" or key-locked "ключ*") -> ALWAYS REMOVE!
+    #   (2) General SKUD lines/doors (level >= 1) -> REMOVE unless it is a public event-day venue entrance
+    #       (connecting 2 distinct kept event halls/rooms like Atom/Library/Plenary/Hall 5, Shelter 1251,
+    #        carved NW doorway, evacuation stair, or the sole public route to a Biotech POI such as WC-2).
+    skud_acc_by_id = {a["id"]: a for a in places_src.get("access", []) if a.get("floor") == 2}
+    hard_skud_pts_list: List[np.ndarray] = []
+    soft_skud_pts_list: List[np.ndarray] = []
+    for a in skud_acc_by_id.values():
+        if int(a.get("level", 0)) < 1 or not a.get("pts"):
+            continue
+        pts_a = np.array([[p[0] - cx, p[1] - cy] for p in a["pts"]], dtype=np.float64)
+        samples_a = []
+        for i_s in range(len(pts_a) - 1):
+            v_s = pts_a[i_s + 1] - pts_a[i_s]
+            L_s = float(np.hypot(v_s[0], v_s[1]))
+            steps_s = max(2, int(math.ceil(L_s / 0.3)))
+            for t_s in np.linspace(0.0, 1.0, steps_s):
+                samples_a.append(pts_a[i_s] + t_s * v_s)
+        if not samples_a:
+            samples_a.append(pts_a[0])
+        arr_sa = np.array(samples_a, dtype=np.float64)
+        nm_low = str(a.get("name", "")).lower()
+        is_hard = ("электрощитов" in nm_low) or ("элекрощитов" in nm_low) or ("ключ" in nm_low)
+        if is_hard:
+            hard_skud_pts_list.append(arr_sa)
+        else:
+            soft_skud_pts_list.append(arr_sa)
+    for d_sk in places_src["doors"]:
+        if d_sk["floor"] != 2:
+            continue
+        if int(d_sk.get("access", 0)) == 0 and int(d_sk.get("access_line", 0)) == 0:
+            continue
+        pt_sk = np.array([[d_sk["x"] - cx, d_sk["y"] - cy]], dtype=np.float64)
+        acc_info = skud_acc_by_id.get(d_sk.get("access_line", -1), {})
+        nm_low = str(acc_info.get("name", "")).lower()
+        is_hard = ("электрощитов" in nm_low) or ("элекрощитов" in nm_low) or ("ключ" in nm_low)
+        if is_hard:
+            hard_skud_pts_list.append(pt_sk)
+        else:
+            soft_skud_pts_list.append(pt_sk)
+
+    hard_skud_tree = cKDTree(np.vstack(hard_skud_pts_list)) if hard_skud_pts_list else None
+    soft_skud_tree = cKDTree(np.vstack(soft_skud_pts_list)) if soft_skud_pts_list else None
+
+    # Compute shortest-path corridor cells to WC-2 from Вход № 1 / № 2 so the sole public WC-2 entrance
+    # (which is only locked on non-event university days) is recognized as an essential public event passage!
+    wc2_path_pts_list: List[np.ndarray] = []
+    for e_id in ("entrance_1", "entrance_2"):
+        p_wc2, _ = astar_path(nav_clean, tuple(poi_by_id[e_id]["grid"]), tuple(poi_by_id["wc_2"]["grid"]), res)
+        if p_wc2:
+            wc2_path_pts_list.append(np.array(
+                [[x0 + (c_p + 0.5) * res - cx, y1 - (r_p + 0.5) * res - cy] for r_p, c_p in p_wc2],
+                dtype=np.float64,
+            ))
+    wc2_path_tree = cKDTree(np.vstack(wc2_path_pts_list)) if wc2_path_pts_list else None
+
+    # Filter door_xy rigorously by spatial door clustering:
+    # Keep ONLY genuine two-sided walkable passages, carved NW doorways, Shelter/Entrances/Escalators,
+    # and evacuation stairwell / emergency exit doorways; remove all dead-end masked/service doors!
+    near_door_mask = ndimage.binary_dilation(nav_clean > 0, iterations=3)
+    src_doors = bin_src["door_xy"].reshape(-1, 2, 2)
+    d_mid = src_doors.mean(axis=1)
+    dc_c = np.clip(np.floor((d_mid[:, 0] + cx - x0) / res).astype(int), 0, cols - 1)
+    dc_r = np.clip(np.floor((y1 - (d_mid[:, 1] + cy)) / res).astype(int), 0, rows - 1)
+    cand_door_mask = near_door_mask[dc_r, dc_c] & (d_mid[:, 0] > -137.5) & (d_mid[:, 1] < 197.5)
+    cand_doors = src_doors[cand_door_mask]
+    before_src_segs = int(len(cand_doors))
+
+    # 1. Group src_doors segments into architectural door clusters (1.6m proximity; split multi-door chains >2.9m at 0.45m)
+    raw_door_clusters = cluster_door_segments(cand_doors, thresh=1.6)
+    door_clusters: List[List[int]] = []
+    for g in raw_door_clusters:
+        g_pts = cand_doors[g].reshape(-1, 2)
+        g_span = math.hypot(float(np.ptp(g_pts[:, 0])), float(np.ptp(g_pts[:, 1])))
+        if g_span > 2.9:
+            for sg in cluster_door_segments(cand_doors[g], thresh=0.45):
+                door_clusters.append([g[i] for i in sg])
+        else:
+            door_clusters.append(g)
+
+    def _sample_grid(arr: np.ndarray, lx_v: float, ly_v: float) -> int:
+        cc = int(math.floor((lx_v + cx - x0) / res))
+        rr = int(math.floor((y1 - (ly_v + cy)) / res))
+        if 0 <= rr < rows and 0 <= cc < cols:
+            return int(arr[rr, cc])
+        return 0
+
+    def _classify_door_cluster(segs: np.ndarray) -> Tuple[bool, str, Tuple[float, float]]:
+        pts = segs.reshape(-1, 2)
+        mx, my = float(pts[:, 0].mean()), float(pts[:, 1].mean())
+        span = math.hypot(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])))
+        if span < 0.45:
+            return False, "SLIVER", (mx, my)
+
+        # (b) Carved NW conference doorways (within 3.0m)
+        for dw in CARVED_DOORWAYS:
+            dmx = 0.5 * (dw["box"][0] + dw["box"][1])
+            dmy = 0.5 * (dw["box"][2] + dw["box"][3])
+            if math.hypot(mx - dmx, my - dmy) <= 3.0:
+                return True, "CARVED_DOORWAY", (mx, my)
+
+        # Local disk around door cluster center
+        c0 = int(math.floor((mx + cx - x0) / res))
+        r0 = int(math.floor((y1 - (my + cy)) / res))
+        dr = int(math.ceil(2.4 / res))
+        r_lo, r_hi = max(0, r0 - dr), min(rows, r0 + dr + 1)
+        c_lo, c_hi = max(0, c0 - dr), min(cols, c0 + dr + 1)
+        sub_lx = LX[r_lo:r_hi, c_lo:c_hi]
+        sub_ly = LY[r_lo:r_hi, c_lo:c_hi]
+        sub_nc = nav_clean[r_lo:r_hi, c_lo:c_hi]
+        sub_ns = nav_src[r_lo:r_hi, c_lo:c_hi]
+        d2 = (sub_lx - mx) ** 2 + (sub_ly - my) ** 2
+        in_18 = d2 <= 1.8 ** 2
+        in_22 = d2 <= 2.2 ** 2
+        walk_frac = float((sub_nc[in_18] > 0).mean()) if np.any(in_18) else 0.0
+        rids_clean = [int(v) for v in np.unique(sub_nc[in_18]) if v > 0]
+        rids_src = {int(v) for v in np.unique(sub_ns[in_22]) if v > 0}
+
+        # (c) Shelter (Укрытие 1251), Escalators / Entrances, Evacuation stairwells & exterior emergency exits
+        if 1251 in rids_clean:
+            return True, "SHELTER", (mx, my)
+        for xb0, yb0, xb1, yb1 in esc_boxes:
+            if xb0 - 2.0 <= mx <= xb1 + 2.0 and yb0 - 2.0 <= my <= yb1 + 2.0:
+                return True, "ESCALATOR", (mx, my)
+        sd_stair, _ = stair_tree.query([mx, my])
+        if (rids_src & evac_stair_rids) and float(sd_stair) <= 5.0:
+            if np.any(np.isin(sub_ns, list(evac_stair_rids)) & (d2 <= 2.4 ** 2)):
+                return True, "EVAC_STAIR", (mx, my)
+        if len(ext_door_pts) > 0 and float(np.hypot(ext_door_pts[:, 0] - mx, ext_door_pts[:, 1] - my).min()) <= 2.5:
+            return True, "EXT_EXIT", (mx, my)
+
+        # Drop floating CAD artifacts disconnected from any architectural wall
+        if float(w_vert_tree.query(pts)[0].min()) > 2.5:
+            return False, "FLOATING", (mx, my)
+
+        # Drop internal WC-1 cubicle stall doors (matches clean WC-2 & WC-3; keeps all 5 WC-1 entrance/vestibule doors)
+        if rids_clean and set(rids_clean).issubset({1159, 1202}):
+            return False, "WC_CUBICLE", (mx, my)
+
+        # Reject HARD-LOCKED SKUD doors (electrical switchboards "электрощитовая" & key-locked "нужен ключ")
+        # Note: Shelter (1251), Carved NW doorways, and Evacuation stairwells were already handled above!
+        if hard_skud_tree is not None and float(hard_skud_tree.query(pts)[0].min()) <= 0.45:
+            return False, "SKUD_HARD_LOCKED", (mx, my)
+
+        # (a) Two-sided walkable passage test (walk_frac >= 45% + opposite sides hit nav_clean > 0)
+        w_mask = in_22 & (sub_nc > 0)
+        if not np.any(w_mask) or walk_frac < 0.45:
+            return False, "DEADEND_LOW_WALK", (mx, my)
+
+        vx = float((sub_lx[w_mask] - mx).mean())
+        vy = float((sub_ly[w_mask] - my).mean())
+        v_norm = math.hypot(vx, vy)
+        ux, uy = (vx / v_norm, vy / v_norm) if v_norm > 1e-6 else (0.0, 0.0)
+
+        centered = pts - np.array([mx, my])
+        cov = np.cov(centered.T) if len(pts) >= 2 else np.eye(2)
+        _, evecs = np.linalg.eigh(cov)
+        normal = evecs[:, 0]
+        n_pos = any(_sample_grid(nav_clean, mx + d * normal[0], my + d * normal[1]) > 0 for d in (0.8, 1.2, 1.6, 2.0, 2.2))
+        n_neg = any(_sample_grid(nav_clean, mx - d * normal[0], my - d * normal[1]) > 0 for d in (0.8, 1.2, 1.6, 2.0, 2.2))
+
+        # Half-plane dead-end check: probe opposite of walkable centroid vector (-u) at 0.9..2.1m
+        opp_hits = 0
+        if v_norm > 0.15:
+            for ang_deg in (-20, 0, 20):
+                ca, sa = math.cos(math.radians(ang_deg)), math.sin(math.radians(ang_deg))
+                dx, dy = -(ux * ca - uy * sa), -(ux * sa + uy * ca)
+                for dist in (0.9, 1.3, 1.7, 2.1):
+                    if _sample_grid(nav_clean, mx + dist * dx, my + dist * dy) > 0:
+                        opp_hits += 1
+        else:
+            opp_hits = 12
+
+        # Inter-room check across opposite rays within +/-30 deg of principal normal
+        n_ang = math.degrees(math.atan2(normal[1], normal[0]))
+        diff_rooms_opposite = False
+        for off in (-30, -15, 0, 15, 30):
+            rad = math.radians(n_ang + off)
+            dx, dy = math.cos(rad), math.sin(rad)
+            p_c = {_sample_grid(nav_clean, mx + d * dx, my + d * dy) for d in (0.6, 1.0, 1.4)} - {0}
+            n_c = {_sample_grid(nav_clean, mx - d * dx, my - d * dy) for d in (0.6, 1.0, 1.4)} - {0}
+            if p_c and n_c and not (p_c & n_c):
+                diff_rooms_opposite = True
+                break
+
+        normal_perp_to_u = abs(float(normal[0] * ux + normal[1] * uy)) < 0.45
+        if diff_rooms_opposite and (opp_hits >= 3 or v_norm < 0.35 or normal_perp_to_u):
+            return True, "PASSAGE_2ROOM", (mx, my)
+
+        # Same-room two-sided passage:
+        # (1) Reject any SKUD-locked same-room door UNLESS it is on the sole public event route to WC-2!
+        if soft_skud_tree is not None and float(soft_skud_tree.query(pts)[0].min()) <= 0.45:
+            on_wc2_route = wc2_path_tree is not None and float(wc2_path_tree.query([mx, my])[0]) <= 2.0
+            if not on_wc2_route:
+                return False, "SKUD_LOCKED_PASSAGE", (mx, my)
+
+        # (2) Also require deep walkable clearance (3.5..6.5m) on BOTH sides of normal
+        # so doors opening into thin clipped masked-island slivers (Island 1 / Inner Curved Atrium) are removed!
+        if opp_hits >= 3 and v_norm < 0.50 and ((n_pos and n_neg) or v_norm < 0.35):
+            pos_deep = sum(_sample_grid(nav_clean, mx + d * normal[0], my + d * normal[1]) > 0 for d in (3.5, 4.5, 5.5, 6.5))
+            neg_deep = sum(_sample_grid(nav_clean, mx - d * normal[0], my - d * normal[1]) > 0 for d in (3.5, 4.5, 5.5, 6.5))
+            if min(pos_deep, neg_deep) >= 1:
+                return True, "PASSAGE_2SIDE", (mx, my)
+            return False, "SLIVER_DEADEND", (mx, my)
+
+        return False, "DEADEND_MASKED", (mx, my)
+
+    kept_door_clusters: List[Tuple[List[int], str, Tuple[float, float]]] = []
+    removed_door_clusters: List[Tuple[List[int], str, Tuple[float, float]]] = []
+    kept_by_reason: Dict[str, int] = {}
+    for g in door_clusters:
+        keep_ok, reason, center_pt = _classify_door_cluster(cand_doors[g])
+        if keep_ok:
+            kept_door_clusters.append((g, reason, center_pt))
+            kept_by_reason[reason] = kept_by_reason.get(reason, 0) + 1
+        else:
+            removed_door_clusters.append((g, reason, center_pt))
+
+    kept_doors = np.vstack([cand_doors[g] for g, _, _ in kept_door_clusters]) if kept_door_clusters else np.zeros((0, 2, 2), dtype="<f4")
+    removed_doors = np.vstack([cand_doors[g] for g, _, _ in removed_door_clusters]) if removed_door_clusters else np.zeros((0, 2, 2), dtype="<f4")
+
+    # Seal wall gaps left behind removed dead-end doors with thin 0.35m wall quads snapped flush to wall_xy jambs
+    door_seal_lines: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    for g, reason, (mx, my) in removed_door_clusters:
+        if reason in ("WC_CUBICLE", "SLIVER", "FLOATING"):
+            continue
+        pts = cand_doors[g].reshape(-1, 2)
+        dists, w_idxs = w_vert_tree.query(pts)
+
+        rad_u = 5.0 if reason in ("SLIVER_DEADEND", "SKUD_LOCKED_PASSAGE") else 2.2
+        c0 = int(math.floor((mx + cx - x0) / res))
+        r0 = int(math.floor((y1 - (my + cy)) / res))
+        dr = int(math.ceil(rad_u / res))
+        r_lo, r_hi = max(0, r0 - dr), min(rows, r0 + dr + 1)
+        c_lo, c_hi = max(0, c0 - dr), min(cols, c0 + dr + 1)
+        sub_lx = LX[r_lo:r_hi, c_lo:c_hi]
+        sub_ly = LY[r_lo:r_hi, c_lo:c_hi]
+        sub_nc = nav_clean[r_lo:r_hi, c_lo:c_hi]
+        wm = ((sub_lx - mx) ** 2 + (sub_ly - my) ** 2 <= rad_u ** 2) & (sub_nc > 0)
+        ux, uy, vn_l = 0.0, 0.0, 0.0
+        if np.any(wm):
+            vx, vy = float((sub_lx[wm] - mx).mean()), float((sub_ly[wm] - my).mean())
+            vn_l = math.hypot(vx, vy)
+            if vn_l > 0.20:
+                ux, uy = vx / vn_l, vy / vn_l
+
+        best_pair: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        best_span = 0.0
+        for j_tol in (0.22, 0.45, 0.65):
+            mask_j = dists <= j_tol
+            if int(mask_j.sum()) < 2:
+                continue
+            w_cand = np.unique(kept_w_verts[w_idxs[mask_j]], axis=0)
+            if len(w_cand) < 2:
+                continue
+            for i in range(len(w_cand)):
+                for j in range(i + 1, len(w_cand)):
+                    v = w_cand[j] - w_cand[i]
+                    L = float(np.hypot(v[0], v[1]))
+                    if L < 0.60 or L > 3.60:
+                        continue
+                    if vn_l > 0.25 and abs(float((v[0] * ux + v[1] * uy) / L)) > 0.40:
+                        continue
+                    samples = np.array([w_cand[i] + t * v for t in (0.3, 0.5, 0.7)])
+                    sd, _ = w_cent_tree.query(samples)
+                    if float(sd.max()) < 0.32:
+                        continue
+                    if L > best_span:
+                        best_span = L
+                        best_pair = (w_cand[i], w_cand[j])
+            if best_pair is not None:
+                break
+
+        if best_pair is not None:
+            p0_w, p1_w = best_pair
+            u_seg = (p1_w - p0_w) / best_span
+            p0_e = (float(p0_w[0] - 0.06 * u_seg[0]), float(p0_w[1] - 0.06 * u_seg[1]))
+            p1_e = (float(p1_w[0] + 0.06 * u_seg[0]), float(p1_w[1] + 0.06 * u_seg[1]))
+            qv, qi = make_wall_quad(p0_e, p1_e, thickness=0.35)
+            wall_verts_parts.append(qv)
+            wall_idx_parts.append(qi + np.uint32(w_v_off))
+            w_v_off += len(qv)
+            door_seal_lines.append((p0_e, p1_e))
+
+    wall_xy = np.vstack(wall_verts_parts).astype("<f4")
+    wall_idx = np.concatenate(wall_idx_parts).astype("<u4")
+
+    # Add crisp carved doorway lines (9 openings)
+    new_door_segs = []
+    for dw in CARVED_DOORWAYS:
+        xa, xb, ya, yb = dw["box"]
+        if dw["axis"] == "x":
+            xm = 0.5 * (xa + xb)
+            new_door_segs.append([[xm, ya], [xm, yb]])
+        else:
+            ym = 0.5 * (ya + yb)
+            new_door_segs.append([[xa, ym], [xb, ym]])
+    carved_door_arr = np.array(new_door_segs, dtype="<f4")
+    door_xy = np.vstack([kept_doors, carved_door_arr]).reshape(-1, 2).astype("<f4")
+
+    door_qa_stats: Dict[str, Any] = {
+        "before_src_segs": before_src_segs,
+        "before_total_segs": before_src_segs + len(carved_door_arr),
+        "after_src_segs": int(len(kept_doors)),
+        "after_total_segs": int(len(door_xy) // 2),
+        "removed_src_segs": int(len(removed_doors)),
+        "removed_pct": 100.0 * len(removed_doors) / max(1, before_src_segs + len(carved_door_arr)),
+        "carved_segs": int(len(carved_door_arr)),
+        "total_clusters": len(door_clusters),
+        "kept_clusters": len(kept_door_clusters),
+        "removed_clusters": len(removed_door_clusters),
+        "kept_by_reason": kept_by_reason,
+        "wall_gaps_sealed": len(door_seal_lines),
+    }
+    print(
+        f"      Door filter BEFORE vs AFTER: "
+        f"{door_qa_stats['before_total_segs']} -> {door_qa_stats['after_total_segs']} segs "
+        f"(-{door_qa_stats['removed_src_segs']} dead-end segs, -{door_qa_stats['removed_pct']:.1f}%)"
+    )
+    print(
+        f"      Door clusters: total={door_qa_stats['total_clusters']} | "
+        f"kept={door_qa_stats['kept_clusters']} {kept_by_reason} (+{len(carved_door_arr)} carved) | "
+        f"removed={door_qa_stats['removed_clusters']} | wall_gaps_sealed={door_qa_stats['wall_gaps_sealed']}"
+    )
 
     # Filter furn_xy strictly to Зал «Атом» amphitheater seats inside nav_clean == 1165
     src_furn = bin_src["furn_xy"].reshape(-1, 2, 2)
@@ -1840,7 +2377,7 @@ def main() -> None:
             "width": st["width"],
         })
 
-    # Sanitized Floor-2 doors (ONLY doors connecting >= 2 kept rooms, zero SKUD!) + 8 carved doorways
+    # Sanitized Floor-2 doors (ONLY genuinely passable doors connecting >= 2 kept rooms in nav_clean, zero SKUD!) + 9 carved doorways
     kept_set = set(KEPT_ROOMS.keys())
     places_doors: List[Dict[str, Any]] = []
     for d in places_src["doors"]:
@@ -1850,17 +2387,25 @@ def main() -> None:
         if len(adj) < 2:
             continue
         dlx, dly = d["x"] - cx, d["y"] - cy
-        # Verify door is near kept walkable space
         dc = int(np.clip(math.floor((d["x"] - x0) / res), 0, cols - 1))
         dr = int(np.clip(math.floor((y1 - d["y"]) / res), 0, rows - 1))
         if not near_door_mask[dr, dc]:
+            continue
+        # Reject hard-locked SKUD doors (electrical rooms / key-only service doors) from places.json too!
+        if hard_skud_tree is not None and float(hard_skud_tree.query([dlx, dly])[0]) <= 1.2:
+            continue
+        # Ensure >= 2 distinct kept rooms are ACTUALLY walkable in nav_clean within 2.0m (filters clipped dead-ends)
+        rad_d = int(math.ceil(2.0 / res))
+        sub_d = nav_clean[max(0, dr - rad_d) : min(rows, dr + rad_d + 1), max(0, dc - rad_d) : min(cols, dc + rad_d + 1)]
+        present_rids = [int(v) for v in np.unique(sub_d) if v > 0]
+        if len(present_rids) < 2 or float((sub_d > 0).mean()) < 0.40:
             continue
         places_doors.append({
             "id": int(d["id"]),
             "floor": 2,
             "x": round(float(d["x"]), 2),
             "y": round(float(d["y"]), 2),
-            "rooms": adj,
+            "rooms": sorted(present_rids),
             "ext": False,
             "size": round(float(d.get("size", 1.5)), 2),
             "access": 0,
@@ -2027,21 +2572,36 @@ def main() -> None:
         OUT_DIR / "biotech-floor2-overlay-qa.png",
         nav_src, nav_clean, grid, meta_src["center"], pois, qa_routes,
     )
+    render_doors_qa_png(
+        OUT_DIR / "biotech-floor2-doors-qa.png",
+        room_xy, room_idx, room_rgb, wall_xy, wall_idx, escalator_segs,
+        kept_doors, carved_door_arr, removed_doors, door_seal_lines, door_qa_stats,
+    )
 
     # -------------------------------------------------------------------------
     # [8/8] Comprehensive Self-Check Suite
     # -------------------------------------------------------------------------
-    print("[8/8] Running automated self-checks (binary contract, reachability, privacy/sanitization)...")
+    print("[8/8] Running automated self-checks (binary contract, 102/102 shortest paths, privacy/sanitization)...")
 
     # 8a. Verify all required files exist
     required_files = [
         "floor2.bin", "nav2.u16", "nav2.u16.gz", "meta.json", "places.json",
         "event-map.json", "biotech-floor2-fused.svg", "biotech-floor2-fused.png",
-        "biotech-floor2-overlay-qa.png", "stairs.json", "walked.json",
+        "biotech-floor2-overlay-qa.png", "biotech-floor2-doors-qa.png", "stairs.json", "walked.json",
     ]
     for fn in required_files:
         fp = OUT_DIR / fn
         assert fp.exists() and fp.stat().st_size > 0, f"Missing or empty output file: {fp}"
+
+    # 8a-2. Verify ALL 102/102 8-connected shortest paths (51 POIs x 2 entrances) with 0 masked-zone intrusions!
+    all_poi_rcs = [tuple(p["grid"]) for p in pois]
+    reach_1, intr_1 = dijkstra_verify_all_paths(nav_clean, tuple(poi_by_id["entrance_1"]["grid"]), all_poi_rcs, res)
+    reach_2, intr_2 = dijkstra_verify_all_paths(nav_clean, tuple(poi_by_id["entrance_2"]["grid"]), all_poi_rcs, res)
+    total_verified_paths = reach_1 + reach_2
+    total_intrusions = intr_1 + intr_2
+    assert reach_1 == len(pois) and reach_2 == len(pois), f"Path verification failed: e1={reach_1}/{len(pois)}, e2={reach_2}/{len(pois)}"
+    assert total_intrusions == 0, f"Found {total_intrusions} masked-zone intrusions across 102 paths!"
+    print(f"      Shortest-path QA: {len(pois)}/{len(pois)} POIs reachable, {total_verified_paths}/{len(pois)*2} A*/Dijkstra paths verified, {total_intrusions} intrusions")
 
     # 8b. Verify nav2.u16 and nav2.u16.gz match byte-for-byte
     raw_u16 = (OUT_DIR / "nav2.u16").read_bytes()
@@ -2118,6 +2678,7 @@ def main() -> None:
     print(f"  Masked Floor-2 rooms : {masked_rooms_count} (out of {total_src_rooms})")
     print(f"  Total Biotech POIs   : {len(pois)}")
     print(f"  NW doorways carved   : {len(CARVED_DOORWAYS)}")
+    print(f"  Doors BEFORE -> AFTER: {door_qa_stats['before_total_segs']} -> {door_qa_stats['after_total_segs']} segs ({door_qa_stats['kept_clusters']} kept / {door_qa_stats['removed_clusters']} removed clusters, {door_qa_stats['wall_gaps_sealed']} wall gaps sealed)")
 
 
 if __name__ == "__main__":

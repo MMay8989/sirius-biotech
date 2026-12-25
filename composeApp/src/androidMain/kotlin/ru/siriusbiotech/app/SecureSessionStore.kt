@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.net.URL
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -18,18 +19,26 @@ data class StoredSession(
     val refreshToken: String = "",
     val userId: String = "",
     val sessionJson: String = "",
+    val boundBaseUrl: String = "",
 )
 
 /**
  * Hardware-backed session store using AndroidKeyStore AES-256-GCM.
  *
  * Features:
- * - Encrypts auth token, refresh token, user ID, and session snapshot JSON in [PREFS_NAME].
+ * - Encrypts auth token, refresh token, user ID, session snapshot JSON, and bound API base URL
+ *   in [PREFS_NAME] (BT-I-006 / BT-I-007).
+ * - Enforces URL-bound session isolation: if the configured server base URL changes or does not
+ *   match [KEY_BOUND_BASE_URL], the stored session is immediately cleared so a Bearer token can
+ *   never be sent to a different server.
  * - Transparently migrates legacy plaintext SharedPreferences credentials on first access
  *   and removes the plaintext copy once encrypted storage succeeds.
  * - Gracefully falls back on broken/unavailable OEM KeyStore implementations without crashing.
  */
-class SecureSessionStore(context: Context) {
+class SecureSessionStore @JvmOverloads constructor(
+    context: Context,
+    defaultBoundBaseUrl: String? = null,
+) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -40,26 +49,97 @@ class SecureSessionStore(context: Context) {
     private var keystoreAvailable: Boolean = true
 
     init {
-        migrateFromLegacyPrefs()
+        migrateFromLegacyPrefs(defaultBoundBaseUrl = defaultBoundBaseUrl)
     }
 
     fun isHardwareKeystoreActive(): Boolean = keystoreAvailable
 
     fun hasSession(): Boolean = !getAccessToken().isNullOrBlank()
 
-    fun saveAccessToken(token: String) {
+    fun hasSessionFor(baseUrl: String): Boolean = !getAccessTokenForBaseUrl(baseUrl).isNullOrBlank()
+
+    @JvmOverloads
+    fun saveAccessToken(token: String, boundBaseUrl: String? = null) {
         synchronized(lock) {
             val clean = token.trim()
+            val editor = prefs.edit()
             if (clean.isEmpty()) {
-                prefs.edit().remove(KEY_ACCESS_TOKEN).apply()
+                editor.remove(KEY_ACCESS_TOKEN)
+                editor.remove(KEY_BOUND_BASE_URL)
             } else {
-                prefs.edit().putString(KEY_ACCESS_TOKEN, encryptValue(clean)).apply()
+                editor.putString(KEY_ACCESS_TOKEN, encryptValue(clean))
+                if (boundBaseUrl != null) {
+                    val normalizedUrl = normalizeBaseUrlForBinding(boundBaseUrl)
+                    if (normalizedUrl.isEmpty()) {
+                        editor.remove(KEY_BOUND_BASE_URL)
+                    } else {
+                        editor.putString(KEY_BOUND_BASE_URL, encryptValue(normalizedUrl))
+                    }
+                }
             }
+            editor.apply()
         }
     }
 
     fun getAccessToken(): String? = synchronized(lock) {
         readDecrypted(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveBoundBaseUrl(baseUrl: String?) {
+        synchronized(lock) {
+            val normalized = normalizeBaseUrlForBinding(baseUrl)
+            if (normalized.isEmpty()) {
+                prefs.edit().remove(KEY_BOUND_BASE_URL).apply()
+            } else {
+                prefs.edit().putString(KEY_BOUND_BASE_URL, encryptValue(normalized)).apply()
+            }
+        }
+    }
+
+    fun getBoundBaseUrl(): String? = synchronized(lock) {
+        readDecrypted(KEY_BOUND_BASE_URL)?.let(::normalizeBaseUrlForBinding)?.takeIf { it.isNotBlank() }
+    }
+
+    fun isBoundTo(baseUrl: String): Boolean = synchronized(lock) {
+        val expected = normalizeBaseUrlForBinding(baseUrl)
+        if (expected.isEmpty()) return@synchronized false
+        val bound = normalizeBaseUrlForBinding(readDecrypted(KEY_BOUND_BASE_URL))
+        bound.isNotEmpty() && bound == expected
+    }
+
+    /**
+     * Returns the stored access token ONLY when it is explicitly bound to [baseUrl].
+     * If a token exists with a missing or mismatched bound URL, clears the entire stored
+     * session immediately so a Bearer token can never be sent to another server (BT-I-006).
+     */
+    fun getAccessTokenForBaseUrl(baseUrl: String): String? = synchronized(lock) {
+        val token = readDecrypted(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() } ?: return@synchronized null
+        val expected = normalizeBaseUrlForBinding(baseUrl)
+        val bound = normalizeBaseUrlForBinding(readDecrypted(KEY_BOUND_BASE_URL))
+        if (expected.isEmpty() || bound.isEmpty() || bound != expected) {
+            clearLocked()
+            return@synchronized null
+        }
+        token
+    }
+
+    /**
+     * Checks whether any stored session matches [baseUrl]. If a session exists and its
+     * bound URL is missing or differs from [baseUrl], clears the session immediately.
+     *
+     * @return true if a mismatched/unbound session was cleared.
+     */
+    fun clearIfBaseUrlMismatch(baseUrl: String): Boolean = synchronized(lock) {
+        val hasToken = !readDecrypted(KEY_ACCESS_TOKEN).isNullOrBlank()
+        val hasBound = !readDecrypted(KEY_BOUND_BASE_URL).isNullOrBlank()
+        if (!hasToken && !hasBound) return@synchronized false
+        val expected = normalizeBaseUrlForBinding(baseUrl)
+        val bound = normalizeBaseUrlForBinding(readDecrypted(KEY_BOUND_BASE_URL))
+        if (expected.isEmpty() || bound.isEmpty() || bound != expected) {
+            clearLocked()
+            return@synchronized true
+        }
+        false
     }
 
     fun saveRefreshToken(refreshToken: String?) {
@@ -134,6 +214,12 @@ class SecureSessionStore(context: Context) {
             } else {
                 editor.putString(KEY_SESSION_JSON, encryptValue(json))
             }
+            val boundUrl = normalizeBaseUrlForBinding(session.boundBaseUrl)
+            if (boundUrl.isEmpty() || token.isEmpty()) {
+                editor.remove(KEY_BOUND_BASE_URL)
+            } else {
+                editor.putString(KEY_BOUND_BASE_URL, encryptValue(boundUrl))
+            }
             editor.apply()
         }
     }
@@ -145,6 +231,18 @@ class SecureSessionStore(context: Context) {
             refreshToken = readDecrypted(KEY_REFRESH_TOKEN).orEmpty(),
             userId = readDecrypted(KEY_USER_ID).orEmpty(),
             sessionJson = readDecrypted(KEY_SESSION_JSON).orEmpty(),
+            boundBaseUrl = normalizeBaseUrlForBinding(readDecrypted(KEY_BOUND_BASE_URL)),
+        )
+    }
+
+    fun readSessionForBaseUrl(baseUrl: String): StoredSession? = synchronized(lock) {
+        val token = getAccessTokenForBaseUrl(baseUrl) ?: return@synchronized null
+        StoredSession(
+            accessToken = token,
+            refreshToken = readDecrypted(KEY_REFRESH_TOKEN).orEmpty(),
+            userId = readDecrypted(KEY_USER_ID).orEmpty(),
+            sessionJson = readDecrypted(KEY_SESSION_JSON).orEmpty(),
+            boundBaseUrl = normalizeBaseUrlForBinding(readDecrypted(KEY_BOUND_BASE_URL)),
         )
     }
 
@@ -154,11 +252,13 @@ class SecureSessionStore(context: Context) {
      *
      * @return true if a legacy credential was migrated.
      */
+    @JvmOverloads
     fun migrateFromLegacyPrefs(
         legacyPrefsName: String = LEGACY_PREFS_NAME,
         legacyTokenKey: String = LEGACY_TOKEN_KEY,
         legacyRefreshKey: String? = null,
         legacySessionJsonKey: String? = null,
+        defaultBoundBaseUrl: String? = null,
     ): Boolean = synchronized(lock) {
         runCatching {
             val legacyPrefs = appContext.getSharedPreferences(legacyPrefsName, Context.MODE_PRIVATE)
@@ -181,6 +281,10 @@ class SecureSessionStore(context: Context) {
                 if (legacySessionJson.isNotEmpty()) {
                     editor.putString(KEY_SESSION_JSON, encryptValue(legacySessionJson))
                 }
+                val normalizedBound = normalizeBaseUrlForBinding(defaultBoundBaseUrl)
+                if (normalizedBound.isNotEmpty()) {
+                    editor.putString(KEY_BOUND_BASE_URL, encryptValue(normalizedBound))
+                }
                 if (editor.commit()) {
                     migrated = true
                 }
@@ -199,21 +303,26 @@ class SecureSessionStore(context: Context) {
 
     fun clear() {
         synchronized(lock) {
-            runCatching {
-                prefs.edit()
-                    .remove(KEY_ACCESS_TOKEN)
-                    .remove(KEY_REFRESH_TOKEN)
-                    .remove(KEY_USER_ID)
-                    .remove(KEY_SESSION_JSON)
-                    .apply()
-            }
-            // Ensure no stale plaintext token remains in legacy prefs either.
-            runCatching {
-                appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .remove(LEGACY_TOKEN_KEY)
-                    .apply()
-            }
+            clearLocked()
+        }
+    }
+
+    private fun clearLocked() {
+        runCatching {
+            prefs.edit()
+                .remove(KEY_ACCESS_TOKEN)
+                .remove(KEY_REFRESH_TOKEN)
+                .remove(KEY_USER_ID)
+                .remove(KEY_SESSION_JSON)
+                .remove(KEY_BOUND_BASE_URL)
+                .apply()
+        }
+        // Ensure no stale plaintext token remains in legacy prefs either.
+        runCatching {
+            appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(LEGACY_TOKEN_KEY)
+                .apply()
         }
     }
 
@@ -405,6 +514,24 @@ class SecureSessionStore(context: Context) {
         private const val KEY_REFRESH_TOKEN = "enc_refresh_token"
         private const val KEY_USER_ID = "enc_user_id"
         private const val KEY_SESSION_JSON = "enc_session_json"
+        private const val KEY_BOUND_BASE_URL = "enc_bound_base_url"
         private const val KEY_FALLBACK_SALT = "fb_install_salt"
+
+        fun normalizeBaseUrlForBinding(raw: String?): String {
+            val trimmed = raw?.trim()?.trimEnd('/').orEmpty()
+            if (trimmed.isEmpty()) return ""
+            val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return ""
+            val scheme = parsed.protocol?.lowercase().orEmpty()
+            val host = parsed.host?.trim()?.lowercase().orEmpty()
+            if ((scheme != "https" && scheme != "http") || host.isEmpty()) return ""
+            val portPart = when {
+                parsed.port == -1 -> ""
+                scheme == "https" && parsed.port == 443 -> ""
+                scheme == "http" && parsed.port == 80 -> ""
+                else -> ":${parsed.port}"
+            }
+            val pathPart = parsed.path?.trimEnd('/').orEmpty()
+            return "$scheme://$host$portPart$pathPart"
+        }
     }
 }

@@ -23,16 +23,28 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import struct
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 try:
     import numpy as np  # type: ignore
 except ImportError:  # pragma: no cover
     np = None  # type: ignore
+
+try:
+    import onnxruntime as ort  # type: ignore
+except ImportError:  # pragma: no cover
+    ort = None  # type: ignore
+
+try:
+    from tokenizers import Tokenizer  # type: ignore
+except ImportError:  # pragma: no cover
+    Tokenizer = None  # type: ignore
 
 try:
     import lightgbm as lgb  # type: ignore
@@ -48,12 +60,17 @@ VECTOR_DIM = 128
 SBSV_MAGIC = b"SBSV"
 SBSV_VERSION = 1
 
+_MODELS_DIR = Path(__file__).resolve().parent / "models"
+DEFAULT_TAXONOMY_CHIPS_PATH = _MODELS_DIR / "taxonomy_chips_128d.bin"
+
 ENTITY_TYPE_TO_CODE: dict[str, int] = {
     "person_seek": 1,
     "person_offer": 2,
     "session": 3,
     "partner": 4,
     "news": 5,
+    "speaker": 6,
+    "taxonomy_chip": 7,
 }
 CODE_TO_ENTITY_TYPE: dict[int, str] = {v: k for k, v in ENTITY_TYPE_TO_CODE.items()}
 
@@ -671,11 +688,28 @@ def norm_company(company: str) -> str:
 # Controlled Vocabulary Extraction & Deterministic 128D INT8 Vectors
 # ---------------------------------------------------------------------------
 
+_SHORT_KW_REGEX_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _keyword_in_text(kw: str, low_text: str) -> bool:
+    """Match short acronyms/tokens (<=3 chars) on word boundaries to avoid substring false positives."""
+    stripped = kw.strip()
+    if not stripped:
+        return False
+    if len(stripped) <= 3:
+        pat = _SHORT_KW_REGEX_CACHE.get(stripped)
+        if pat is None:
+            pat = re.compile(rf"(?<![a-zа-я0-9]){re.escape(stripped)}(?![a-zа-я0-9])")
+            _SHORT_KW_REGEX_CACHE[stripped] = pat
+        return pat.search(low_text) is not None
+    return kw in low_text
+
+
 def extract_modalities(text: str, limit: int = 5) -> list[str]:
     low = " " + prepare_text(text).casefold() + " "
     scored: list[tuple[int, str]] = []
     for mod, kws in MODALITY_KEYWORDS.items():
-        hits = sum(1 for kw in kws if kw in low)
+        hits = sum(1 for kw in kws if _keyword_in_text(kw, low))
         if hits > 0:
             scored.append((hits, mod))
     scored.sort(key=lambda x: (-x[0], x[1]))
@@ -686,7 +720,7 @@ def extract_therapeutic_areas(text: str, limit: int = 5) -> list[str]:
     low = " " + prepare_text(text).casefold() + " "
     scored: list[tuple[int, str]] = []
     for ta, kws in TA_KEYWORDS.items():
-        hits = sum(1 for kw in kws if kw in low)
+        hits = sum(1 for kw in kws if _keyword_in_text(kw, low))
         if hits > 0:
             scored.append((hits, ta))
     scored.sort(key=lambda x: (-x[0], x[1]))
@@ -697,7 +731,7 @@ def extract_dev_stages(text: str) -> list[str]:
     low = " " + prepare_text(text).casefold() + " "
     found: list[str] = []
     for stage in DEV_STAGES:
-        if any(kw in low for kw in STAGE_KEYWORDS[stage]):
+        if any(_keyword_in_text(kw, low) for kw in STAGE_KEYWORDS[stage]):
             found.append(stage)
     return found
 
@@ -706,7 +740,7 @@ def extract_concepts(text: str) -> list[str]:
     low = " " + prepare_text(text).casefold() + " "
     found: list[str] = []
     for concept, kws in CONCEPT_PATTERNS.items():
-        if any(kw in low for kw in kws):
+        if any(_keyword_in_text(kw, low) for kw in kws):
             found.append(concept)
     return found
 
@@ -955,8 +989,686 @@ def _email_domain_persona_hint(email: str) -> str:
     return ""
 
 
+# ---------------------------------------------------------------------------
+# Zero-Shot Semantic Prototype Classification (taxonomy_chips_128d.bin)
+# ---------------------------------------------------------------------------
+
+# Mapping of all 28 A100-encoded `chip_*` prototypes -> canonical RecSys axes
+TAXONOMY_CHIP_TO_PROFILE: dict[str, dict[str, str]] = {
+    # Group 1: Biotherapeutic Platforms & Modalities (6)
+    "chip_gene_crispr": {"modality": "cell_gene_therapy", "stage": "discovery"},
+    "chip_cell_cart": {"modality": "cell_gene_therapy"},
+    "chip_mrna_oligo": {"modality": "rna_mrna_lnp"},
+    "chip_antibodies_adc": {"modality": "biologics_mab_adc"},
+    "chip_vaccines_immuno": {"modality": "biologics_mab_adc", "ta": "immunology"},
+    "chip_small_mol": {"modality": "small_molecules", "stage": "discovery"},
+    # Group 2: Delivery Systems & Formulation (4)
+    "chip_lnp_nano": {"modality": "rna_mrna_lnp"},
+    "chip_aav_vectors": {"modality": "cell_gene_therapy"},
+    "chip_cell_carriers": {"modality": "rna_mrna_lnp"},
+    "chip_formulation": {"modality": "biologics_mab_adc", "stage": "preclinical_ind"},
+    # Group 3: Therapeutic Areas & Diagnostics (5)
+    "chip_oncology": {"ta": "oncology"},
+    "chip_orphan": {"ta": "rare_orphan"},
+    "chip_infectious": {"ta": "metabolic_infectious"},
+    "chip_cns": {"ta": "cns_neuro"},
+    "chip_ivd_biomarkers": {"modality": "diagnostics_ai_bio"},
+    # Group 4: AI, Bioinformatics & Pharma Software (4)
+    "chip_ai_modeling": {"modality": "diagnostics_ai_bio"},
+    "chip_omics_bioinfo": {"modality": "diagnostics_ai_bio"},
+    "chip_pharma_sw_lims": {"modality": "diagnostics_ai_bio"},
+    "chip_biostat_rwe": {"modality": "diagnostics_ai_bio", "stage": "phase_1_2"},
+    # Group 5: Preclinical, Clinical, QC & Manufacturing (5)
+    "chip_preclinical_dmpk": {"modality": "gmp_cdmo_analytical", "stage": "preclinical_ind"},
+    "chip_clinical_cro": {"modality": "gmp_cdmo_analytical", "stage": "phase_1_2"},
+    "chip_bioanalytics_qc": {"modality": "gmp_cdmo_analytical"},
+    "chip_regulatory_ctd": {"modality": "gmp_cdmo_analytical", "stage": "phase_3_gmp"},
+    "chip_gmp_scaleup": {"modality": "gmp_cdmo_analytical", "stage": "phase_3_gmp"},
+    # Group 6: Deals, Partnerships & Careers (4)
+    "chip_vc_grants": {"intent_group": "investment", "persona_hint": "investor_vc"},
+    "chip_rd_pilots": {"intent_group": "rd_pilot"},
+    "chip_ip_transfer": {"intent_group": "tech_transfer"},
+    "chip_career_mentor": {"intent_group": "internship_mentorship", "persona_hint": "academia_talent"},
+}
+
+TAXONOMY_GOAL_TO_INTENT_GROUP: dict[str, str] = {
+    "goal_investment": "investment",
+    "goal_rd_pilot": "rd_pilot",
+    "goal_hiring": "hiring",
+    "goal_internship_mentorship": "internship_mentorship",
+    "goal_tech_transfer": "tech_transfer",
+    "goal_networking": "networking",
+}
+
+_CRO_CMC_CHIPS: frozenset[str] = frozenset({
+    "chip_preclinical_dmpk",
+    "chip_clinical_cro",
+    "chip_bioanalytics_qc",
+    "chip_regulatory_ctd",
+    "chip_gmp_scaleup",
+})
+
+_TAXONOMY_PROTOTYPES_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_SEMANTIC_ENCODER_CACHE: dict[tuple[str, str, int, int], Any] = {}
+_EMBED_TEXT_CACHE: dict[tuple[str, str], list[float] | None] = {}
+_EMBED_TEXT_CACHE_MAX = 512
+
+
+def _default_model_dir() -> Path:
+    env_dir = os.environ.get("RECSYS_MODEL_DIR", "").strip()
+    return Path(env_dir) if env_dir else _MODELS_DIR
+
+
+def clear_semantic_caches() -> None:
+    """Clear lazily loaded taxonomy prototype and semantic encoder caches."""
+    _TAXONOMY_PROTOTYPES_CACHE.clear()
+    _SEMANTIC_ENCODER_CACHE.clear()
+    _EMBED_TEXT_CACHE.clear()
+
+
+def _l2_normalize_vec(vec: Sequence[float]) -> list[float]:
+    if len(vec) != VECTOR_DIM:
+        return []
+    vals = [float(x) for x in vec]
+    norm = math.sqrt(sum(v * v for v in vals))
+    if norm <= 1e-12:
+        return []
+    inv = 1.0 / norm
+    return [v * inv for v in vals]
+
+
+def _coerce_vec_f32(vec: Sequence[float] | tuple[bytes, float] | None) -> list[float]:
+    """Accept a 128D float sequence or (vec_int8, scale) tuple and return unit 128D float list."""
+    if vec is None:
+        return []
+    if (
+        isinstance(vec, tuple)
+        and len(vec) == 2
+        and isinstance(vec[0], (bytes, bytearray, memoryview))
+    ):
+        try:
+            vec = dequantize_int8(bytes(vec[0]), float(vec[1]))
+        except Exception:
+            return []
+    if np is not None and isinstance(vec, np.ndarray):
+        arr = vec.reshape(-1)
+        if arr.shape[0] != VECTOR_DIM:
+            return []
+        norm = float(np.linalg.norm(arr))
+        if norm <= 1e-12:
+            return []
+        return [float(x) for x in (arr / norm).tolist()]
+    if not isinstance(vec, Sequence) or isinstance(vec, (str, bytes, bytearray)):
+        return []
+    return _l2_normalize_vec(vec)
+
+
+def _build_prototype_group(ids: list[str], vecs: list[list[float]]) -> dict[str, Any]:
+    if not ids:
+        return {
+            "ids": [],
+            "vecs": [],
+            "mean": [],
+            "centered": [],
+            "mat": None,
+            "mat_centered": None,
+            "mean_np": None,
+        }
+    n = float(len(vecs))
+    mean = [sum(v[d] for v in vecs) / n for d in range(VECTOR_DIM)]
+    centered: list[list[float]] = []
+    for v in vecs:
+        diff = [v[d] - mean[d] for d in range(VECTOR_DIM)]
+        dn = math.sqrt(sum(x * x for x in diff))
+        centered.append([x / dn for x in diff] if dn > 1e-12 else [0.0] * VECTOR_DIM)
+
+    mat = None
+    mat_centered = None
+    mean_np = None
+    if np is not None:
+        mat = np.asarray(vecs, dtype=np.float32)
+        mat_centered = np.asarray(centered, dtype=np.float32)
+        mean_np = np.asarray(mean, dtype=np.float32)
+
+    return {
+        "ids": ids,
+        "vecs": vecs,
+        "mean": mean,
+        "centered": centered,
+        "mat": mat,
+        "mat_centered": mat_centered,
+        "mean_np": mean_np,
+    }
+
+
+def load_taxonomy_chip_prototypes(path: str | Path | None = None) -> dict[str, Any] | None:
+    """Lazily load and cache 34 A100-encoded 128D INT8 taxonomy prototypes (`taxonomy_chips_128d.bin`).
+
+    Gracefully returns `None` (no-op) if the binary file is absent or unreadable.
+    """
+    target = Path(path) if path is not None else (_default_model_dir() / "taxonomy_chips_128d.bin")
+    try:
+        st = target.stat()
+    except OSError:
+        return None
+
+    cache_key = (str(target.resolve()), st.st_mtime_ns, st.st_size)
+    cached = _TAXONOMY_PROTOTYPES_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    try:
+        parsed = parse_sbsv_pack(target.read_bytes())
+    except Exception:
+        return None
+
+    chip_ids: list[str] = []
+    chip_vecs: list[list[float]] = []
+    goal_ids: list[str] = []
+    goal_vecs: list[list[float]] = []
+    vectors_by_id: dict[str, list[float]] = {}
+
+    for rec in parsed.get("records") or []:
+        eid = str(rec.get("entity_id") or "").strip()
+        if not eid:
+            continue
+        try:
+            vf = _l2_normalize_vec(dequantize_int8(rec["vec_int8"], rec["scale"]))
+        except Exception:
+            continue
+        if not vf:
+            continue
+        vectors_by_id[eid] = vf
+        if eid.startswith("goal_"):
+            goal_ids.append(eid)
+            goal_vecs.append(vf)
+        else:
+            chip_ids.append(eid)
+            chip_vecs.append(vf)
+
+    if not vectors_by_id:
+        return None
+
+    bundle = {
+        "path": str(target.resolve()),
+        "count": len(vectors_by_id),
+        "chip_ids": chip_ids,
+        "goal_ids": goal_ids,
+        "vectors_by_id": vectors_by_id,
+        "chips_group": _build_prototype_group(chip_ids, chip_vecs),
+        "goals_group": _build_prototype_group(goal_ids, goal_vecs),
+    }
+    _TAXONOMY_PROTOTYPES_CACHE[cache_key] = bundle
+    return bundle
+
+
+def _load_onnx_semantic_encoder(model_dir: Path) -> Any | None:
+    if ort is None or Tokenizer is None or np is None:
+        return None
+    onnx_path = model_dir / "model_int8.onnx"
+    tok_path = model_dir / "tokenizer.json"
+    try:
+        st_m = onnx_path.stat()
+        st_t = tok_path.stat()
+    except OSError:
+        return None
+
+    key = ("onnx", str(onnx_path.resolve()), st_m.st_mtime_ns ^ st_t.st_mtime_ns, st_m.st_size + st_t.st_size)
+    if key in _SEMANTIC_ENCODER_CACHE:
+        return _SEMANTIC_ENCODER_CACHE[key]
+
+    try:
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts.enable_mem_pattern = True
+        opts.enable_cpu_mem_arena = True
+        session = ort.InferenceSession(
+            str(onnx_path),
+            sess_options=opts,
+            providers=["CPUExecutionProvider"],
+        )
+        tokenizer = Tokenizer.from_file(str(tok_path))
+        tokenizer.no_padding()
+        tokenizer.enable_truncation(max_length=256)
+        input_names = {inp.name for inp in session.get_inputs()}
+        encoder = ("onnx", session, tokenizer, input_names)
+        _SEMANTIC_ENCODER_CACHE[key] = encoder
+        return encoder
+    except Exception:
+        return None
+
+
+def _load_m2v_semantic_encoder(model_dir: Path) -> Any | None:
+    m2v_path = model_dir / "biotech_m2v_int8.bin"
+    try:
+        st = m2v_path.stat()
+    except OSError:
+        return None
+
+    key = ("m2v", str(m2v_path.resolve()), st.st_mtime_ns, st.st_size)
+    if key in _SEMANTIC_ENCODER_CACHE:
+        return _SEMANTIC_ENCODER_CACHE[key]
+
+    try:
+        raw = m2v_path.read_bytes()
+        if len(raw) < 12 or raw[:4] != b"M2V1":
+            return None
+        # Detect 12-byte v1 header (<4sHHI + per-token <Hff) vs legacy 10-byte header (<4sHI + <Hf)
+        ver_or_dim, dim_v1, count_v1 = struct.unpack_from("<HHI", raw, 4)
+        vocab: dict[str, tuple[float, list[float]]] = {}
+        if ver_or_dim == 1 and dim_v1 == VECTOR_DIM and count_v1 > 0:
+            offset = 12
+            for _ in range(count_v1):
+                if offset + 10 > len(raw):
+                    break
+                tlen, sif_w, scale = struct.unpack_from("<Hff", raw, offset)
+                offset += 10
+                tok = raw[offset:offset + tlen].decode("utf-8", errors="ignore")
+                offset += tlen
+                if offset + dim_v1 > len(raw):
+                    break
+                q = struct.unpack_from(f"<{dim_v1}b", raw, offset)
+                offset += dim_v1
+                if tok:
+                    vocab[tok] = (float(sif_w), [v * float(scale) for v in q])
+        else:
+            dim_v0, count_v0 = struct.unpack_from("<HI", raw, 4)
+            if dim_v0 != VECTOR_DIM or count_v0 <= 0:
+                return None
+            offset = 10
+            for _ in range(count_v0):
+                if offset + 2 > len(raw):
+                    break
+                (tlen,) = struct.unpack_from("<H", raw, offset)
+                offset += 2
+                tok = raw[offset:offset + tlen].decode("utf-8", errors="ignore")
+                offset += tlen
+                if offset + 4 + dim_v0 > len(raw):
+                    break
+                (scale,) = struct.unpack_from("<f", raw, offset)
+                offset += 4
+                q = struct.unpack_from(f"<{dim_v0}b", raw, offset)
+                offset += dim_v0
+                if tok:
+                    vocab[tok] = (1.0, [v * float(scale) for v in q])
+        if not vocab:
+            return None
+        encoder = ("m2v", vocab)
+        _SEMANTIC_ENCODER_CACHE[key] = encoder
+        return encoder
+    except Exception:
+        return None
+
+
+def embed_text_128d(
+    text: str,
+    *,
+    prefix: str = "passage",
+    model_dir: str | Path | None = None,
+) -> list[float] | None:
+    """Encode text into the fine-tuned A100 128D semantic space (ONNX INT8 -> Model2Vec INT8).
+
+    Returns an L2-normalized 128D float list aligned with `taxonomy_chips_128d.bin`,
+    or `None` gracefully when neither semantic model artifact is present.
+    """
+    clean = prepare_text(text, strip_hobbies=True, remove_pii=True)
+    if not clean:
+        return None
+    if prefix and not clean.lower().startswith(("query:", "passage:")):
+        model_input = f"{prefix}: {clean}"
+    else:
+        model_input = clean
+
+    mdir = Path(model_dir) if model_dir is not None else _default_model_dir()
+    mdir_key = str(mdir.resolve()) if mdir.exists() else str(mdir)
+    cache_key = (mdir_key, model_input)
+    if cache_key in _EMBED_TEXT_CACHE:
+        cached_vec = _EMBED_TEXT_CACHE[cache_key]
+        return list(cached_vec) if cached_vec is not None else None
+
+    result: list[float] | None = None
+    onnx_enc = _load_onnx_semantic_encoder(mdir)
+    if onnx_enc is not None:
+        _, session, tokenizer, input_names = onnx_enc
+        try:
+            enc = tokenizer.encode(model_input)
+            input_ids = np.asarray([enc.ids], dtype=np.int64)
+            attention_mask = np.asarray([enc.attention_mask], dtype=np.int64)
+            feeds: dict[str, Any] = {}
+            if "input_ids" in input_names:
+                feeds["input_ids"] = input_ids
+            if "attention_mask" in input_names:
+                feeds["attention_mask"] = attention_mask
+            if "token_type_ids" in input_names:
+                feeds["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
+            arr = np.asarray(session.run(None, feeds)[0], dtype=np.float32)
+            if arr.ndim == 3:
+                mask = attention_mask[..., None].astype(np.float32)
+                arr = (arr * mask).sum(axis=1) / np.maximum(mask.sum(axis=1), 1e-6)
+            row = arr[0]
+            if row.shape[0] >= VECTOR_DIM:
+                sub = row[:VECTOR_DIM]
+            else:
+                sub = np.pad(row, (0, VECTOR_DIM - row.shape[0]))
+            norm = float(np.linalg.norm(sub))
+            if norm > 1e-12:
+                result = [float(x) for x in (sub / norm).tolist()]
+        except Exception:
+            result = None
+
+    if result is None:
+        m2v_enc = _load_m2v_semantic_encoder(mdir)
+        if m2v_enc is not None:
+            _, vocab = m2v_enc
+            low = clean.casefold()
+            raw_tokens = re.findall(r"[a-zа-я0-9_\-=]+", low)
+            toks: list[str] = []
+            for tok in raw_tokens:
+                toks.append(tok)
+                if len(tok) >= 6 and "=" not in tok:
+                    toks.append(tok[:5])
+            acc = [0.0] * VECTOR_DIM
+            hits = 0
+            for tok in toks:
+                entry = vocab.get(tok)
+                if entry is None:
+                    continue
+                sif_w, qvec = entry
+                for i in range(VECTOR_DIM):
+                    acc[i] += sif_w * qvec[i]
+                hits += 1
+            if hits > 0:
+                norm = math.sqrt(sum(v * v for v in acc))
+                if norm > 1e-12:
+                    result = [v / norm for v in acc]
+
+    if len(_EMBED_TEXT_CACHE) >= _EMBED_TEXT_CACHE_MAX:
+        _EMBED_TEXT_CACHE.clear()
+    _EMBED_TEXT_CACHE[cache_key] = list(result) if result is not None else None
+    return result
+
+
+def _score_prototype_group(
+    v_unit: list[float],
+    group: Mapping[str, Any],
+    *,
+    top_k: int,
+    min_cos: float,
+    min_cent: float = 0.05,
+    rel_cent_ratio: float = 0.45,
+) -> list[tuple[str, float, float, float]]:
+    """Score unit 128D vector against a prototype group using raw-cos gating + centered-cos ranking."""
+    ids: list[str] = group["ids"]
+    if not ids or top_k <= 0:
+        return []
+
+    if np is not None and group["mat"] is not None:
+        v_np = np.asarray(v_unit, dtype=np.float32)
+        raw_sims = (group["mat"] @ v_np).tolist()
+        vc = v_np - group["mean_np"]
+        vc_norm = float(np.linalg.norm(vc))
+        if vc_norm > 1e-6:
+            cent_sims = (group["mat_centered"] @ (vc / vc_norm)).tolist()
+            has_center_signal = True
+        else:
+            cent_sims = [0.0] * len(ids)
+            has_center_signal = False
+    else:
+        vecs: list[list[float]] = group["vecs"]
+        mean: list[float] = group["mean"]
+        centered: list[list[float]] = group["centered"]
+        raw_sims = [sum(a * b for a, b in zip(v_unit, pv)) for pv in vecs]
+        vc_list = [v_unit[d] - mean[d] for d in range(VECTOR_DIM)]
+        vc_norm = math.sqrt(sum(x * x for x in vc_list))
+        if vc_norm > 1e-6:
+            vc_unit = [x / vc_norm for x in vc_list]
+            cent_sims = [sum(a * b for a, b in zip(vc_unit, cv)) for cv in centered]
+            has_center_signal = True
+        else:
+            cent_sims = [0.0] * len(ids)
+            has_center_signal = False
+
+    passing: list[tuple[str, float, float, float]] = []
+    for pid, rc, cc in zip(ids, raw_sims, cent_sims):
+        raw_c = float(rc)
+        if raw_c < min_cos:
+            continue
+        cent_c = float(cc)
+        # Centered cosine removes embedding-cone hubness while raw_cos breaks ties
+        rank_score = cent_c if has_center_signal else raw_c
+        passing.append((pid, raw_c, cent_c, rank_score))
+
+    if not passing:
+        return []
+
+    passing.sort(key=lambda x: (-x[3], -x[1], x[0]))
+    if has_center_signal:
+        top_cent = passing[0][2]
+        if top_cent < min_cent:
+            return []
+        cutoff = max(min_cent, top_cent * rel_cent_ratio)
+        filtered = [row for row in passing if row[2] >= cutoff]
+        return filtered[:top_k]
+    return passing[:1]
+
+
+def _map_intent_groups_for_persona(
+    intent_groups: Sequence[str],
+    persona: str,
+) -> tuple[list[str], list[str]]:
+    """Map high-level semantic goal groups to directional (seeking, offering) intents."""
+    seeking: list[str] = []
+    offering: list[str] = []
+
+    def _add(lst: list[str], item: str) -> None:
+        if item and item not in lst:
+            lst.append(item)
+
+    p = persona or "biotech_startup"
+    for grp in intent_groups:
+        if grp == "investment":
+            if p == "investor_vc":
+                _add(seeking, "deal_flow")
+                _add(offering, "deal_flow")
+            elif p == "pharma_bd":
+                _add(seeking, "in_licensing")
+                _add(offering, "in_licensing")
+            elif p == "academia_talent":
+                _add(seeking, "sponsored_research")
+                _add(offering, "ip_licensing")
+            else:
+                _add(seeking, "fundraising")
+                _add(offering, "out_licensing")
+        elif grp == "rd_pilot":
+            if p == "pharma_bd":
+                for it in ("in_licensing", "pilot_partner", "co_development"):
+                    _add(seeking, it)
+                    _add(offering, it)
+            elif p == "cro_cdmo":
+                _add(seeking, "contract_services")
+                _add(offering, "contract_services")
+            elif p == "academia_talent":
+                _add(seeking, "rd_collaboration")
+                _add(offering, "rd_collaboration")
+            elif p == "investor_vc":
+                _add(seeking, "deal_flow")
+                _add(offering, "deal_flow")
+            else:
+                _add(seeking, "out_licensing")
+                _add(seeking, "pilot_deployment")
+                _add(offering, "out_licensing")
+                _add(offering, "pilot_deployment")
+        elif grp == "hiring":
+            if p == "academia_talent":
+                _add(seeking, "job_mentorship")
+                _add(offering, "job_mentorship")
+            else:
+                _add(seeking, "hiring")
+                _add(offering, "hiring")
+        elif grp == "internship_mentorship":
+            if p == "academia_talent":
+                _add(seeking, "job_mentorship")
+                _add(offering, "job_mentorship")
+            else:
+                _add(seeking, "mentorship_offer")
+                _add(offering, "mentorship_offer")
+        elif grp == "tech_transfer":
+            if p == "pharma_bd":
+                _add(seeking, "in_licensing")
+                _add(offering, "in_licensing")
+            elif p == "investor_vc":
+                _add(seeking, "deal_flow")
+                _add(offering, "deal_flow")
+            elif p == "academia_talent":
+                _add(seeking, "ip_licensing")
+                _add(seeking, "rd_collaboration")
+                _add(offering, "ip_licensing")
+                _add(offering, "rd_collaboration")
+            else:
+                _add(seeking, "ip_licensing")
+                _add(seeking, "out_licensing")
+                _add(offering, "ip_licensing")
+                _add(offering, "out_licensing")
+
+    return seeking, offering
+
+
+def infer_semantic_chips_from_vector(
+    vec_f32: Sequence[float] | tuple[bytes, float] | None,
+    top_k: int = 4,
+    min_cos: float = 0.22,
+    *,
+    prototypes_path: str | Path | None = None,
+    persona: str = "",
+) -> dict[str, Any]:
+    """Zero-Shot Semantic Prototype Classification against `taxonomy_chips_128d.bin`.
+
+    Matches a 128D semantic vector against the 28 `chip_*` and 6 `goal_*` A100
+    prototypes using raw cosine gating (`cos >= min_cos`) with hubness-corrected
+    centered-cosine ranking, returning matched chip/goal IDs and mapped canonical
+    `modalities`, `therapeutic_areas`, `dev_stages`, directional intents, and
+    optional `persona_hint`. Gracefully no-ops if prototypes are absent.
+    """
+    empty: dict[str, Any] = {
+        "chips": [],
+        "goals": [],
+        "chip_ids": [],
+        "goal_ids": [],
+        "modalities": [],
+        "therapeutic_areas": [],
+        "dev_stages": [],
+        "intent_groups": [],
+        "seeking_intents": [],
+        "offering_intents": [],
+        "persona_hint": "",
+        "source": "none",
+    }
+    v_unit = _coerce_vec_f32(vec_f32)
+    if not v_unit:
+        return empty
+    bundle = load_taxonomy_chip_prototypes(prototypes_path)
+    if bundle is None:
+        return empty
+
+    k = max(0, int(top_k))
+    selected_chips = _score_prototype_group(
+        v_unit,
+        bundle["chips_group"],
+        top_k=k,
+        min_cos=float(min_cos),
+        min_cent=0.05,
+        rel_cent_ratio=0.45,
+    )
+    selected_goals = _score_prototype_group(
+        v_unit,
+        bundle["goals_group"],
+        top_k=min(2, k),
+        min_cos=float(min_cos),
+        min_cent=0.08,
+        rel_cent_ratio=0.50,
+    )
+
+    if not selected_chips and not selected_goals:
+        return empty
+
+    modalities: list[str] = []
+    therapeutic_areas: list[str] = []
+    dev_stages: list[str] = []
+    intent_groups: list[str] = []
+
+    def _add_unique(lst: list[str], val: str) -> None:
+        if val and val not in lst:
+            lst.append(val)
+
+    for idx, (cid, _, cc, _) in enumerate(selected_chips):
+        mapping = TAXONOMY_CHIP_TO_PROFILE.get(cid) or {}
+        if "modality" in mapping:
+            _add_unique(modalities, mapping["modality"])
+        if "ta" in mapping:
+            _add_unique(therapeutic_areas, mapping["ta"])
+        if "stage" in mapping:
+            _add_unique(dev_stages, mapping["stage"])
+        if "intent_group" in mapping and (idx == 0 or cc >= 0.18):
+            _add_unique(intent_groups, mapping["intent_group"])
+
+    for gid, _, _, _ in selected_goals:
+        grp = TAXONOMY_GOAL_TO_INTENT_GROUP.get(gid, "")
+        if grp:
+            _add_unique(intent_groups, grp)
+
+    # Infer weak persona hint when prototypes strongly point to a specific role
+    persona_hint = ""
+    top_chip_id = selected_chips[0][0] if selected_chips else ""
+    top_chip_cent = selected_chips[0][2] if selected_chips else 0.0
+    top2_chip_ids = {cid for cid, *_ in selected_chips[:2]}
+    top_goal_id = selected_goals[0][0] if selected_goals else ""
+    top_goal_cent = selected_goals[0][2] if selected_goals else 0.0
+    cmc_hits = sum(1 for cid, _, _, _ in selected_chips[:3] if cid in _CRO_CMC_CHIPS)
+
+    if (top_chip_id == "chip_career_mentor" and top_chip_cent >= 0.14) or (
+        top_goal_id == "goal_internship_mentorship" and top_goal_cent >= 0.16
+    ):
+        persona_hint = "academia_talent"
+    elif (
+        "chip_vc_grants" in top2_chip_ids
+        and top_goal_id == "goal_investment"
+        and top_goal_cent >= 0.16
+    ):
+        persona_hint = "investor_vc"
+    elif cmc_hits >= 2 or (top_chip_id in _CRO_CMC_CHIPS and top_chip_cent >= 0.20):
+        persona_hint = "cro_cdmo"
+
+    effective_persona = persona or persona_hint or "biotech_startup"
+    specific_groups = [g for g in intent_groups if g != "networking"]
+    sem_seeking, sem_offering = _map_intent_groups_for_persona(specific_groups, effective_persona)
+
+    return {
+        "chips": [
+            {"id": cid, "cos": round(rc, 4), "centered_cos": round(cc, 4), "score": round(rs, 4)}
+            for cid, rc, cc, rs in selected_chips
+        ],
+        "goals": [
+            {"id": gid, "cos": round(rc, 4), "centered_cos": round(cc, 4), "score": round(rs, 4)}
+            for gid, rc, cc, rs in selected_goals
+        ],
+        "chip_ids": [cid for cid, *_ in selected_chips],
+        "goal_ids": [gid for gid, *_ in selected_goals],
+        "modalities": modalities[:5],
+        "therapeutic_areas": therapeutic_areas[:5],
+        "dev_stages": dev_stages[:2],
+        "intent_groups": intent_groups,
+        "seeking_intents": sem_seeking,
+        "offering_intents": sem_offering,
+        "persona_hint": persona_hint,
+        "source": "taxonomy_chips_128d",
+    }
+
+
 def _parse_interests_field(raw: Any) -> list[str]:
-    if isinstance(raw, (list, tuple)):
+    if isinstance(raw, (list, tuple, set)):
         return [str(x).strip() for x in raw if str(x).strip()]
     if isinstance(raw, str) and raw.strip():
         try:
@@ -972,10 +1684,28 @@ def compute_endowed_progress(
     user: Mapping[str, Any],
     explicit_profile: Mapping[str, Any] | None = None,
 ) -> int:
-    """Compute Endowed Progress percentage in [35, 100].
+    """Compute interest-aware Endowed Progress percentage in [35, 100].
 
     Base 35% is granted immediately from summit registration (Endowed Progress
     Effect, Nunes & Dreze 2006) to prevent Blank Page Panic.
+
+    Explicitly accounts for user interests (`user.interests`) AND selected
+    RecSys preferences (`modalities`, `therapeutic_areas`, `seeking_intents`,
+    `offering_intents`):
+      - Base registration endowment:           35%
+      - Company or position filled:           +10%
+      - Bio (>= 15 chars):                    +10%
+      - Explicit persona:                      +5%
+      - Explicit dev_stages:                   +5%
+      - Free-form/tag `user.interests`:       +10%
+      - Selected `seeking_intents`:            +5%
+      - Selected `offering_intents`:           +5%
+      - Selected `modalities`:                 +8%
+      - Selected `therapeutic_areas`:          +7%
+                                     Total =  100%
+
+    Without interests filled, completion stays strictly below 100%, and filling
+    interests visibly raises the completion percentage.
     """
     pct = 35  # Base endowed progress from registration
     company = str(user.get("company") or user.get("organization") or "").strip()
@@ -987,28 +1717,80 @@ def compute_endowed_progress(
         pct += 10
     if len(bio) >= 15:
         pct += 10
-    if interests:
+
+    # Extract explicit structured selections (supports both explicit_profile dict and inline explicit user fields)
+    exp_src: Mapping[str, Any] | None = explicit_profile
+    if exp_src is None and not bool(user.get("auto_inferred", False)):
+        exp_src = user
+
+    persona_sel = ""
+    dev_stages_sel: list[str] = []
+    seeking_sel: list[str] = []
+    offering_sel: list[str] = []
+    modalities_sel: list[str] = []
+    tas_sel: list[str] = []
+
+    if exp_src:
+        raw_p = str(exp_src.get("persona") or "").strip()
+        if raw_p in PERSONAS:
+            persona_sel = raw_p
+        dev_stages_sel = _parse_interests_field(exp_src.get("dev_stages"))
+        dir_intents = exp_src.get("directional_intents")
+        if isinstance(dir_intents, Mapping):
+            seeking_sel = _parse_interests_field(dir_intents.get("seeking"))
+            offering_sel = _parse_interests_field(dir_intents.get("offering"))
+        else:
+            seeking_sel = _parse_interests_field(exp_src.get("seeking_intents"))
+            offering_sel = _parse_interests_field(exp_src.get("offering_intents"))
+        modalities_sel = _parse_interests_field(exp_src.get("modalities"))
+        tas_sel = _parse_interests_field(exp_src.get("therapeutic_areas"))
+
+    if persona_sel:
+        pct += 5
+    if dev_stages_sel:
         pct += 5
 
-    if explicit_profile:
-        if explicit_profile.get("persona"):
-            pct += 10
-        if explicit_profile.get("seeking_intents") or explicit_profile.get("offering_intents"):
-            pct += 10
-        if explicit_profile.get("dev_stages"):
-            pct += 10
-        if explicit_profile.get("modalities") or explicit_profile.get("therapeutic_areas"):
-            pct += 10
+    # Explicit user interests & structured preference chips (35% total weight)
+    if interests:
+        pct += 10
+    if seeking_sel:
+        pct += 5
+    if offering_sel:
+        pct += 5
+    if modalities_sel:
+        pct += 8
+    if tas_sel:
+        pct += 7
+
+    # Hard guardrails: without interests filled, completion MUST stay strictly below 100%
+    if not (interests or modalities_sel or tas_sel or seeking_sel or offering_sel):
+        pct = min(pct, 65)
+    elif not interests:
+        pct = min(pct, 90)
+    elif not (modalities_sel or tas_sel):
+        pct = min(pct, 85)
+    elif not (seeking_sel or offering_sel):
+        pct = min(pct, 90)
 
     return max(35, min(100, pct))
 
 
-def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
+def infer_profile_from_metadata(
+    user: Mapping[str, Any],
+    *,
+    semantic_vector: Sequence[float] | tuple[bytes, float] | None = None,
+    model_dir: str | Path | None = None,
+    prototypes_path: str | Path | None = None,
+    allow_semantic_fallback: bool = True,
+) -> dict[str, Any]:
     """Zero-Input Cold-Start Auto-Inference from registration metadata.
 
     Infers persona, directional_intents (seeking/offering), dev_stages,
     modalities, therapeutic_areas, and Endowed Progress (>=35%) even when the
-    user skips onboarding completely.
+    user skips onboarding completely. When keyword rules return empty/default
+    fallback values and a semantic vector is available (stored ONNX vector or
+    `embed_text_128d`), falls back cleanly to Zero-Shot Semantic Prototype
+    Classification via `taxonomy_chips_128d.bin`.
     """
     company = str(user.get("company") or user.get("organization") or "").strip()
     position = str(user.get("position") or user.get("positionStatus") or "").strip()
@@ -1025,6 +1807,7 @@ def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
     clean_interests = [prepare_text(i, strip_hobbies=True, remove_pii=True) for i in interests]
     clean_interests = [i for i in clean_interests if i]
 
+    meaningful_text = " ".join(filter(None, [clean_company, clean_position, category, " ".join(clean_interests), clean_bio])).strip()
     all_text = " ".join(filter(None, [clean_company, clean_position, category, role, " ".join(clean_interests), clean_bio]))
     low_company = clean_company.casefold()
     low_pos = clean_position.casefold()
@@ -1033,6 +1816,7 @@ def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
 
     # 1. Infer Persona (ordered priority rules)
     persona = ""
+    persona_matched = True
     if audience_hint in ("investor", "vc", "investor_vc"):
         persona = "investor_vc"
     elif audience_hint in ("startup", "biotech_startup"):
@@ -1083,7 +1867,11 @@ def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
             persona = "academia_talent"
         else:
             email_hint = _email_domain_persona_hint(email)
-            persona = email_hint or "biotech_startup"
+            if email_hint:
+                persona = email_hint
+            else:
+                persona = "biotech_startup"
+                persona_matched = False
 
     # 2. Infer Directional Intents (Seeking <-> Offering)
     seeking: list[str] = []
@@ -1132,7 +1920,75 @@ def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
     if any(k in low_all for k in ("предлагаем оценку", "контрактные исследован", "контрактное производств", "glp/gmp", "cdmo услуг", "cro услуг")):
         add_unique(offering, "contract_services")
 
-    # Apply persona defaults when explicit signals are absent
+    kw_intents_matched = bool(seeking or offering)
+
+    # 3. Keyword Extraction for Stages, Modalities, TAs & Concepts
+    dev_stages = extract_dev_stages(all_text)
+    modalities = extract_modalities(all_text, limit=5)
+    therapeutic_areas = extract_therapeutic_areas(all_text, limit=5)
+    concepts = extract_concepts(all_text)
+
+    # 4. Zero-Shot Semantic Prototype Fallback (`taxonomy_chips_128d.bin`)
+    # Triggered cleanly whenever keyword extraction returned empty/default fallback
+    # values and a semantic vector is available (stored ONNX vector or `embed_text_128d`).
+    provided_vec = semantic_vector
+    if provided_vec is None:
+        provided_vec = user.get("semantic_vector") or user.get("onnx_vector")
+
+    needs_semantic = (
+        not modalities
+        or not therapeutic_areas
+        or not kw_intents_matched
+        or not persona_matched
+    )
+    semantic_chips: list[str] = []
+    semantic_goals: list[str] = []
+    semantic_fallback_used = False
+
+    if allow_semantic_fallback and needs_semantic and (provided_vec is not None or len(meaningful_text) >= 6):
+        sem_vec = provided_vec
+        if sem_vec is None:
+            sem_vec = embed_text_128d(meaningful_text, prefix="passage", model_dir=model_dir)
+        if sem_vec is not None:
+            sem_res = infer_semantic_chips_from_vector(
+                sem_vec,
+                top_k=4,
+                min_cos=0.22,
+                prototypes_path=prototypes_path,
+                persona=persona if persona_matched else "",
+            )
+            if sem_res["source"] != "none":
+                semantic_chips = list(sem_res["chip_ids"])
+                semantic_goals = list(sem_res["goal_ids"])
+
+                if not persona_matched and sem_res["persona_hint"]:
+                    persona = sem_res["persona_hint"]
+                    semantic_fallback_used = True
+
+                if not modalities and sem_res["modalities"]:
+                    modalities = list(sem_res["modalities"])[:5]
+                    semantic_fallback_used = True
+
+                if not therapeutic_areas and sem_res["therapeutic_areas"]:
+                    therapeutic_areas = list(sem_res["therapeutic_areas"])[:5]
+                    semantic_fallback_used = True
+
+                if not dev_stages and sem_res["dev_stages"]:
+                    dev_stages = list(sem_res["dev_stages"])
+                    semantic_fallback_used = True
+
+                if not kw_intents_matched and sem_res["intent_groups"]:
+                    specific_groups = [g for g in sem_res["intent_groups"] if g != "networking"]
+                    if specific_groups:
+                        sem_seek, sem_off = _map_intent_groups_for_persona(specific_groups, persona)
+                        if sem_seek:
+                            seeking = sem_seek
+                            semantic_fallback_used = True
+                        if sem_off:
+                            offering = sem_off
+                            semantic_fallback_used = True
+
+    # 5. Apply persona defaults for any axes still empty after keyword + semantic extraction
     if not seeking:
         if persona == "pharma_bd":
             seeking = ["in_licensing", "pilot_partner", "co_development"]
@@ -1163,8 +2019,6 @@ def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
         elif persona == "cro_cdmo":
             offering = ["contract_services"]
 
-    # 3. Infer Development Stages
-    dev_stages = extract_dev_stages(all_text)
     if not dev_stages:
         if persona == "academia_talent":
             dev_stages = ["discovery"]
@@ -1176,11 +2030,6 @@ def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
             dev_stages = ["phase_1_2", "phase_3_gmp"]
         elif persona == "cro_cdmo":
             dev_stages = ["preclinical_ind", "phase_1_2", "phase_3_gmp"]
-
-    # 4. Infer Modalities, TAs & Concepts
-    modalities = extract_modalities(all_text, limit=5)
-    therapeutic_areas = extract_therapeutic_areas(all_text, limit=5)
-    concepts = extract_concepts(all_text)
 
     if not modalities:
         if persona == "cro_cdmo":
@@ -1206,21 +2055,27 @@ def infer_profile_from_metadata(user: Mapping[str, Any]) -> dict[str, Any]:
         "modalities": modalities[:5],
         "therapeutic_areas": therapeutic_areas[:5],
         "concepts": concepts,
+        "semantic_chips": semantic_chips,
+        "semantic_goals": semantic_goals,
+        "semantic_fallback_used": semantic_fallback_used,
         "email_domain_hint": _email_domain_persona_hint(email),
         "endowed_progress_pct": progress,
         "auto_inferred": True,
-        "confidence": 0.55,
+        "confidence": 0.65 if semantic_fallback_used else 0.55,
     }
 
 
 def resolve_profile(
     user: Mapping[str, Any],
     explicit_profile: Mapping[str, Any] | None = None,
+    *,
+    semantic_vector: Sequence[float] | tuple[bytes, float] | None = None,
+    model_dir: str | Path | None = None,
+    prototypes_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Merge raw user dict with explicit recsys profile + cold-start auto-inference."""
     if isinstance(explicit_profile, Mapping) and explicit_profile.get("_resolved") is True:
         return dict(explicit_profile)
-    inferred = infer_profile_from_metadata(user)
     exp = dict(explicit_profile or {})
 
     # Also allow inline explicit fields directly on `user` (for unit tests)
@@ -1251,15 +2106,36 @@ def resolve_profile(
         exp_seeking = _as_list(exp.get("seeking_intents"))
         exp_offering = _as_list(exp.get("offering_intents"))
 
-    persona = str(exp.get("persona") or "").strip() or inferred["persona"]
-    if persona not in PERSONAS:
-        persona = inferred["persona"]
+    exp_persona = str(exp.get("persona") or "").strip()
+    exp_stages = [s for s in _as_list(exp.get("dev_stages")) if s in DEV_STAGE_INDEX]
+    exp_mods = _as_list(exp.get("modalities"))[:5]
+    exp_tas = _as_list(exp.get("therapeutic_areas"))[:5]
 
+    eff_sem_vec = semantic_vector
+    if eff_sem_vec is None:
+        eff_sem_vec = exp.get("semantic_vector") or exp.get("onnx_vector")
+
+    fully_explicit = bool(
+        exp_persona in PERSONAS
+        and (exp_seeking or exp_offering)
+        and exp_stages
+        and exp_mods
+        and exp_tas
+    )
+    inferred = infer_profile_from_metadata(
+        user,
+        semantic_vector=eff_sem_vec,
+        model_dir=model_dir,
+        prototypes_path=prototypes_path,
+        allow_semantic_fallback=(not fully_explicit or eff_sem_vec is not None),
+    )
+
+    persona = exp_persona if exp_persona in PERSONAS else inferred["persona"]
     seeking = exp_seeking or inferred["seeking_intents"]
     offering = exp_offering or inferred["offering_intents"]
-    dev_stages = [s for s in _as_list(exp.get("dev_stages")) if s in DEV_STAGE_INDEX] or inferred["dev_stages"]
-    modalities = _as_list(exp.get("modalities"))[:5] or inferred["modalities"]
-    therapeutic_areas = _as_list(exp.get("therapeutic_areas"))[:5] or inferred["therapeutic_areas"]
+    dev_stages = exp_stages or inferred["dev_stages"]
+    modalities = exp_mods or inferred["modalities"]
+    therapeutic_areas = exp_tas or inferred["therapeutic_areas"]
     scrutable_excludes = set(_as_list(exp.get("scrutable_excludes")))
 
     # Apply 1-tap scrutability removals cleanly
@@ -1292,6 +2168,9 @@ def resolve_profile(
         "modalities": modalities[:5],
         "therapeutic_areas": therapeutic_areas[:5],
         "concepts": inferred["concepts"],
+        "semantic_chips": inferred.get("semantic_chips", []),
+        "semantic_goals": inferred.get("semantic_goals", []),
+        "semantic_fallback_used": bool(inferred.get("semantic_fallback_used", False)),
         "skip_onboarding": skip_onboarding,
         "scrutable_excludes": sorted(scrutable_excludes),
         "auto_inferred": not has_explicit,

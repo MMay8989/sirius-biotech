@@ -5,17 +5,12 @@ import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
-import android.view.animation.PathInterpolator
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
 
-internal object Ease {
-    val standard = PathInterpolator(0.2f, 0f, 0f, 1f)
-}
-
-/** План этажа в OpenGL ES 3: полы помещений (цвет по категории), стены, лестничные марши, двери, ряды кресел. */
+/** План 2 этажа в OpenGL ES 3: полы помещений (цвет по категории), стены, лестничные марши, двери, ряды кресел. */
 class MapGLView(ctx: Context, attrs: AttributeSet? = null) : GLSurfaceView(ctx, attrs) {
     val renderer = MapRenderer()
 
@@ -35,7 +30,7 @@ class MapGLView(ctx: Context, attrs: AttributeSet? = null) : GLSurfaceView(ctx, 
 
     private var fade: ValueAnimator? = null
 
-    /** Shows floor [n] (default Floor 2 for Sirius.Biotech); optional cross-fade animation. */
+    /** Shows floor [n] (strictly Floor 2 for Sirius.Biotech); optional cross-fade animation. */
     fun setFloor(n: Int, animate: Boolean = false) {
         val old = renderer.floor
         fade?.cancel(); fade = null
@@ -84,7 +79,6 @@ class MapRenderer : GLSurfaceView.Renderer {
     private var uColor = 0
     private var uUseCol = 0
     private var uAlpha = 0
-    private val underlay = mapOf(3 to 2)
     private val m = FloatArray(9)
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -108,7 +102,7 @@ class MapRenderer : GLSurfaceView.Renderer {
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) { GLES30.glViewport(0, 0, w, h) }
 
     override fun onDrawFrame(gl: GL10?) {
-        GLES30.glClearColor(0.925f, 0.937f, 0.918f, 1f)   // outdoor ground: light neutral-green (Navigator palette)
+        GLES30.glClearColor(0.925f, 0.937f, 0.918f, 1f)   // outdoor ground: light neutral-green (#ECEFEA)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         val d = data ?: return
         val v = vp ?: return
@@ -121,26 +115,15 @@ class MapRenderer : GLSurfaceView.Renderer {
         val pf = prevFloor
         val mx = mix
         if (mx < 0.999f && pf != Int.MIN_VALUE && pf != f && d.floors.any { it.n == pf }) {
-            runCatching { gpu.getOrPut(pf) { upload(d.floor(pf)) } }.getOrNull()?.let { drawFloor(it, pf, v, 1f - mx) }
-            drawFloor(gpu.getOrPut(f) { upload(geom) }, f, v, mx)
+            runCatching { gpu.getOrPut(pf) { upload(d.floor(pf)) } }.getOrNull()?.let { drawFloor(it, v, 1f - mx) }
+            drawFloor(gpu.getOrPut(f) { upload(geom) }, v, mx)
         } else {
-            drawFloor(gpu.getOrPut(f) { upload(geom) }, f, v, 1f)
+            drawFloor(gpu.getOrPut(f) { upload(geom) }, v, 1f)
         }
         GLES30.glBindVertexArray(0)
     }
 
-    private fun drawFloor(g: Gpu, fl: Int, v: Viewport, a: Float) {
-        val d = data ?: return
-        underlay[fl]?.takeIf { un -> d.floors.any { it.n == un } }?.let { un ->
-            val u = try { gpu.getOrPut(un) { upload(d.floor(un)) } } catch (_: Exception) { null }
-            if (u != null) {
-                GLES30.glUniform1f(uAlpha, 0.28f * a); GLES30.glUniform1i(uUseCol, 1)
-                GLES30.glBindVertexArray(u.vao[0]); GLES30.glDrawElements(GLES30.GL_TRIANGLES, u.counts[0], GLES30.GL_UNSIGNED_INT, 0)
-                GLES30.glUniform1f(uAlpha, 0.25f * a); GLES30.glUniform1i(uUseCol, 0)
-                GLES30.glUniform4f(uColor, 0.62f, 0.65f, 0.70f, 1f)
-                GLES30.glBindVertexArray(u.vao[1]); GLES30.glDrawElements(GLES30.GL_TRIANGLES, u.counts[1], GLES30.GL_UNSIGNED_INT, 0)
-            }
-        }
+    private fun drawFloor(g: Gpu, v: Viewport, a: Float) {
         GLES30.glUniform1f(uAlpha, a)
         // полы помещений
         GLES30.glUniform1i(uUseCol, 1)

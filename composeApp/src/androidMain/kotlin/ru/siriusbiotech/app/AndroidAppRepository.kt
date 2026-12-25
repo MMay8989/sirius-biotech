@@ -13,9 +13,13 @@ import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import android.os.Build
+import android.os.Looper
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,11 +49,12 @@ import ru.siriusbiotech.app.StoredSession
 class AndroidAppRepository(context: Context) : AppRepository {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val sessionStore = SecureSessionStore(appContext)
-    private val chatCache = ChatCache.getInstance(appContext)
     private val isDebugBuild: Boolean =
         (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     private val defaultBaseUrl: String = resolveDefaultBaseUrl()
+    private val sessionStore = SecureSessionStore(appContext, defaultBoundBaseUrl = configuredBaseUrl())
+    private val chatCache = ChatCache.getInstance(appContext)
+    private val logoutScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val candidates: List<String> = if (isDebugBuild) {
         listOf(defaultBaseUrl, DEBUG_EMULATOR_BASE_URL, DEBUG_LOCALHOST_BASE_URL).distinct()
     } else {
@@ -63,10 +68,26 @@ class AndroidAppRepository(context: Context) : AppRepository {
     private var activeEventStream: HttpURLConnection? = null
     @Volatile
     private var cacheFallbackUsed = false
-    private val cacheDir: File get() = File(appContext.filesDir, "sirius_cache")
+    private val cacheDir: File
+        get() = File(runCatching { appContext.noBackupFilesDir }.getOrNull() ?: appContext.filesDir, "sirius_cache")
+    private val legacyCacheDir: File
+        get() = File(appContext.filesDir, "sirius_cache")
 
     init {
-        sessionStore.migrateFromLegacyPrefs(legacyPrefsName = PREFS, legacyTokenKey = KEY_TOKEN)
+        val activeBaseUrl = configuredBaseUrl()
+        // BT-I-007: Purge any legacy backup-eligible sirius_cache in filesDir
+        if (legacyCacheDir.absolutePath != cacheDir.absolutePath) {
+            runCatching { legacyCacheDir.deleteRecursively() }
+        }
+        sessionStore.migrateFromLegacyPrefs(
+            legacyPrefsName = PREFS,
+            legacyTokenKey = KEY_TOKEN,
+            defaultBoundBaseUrl = activeBaseUrl,
+        )
+        // BT-I-006: Enforce strict URL-bound session isolation on startup
+        if (sessionStore.clearIfBaseUrlMismatch(activeBaseUrl)) {
+            clearLocalSessionState(ChatCache.ANONYMOUS_ACCOUNT_ID)
+        }
         chatCache.pruneExpired()
     }
 
@@ -147,8 +168,10 @@ class AndroidAppRepository(context: Context) : AppRepository {
     private fun fileCacheFile(path: String): File =
         File(File(cacheDir, "files").apply { mkdirs() }, cacheKey(path) + ".bin")
 
-    private fun readHttpCache(path: String): String? =
-        runCatching { httpCacheFile(path).takeIf { it.isFile }?.readText(Charsets.UTF_8) }.getOrNull()
+    private fun readHttpCache(path: String): String? {
+        if (!cacheableGet(path)) return null
+        return runCatching { httpCacheFile(path).takeIf { it.isFile }?.readText(Charsets.UTF_8) }.getOrNull()
+    }
 
     private fun writeAtomic(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
@@ -164,6 +187,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     private fun writeHttpCache(path: String, text: String) {
+        if (!cacheableGet(path)) return
         runCatching {
             val file = httpCacheFile(path)
             if (file.isFile && file.readText(Charsets.UTF_8) == text) return
@@ -176,8 +200,15 @@ class AndroidAppRepository(context: Context) : AppRepository {
         cacheFallbackListener?.invoke()
     }
 
-    override fun clearLocalCache() {
+    private fun wipeSiriusCache() {
         runCatching { cacheDir.deleteRecursively() }
+        if (legacyCacheDir.absolutePath != cacheDir.absolutePath) {
+            runCatching { legacyCacheDir.deleteRecursively() }
+        }
+    }
+
+    override fun clearLocalCache() {
+        wipeSiriusCache()
         chatCache.clearAll()
         prefs.edit().remove(KEY_LAST_SYNC).apply()
         cacheFallbackUsed = false
@@ -240,7 +271,36 @@ class AndroidAppRepository(context: Context) : AppRepository {
     override fun setBaseUrl(url: String) {
         val normalized = normalizeBaseUrl(url) ?: return
         if (!isAllowedBaseUrl(normalized)) return
+        val previousUrl = configuredBaseUrl()
+        val previousOrigin = SecureSessionStore.normalizeBaseUrlForBinding(previousUrl)
+        val nextOrigin = SecureSessionStore.normalizeBaseUrlForBinding(normalized)
+        val urlChanged = previousOrigin != nextOrigin
+        val hadSession = sessionStore.hasSession()
+        val accountId = currentAccountId()
+        val previousBoundUrl = sessionStore.getBoundBaseUrl()
+        val previousToken = if (urlChanged && hadSession && !previousBoundUrl.isNullOrBlank() && isAllowedBaseUrl(previousBoundUrl)) {
+            sessionStore.getAccessTokenForBaseUrl(previousBoundUrl)
+        } else {
+            null
+        }
+
         prefs.edit().putString(KEY_BASE_URL, normalized).apply()
+
+        // BT-I-006: Never reuse a Bearer token or cached account data across different servers.
+        val mismatchCleared = sessionStore.clearIfBaseUrlMismatch(normalized)
+        if (urlChanged || mismatchCleared) {
+            stopBackgroundNotifications()
+            runCatching { activeEventStream?.disconnect() }
+            if (!previousBoundUrl.isNullOrBlank() && !previousToken.isNullOrBlank()) {
+                logoutScope.launch {
+                    revokeTokenOnServer(previousBoundUrl, previousToken)
+                }
+            }
+            clearLocalSessionState(accountId)
+            if (hadSession) {
+                unauthorizedListener?.invoke()
+            }
+        }
     }
 
     private fun resolveDefaultBaseUrl(): String {
@@ -264,23 +324,34 @@ class AndroidAppRepository(context: Context) : AppRepository {
         val trimmed = raw.trim().trimEnd('/')
         if (trimmed.isEmpty()) return null
         val parsed = runCatching { URL(trimmed) }.getOrNull() ?: return null
+        val scheme = parsed.protocol.lowercase()
+        if (scheme != "https" && scheme != "http") return null
         if (parsed.host.isNullOrBlank()) return null
+        if (!parsed.userInfo.isNullOrBlank()) return null
+        if (!parsed.query.isNullOrBlank() || !parsed.ref.isNullOrBlank()) return null
         return trimmed
     }
 
-    private fun isAllowedBaseUrl(url: String): Boolean {
-        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
-        if (parsed.host.isNullOrBlank()) return false
+    private fun isLoopbackDebugHost(host: String): Boolean {
+        val normalized = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+        return normalized in DEBUG_LOOPBACK_HOSTS
+    }
+
+    internal fun isAllowedBaseUrl(url: String): Boolean {
+        val parsed = runCatching { URL(url.trim()) }.getOrNull() ?: return false
+        val host = parsed.host?.trim().orEmpty()
+        if (host.isBlank()) return false
+        if (!parsed.userInfo.isNullOrBlank()) return false
         return when (parsed.protocol.lowercase()) {
             "https" -> true
-            "http" -> isDebugBuild
+            "http" -> isDebugBuild && isLoopbackDebugHost(host)
             else -> false
         }
     }
 
     private fun ensureAllowedBaseUrl(base: String) {
         if (!isAllowedBaseUrl(base)) {
-            throw ApiException("Для защищённой сборки требуется HTTPS-адрес сервера")
+            throw ApiException("Требуется защищённое HTTPS-подключение")
         }
     }
 
@@ -289,15 +360,39 @@ class AndroidAppRepository(context: Context) : AppRepository {
         return if (saved != null && isAllowedBaseUrl(saved)) saved else defaultBaseUrl
     }
 
-    private fun candidateBaseUrls(): List<String> =
-        (listOf(configuredBaseUrl()) + candidates).filter(::isAllowedBaseUrl).distinct()
+    private fun candidateBaseUrls(authenticated: Boolean = false): List<String> {
+        val current = configuredBaseUrl()
+        // BT-I-006: Never silently fall back to an alternate server when carrying a Bearer session.
+        if (authenticated) {
+            return listOf(current).filter(::isAllowedBaseUrl)
+        }
+        return (listOf(current) + candidates).filter(::isAllowedBaseUrl).distinct()
+    }
 
-    private fun token(): String? = sessionStore.getAccessToken()?.takeIf { it.isNotBlank() }
+    private fun token(baseUrl: String = configuredBaseUrl()): String? {
+        if (!isAllowedBaseUrl(baseUrl)) {
+            if (sessionStore.hasSession()) {
+                clearLocalSessionState(currentAccountId())
+            }
+            return null
+        }
+        val hadSession = sessionStore.hasSession()
+        val accountId = if (hadSession) currentAccountId() else ChatCache.ANONYMOUS_ACCOUNT_ID
+        val boundToken = sessionStore.getAccessTokenForBaseUrl(baseUrl)
+        if (hadSession && boundToken == null) {
+            clearLocalSessionState(accountId)
+        }
+        return boundToken
+    }
 
     private fun currentAccountId(): String =
         sessionStore.getUserId()?.takeIf { it.isNotBlank() } ?: ChatCache.ANONYMOUS_ACCOUNT_ID
 
-    private fun persistAuthSession(response: JSONObject): UserProfile {
+    private fun persistAuthSession(
+        response: JSONObject,
+        boundBaseUrl: String = configuredBaseUrl(),
+    ): UserProfile {
+        ensureAllowedBaseUrl(boundBaseUrl)
         val accessToken = response.str("access_token")
         if (accessToken.isBlank()) throw ApiException("Сервер не вернул токен входа")
         val profileObj = response.obj("profile") ?: throw ApiException("Сервер не вернул профиль")
@@ -308,21 +403,97 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 refreshToken = response.str("refresh_token"),
                 userId = user.id,
                 sessionJson = profileObj.toString(),
+                boundBaseUrl = SecureSessionStore.normalizeBaseUrlForBinding(boundBaseUrl),
             ),
         )
         chatCache.saveSnapshot(user.id, ChatCache.SNAPSHOT_PROFILE, profileObj.toString())
         return user
     }
 
-    override fun logout() {
-        val accountId = currentAccountId()
-        stopBackgroundNotifications()
-        runCatching { activeEventStream?.disconnect() }
+    private fun isMainThread(): Boolean =
+        runCatching { Looper.getMainLooper()?.thread == Thread.currentThread() }.getOrDefault(false)
+
+    private fun captureRevocableSession(): Pair<String?, String?> {
+        val boundBase = sessionStore.getBoundBaseUrl()?.takeIf(::isAllowedBaseUrl)
+            ?: configuredBaseUrl().takeIf(::isAllowedBaseUrl)
+        val activeToken = boundBase?.let { sessionStore.getAccessTokenForBaseUrl(it) }
+        return boundBase to activeToken
+    }
+
+    private fun revokeTokenOnServer(base: String, authToken: String): Boolean {
+        if (!hasNetwork() || !isAllowedBaseUrl(base) || authToken.isBlank()) return false
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(base + "/api/v1/auth/logout").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = LOGOUT_TIMEOUT_MS
+                readTimeout = LOGOUT_TIMEOUT_MS
+                useCaches = false
+                instanceFollowRedirects = false
+                doOutput = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Authorization", "Bearer $authToken")
+                setRequestProperty("X-Device-Name", deviceLabel())
+                setRequestProperty("X-Device-Id", deviceId())
+            }
+            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write("{}") }
+            connection.responseCode in 200..299
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private fun clearLocalSessionState(accountId: String) {
         sessionStore.clear()
-        prefs.edit().remove(KEY_TOKEN).apply()
-        runCatching { File(cacheDir, "http").deleteRecursively() }
+        prefs.edit()
+            .remove(KEY_TOKEN)
+            .remove(KEY_LAST_SYNC)
+            .apply()
+        wipeSiriusCache()
         chatCache.clearForAccount(accountId)
         chatCache.clearAll()
+        cacheFallbackUsed = false
+    }
+
+    /**
+     * Suspends to invoke `POST /api/v1/auth/logout` with the active Bearer token
+     * (best-effort with 3s timeout) BEFORE clearing [SecureSessionStore], [ChatCache],
+     * and `sirius_cache` (BT-I-011 / BT-I-007).
+     */
+    suspend fun logoutRemote(): Boolean = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        val (boundBase, activeToken) = captureRevocableSession()
+        stopBackgroundNotifications()
+        runCatching { activeEventStream?.disconnect() }
+        val revoked = if (boundBase != null && activeToken != null) {
+            revokeTokenOnServer(boundBase, activeToken)
+        } else {
+            false
+        }
+        clearLocalSessionState(accountId)
+        revoked
+    }
+
+    override fun logout() {
+        val accountId = currentAccountId()
+        val (boundBase, activeToken) = captureRevocableSession()
+        stopBackgroundNotifications()
+        runCatching { activeEventStream?.disconnect() }
+        if (boundBase != null && activeToken != null) {
+            if (isMainThread()) {
+                // Dispatch remote revocation on background IO coroutine before wiping local stores
+                // so UI callers never hit NetworkOnMainThreadException.
+                logoutScope.launch {
+                    revokeTokenOnServer(boundBase, activeToken)
+                }
+            } else {
+                revokeTokenOnServer(boundBase, activeToken)
+            }
+        }
+        clearLocalSessionState(accountId)
     }
 
     fun hasStoredSession(): Boolean = token() != null
@@ -337,10 +508,18 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override fun isForegroundActive(): Boolean = foregroundActive
 
-    private fun cacheableGet(path: String): Boolean =
-        path.startsWith("/api/v1/") &&
-            !path.startsWith("/api/v1/presence") &&
-            !Regex("/api/v1/chats/[^/]+/activity(\\?|$)").containsMatchIn(path)
+    private fun isSensitiveCachePath(path: String): Boolean {
+        val clean = path.substringBefore('?').trimEnd('/')
+        return SENSITIVE_CACHE_PREFIXES.any { prefix ->
+            val normalizedPrefix = prefix.trimEnd('/')
+            clean == normalizedPrefix || clean.startsWith("$normalizedPrefix/")
+        } || Regex("^/api/v1/chats/[^/]+/activity$").matches(clean)
+    }
+
+    private fun cacheableGet(path: String): Boolean {
+        val clean = path.substringBefore('?').trimEnd('/')
+        return clean.startsWith("/api/v1/") && !isSensitiveCachePath(clean)
+    }
 
     fun startBackgroundNotifications() {
         if (token() == null) return
@@ -394,8 +573,8 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override suspend fun loginByCode(code: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("code", code.trim())
-        val response = JSONObject(request("POST", "/api/v1/auth/login", body = body, token = null))
-        persistAuthSession(response)
+        val (base, raw) = requestWithBase("POST", "/api/v1/auth/login", body = body, token = null)
+        persistAuthSession(JSONObject(raw), boundBaseUrl = base)
     }
 
     override suspend fun searchSurname(surname: String): List<AuthCandidate> = withContext(Dispatchers.IO) {
@@ -434,14 +613,14 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override suspend fun verifyPin(challengeId: String, code: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("challenge_id", challengeId).put("code", code.trim())
-        val response = JSONObject(request("POST", "/api/v1/auth/verify-pin", body = body, token = null))
-        persistAuthSession(response)
+        val (base, raw) = requestWithBase("POST", "/api/v1/auth/verify-pin", body = body, token = null)
+        persistAuthSession(JSONObject(raw), boundBaseUrl = base)
     }
 
     override suspend fun passwordLogin(email: String, password: String): UserProfile = withContext(Dispatchers.IO) {
         val body = JSONObject().put("email", email.trim()).put("password", password)
-        val response = JSONObject(request("POST", "/api/v1/auth/password-login", body = body, token = null))
-        persistAuthSession(response)
+        val (base, raw) = requestWithBase("POST", "/api/v1/auth/password-login", body = body, token = null)
+        persistAuthSession(JSONObject(raw), boundBaseUrl = base)
     }
 
     override suspend fun setPassword(password: String): UserProfile = withContext(Dispatchers.IO) {
@@ -532,12 +711,11 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     override suspend fun uploadAvatar(bytes: ByteArray, mimeType: String): UserProfile = withContext(Dispatchers.IO) {
-        val bases = candidateBaseUrls()
+        val bases = candidateBaseUrls(authenticated = true)
         var lastError: Exception? = null
         for (base in bases) {
             try {
                 val text = requestMultipart(base, "/api/v1/profile/avatar", bytes, mimeType)
-                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return@withContext parseAndCacheProfile(text)
             } catch (e: ApiException) {
                 throw e
@@ -806,9 +984,9 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override suspend fun streamEvents(onEvent: (RealtimeEvent) -> Unit) = withContext(Dispatchers.IO) {
         if (!foregroundActive) return@withContext
-        val authToken = token() ?: throw ApiException("Требуется вход", 401)
         val base = configuredBaseUrl()
         ensureAllowedBaseUrl(base)
+        val authToken = token(base) ?: throw ApiException("Требуется вход", 401)
         val connection = (URL(base + "/api/v1/events").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 7000
@@ -1086,12 +1264,11 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     override suspend fun uploadGroupAvatar(groupId: String, bytes: ByteArray, mimeType: String): GroupInfo = withContext(Dispatchers.IO) {
-        val bases = candidateBaseUrls()
+        val bases = candidateBaseUrls(authenticated = true)
         var lastError: Exception? = null
         for (base in bases) {
             try {
                 val text = requestMultipart(base, "/api/v1/groups/$groupId/avatar", bytes, mimeType)
-                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return@withContext parseGroupInfo(JSONObject(text))
             } catch (e: ApiException) {
                 throw e
@@ -1145,15 +1322,19 @@ class AndroidAppRepository(context: Context) : AppRepository {
             if (start.isBlank() || end.isBlank()) null else MeetingBusy(start, end)
         }.orEmpty()
         val available = root.optJSONObject("available")
-        fun intervals(obj: JSONObject?): List<MeetingInterval> =
-            obj?.optJSONArray("items")?.objects()?.mapNotNull { item ->
+        fun intervals(key: String): List<MeetingInterval> {
+            val array = available?.optJSONArray(key)
+                ?: available?.optJSONObject(key)?.optJSONArray("items")
+                ?: return emptyList()
+            return array.objects().mapNotNull { item ->
                 val start = item.str("start"); val end = item.str("end")
                 if (start.isBlank() || end.isBlank()) null else MeetingInterval(start, end)
-            }.orEmpty()
+            }
+        }
         MeetingOptions(
             busy = busy,
-            selfAvailability = intervals(available?.optJSONObject("self")),
-            peerAvailability = intervals(available?.optJSONObject("peer")),
+            selfAvailability = intervals("self"),
+            peerAvailability = intervals("peer"),
         )
     }
 
@@ -1347,14 +1528,14 @@ class AndroidAppRepository(context: Context) : AppRepository {
             }
             throw ApiException("Нет подключения к интернету. Проверьте соединение и попробуйте снова.", 0)
         }
-        val authToken = token() ?: throw ApiException("Требуется вход", 401)
         val path = "/api/v1/recsys/vector-pack"
-        val bases = candidateBaseUrls()
+        val bases = candidateBaseUrls(authenticated = true)
         var lastError: Exception? = null
         for (base in bases) {
             var connection: HttpURLConnection? = null
             try {
                 ensureAllowedBaseUrl(base)
+                val authToken = token(base) ?: throw ApiException("Требуется вход", 401)
                 connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 7000
@@ -1391,7 +1572,6 @@ class AndroidAppRepository(context: Context) : AppRepository {
                         etag = etag,
                     )
                 }
-                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return@withContext bytes
             } catch (e: ApiException) {
                 throw e
@@ -1709,20 +1889,27 @@ class AndroidAppRepository(context: Context) : AppRepository {
         path: String,
         body: JSONObject? = null,
         token: String? = token(),
-    ): String {
-        val bases = candidateBaseUrls()
+    ): String = requestWithBase(method, path, body, token).second
+
+    private fun requestWithBase(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        token: String? = token(),
+    ): Pair<String, String> {
+        val bases = candidateBaseUrls(authenticated = token != null)
         var lastConnectionError: Exception? = null
         for (base in bases) {
             try {
                 val result = requestOnce(base, method, path, body, token)
-                if (base != configuredBaseUrl()) setBaseUrl(base)
-                return result
+                if (token == null && base != configuredBaseUrl()) setBaseUrl(base)
+                return base to result
             } catch (e: ApiException) {
                 if (e.code == 0 && method == "GET" && cacheableGet(path)) {
                     val cached = readHttpCache(path)
                     if (cached != null) {
                         markCacheFallback()
-                        return cached
+                        return base to cached
                     }
                 }
                 throw e
@@ -1740,12 +1927,12 @@ class AndroidAppRepository(context: Context) : AppRepository {
             val cached = readHttpCache(path)
             if (cached != null) {
                 markCacheFallback()
-                return cached
+                return configuredBaseUrl() to cached
             }
         }
         throw ApiException(
-            "Не удалось подключиться к серверу. Проверьте, что backend запущен, и адрес: ${configuredBaseUrl()}" +
-                (lastConnectionError?.message?.let { " ($it)" } ?: "")
+            "Не удалось подключиться к серверу. Проверьте интернет-соединение и попробуйте снова.",
+            0,
         )
     }
 
@@ -1758,6 +1945,12 @@ class AndroidAppRepository(context: Context) : AppRepository {
     ): String {
         requireNetwork()
         ensureAllowedBaseUrl(base)
+        if (token != null && !sessionStore.isBoundTo(base)) {
+            val accountId = currentAccountId()
+            clearLocalSessionState(accountId)
+            unauthorizedListener?.invoke()
+            throw ApiException("Сессия привязана к другому адресу сервера. Выполните вход повторно.", 401)
+        }
         val url = URL(base + path)
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -1828,7 +2021,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
     private fun requestMultipart(base: String, path: String, bytes: ByteArray, mimeType: String, fileName: String = "avatar.jpg"): String {
         requireNetwork()
         ensureAllowedBaseUrl(base)
-        val token = token() ?: throw ApiException("Требуется вход", 401)
+        val token = token(base) ?: throw ApiException("Требуется вход", 401)
         val boundary = "----SbsBoundary" + UUID.randomUUID().toString().replace("-", "")
         val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -1869,12 +2062,11 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     private fun multipartJson(path: String, bytes: ByteArray, fileName: String, mimeType: String): JSONObject {
-        val bases = candidateBaseUrls()
+        val bases = candidateBaseUrls(authenticated = true)
         var lastError: Exception? = null
         for (base in bases) {
             try {
                 val text = requestMultipart(base, path, bytes, mimeType, fileName)
-                if (base != configuredBaseUrl()) setBaseUrl(base)
                 return JSONObject(text)
             } catch (e: ApiException) {
                 throw e
@@ -1886,26 +2078,32 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     private fun requestBytes(path: String): ByteArray {
+        val allowFileCache = !path.contains("/media/") && !isSensitiveCachePath(path)
         if (!hasNetwork()) {
-            val cached = runCatching { fileCacheFile(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+            val cached = if (allowFileCache) {
+                runCatching { fileCacheFile(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+            } else {
+                null
+            }
             if (cached != null) {
                 markCacheFallback()
                 return cached
             }
             throw ApiException("Нет подключения к интернету. Проверьте соединение и попробуйте снова.", 0)
         }
-        val token = token() ?: throw ApiException("Требуется вход", 401)
-        val bases = candidateBaseUrls()
+        val bases = candidateBaseUrls(authenticated = true)
         var lastError: Exception? = null
         for (base in bases) {
             var connection: HttpURLConnection? = null
             try {
                 ensureAllowedBaseUrl(base)
+                val token = token(base) ?: throw ApiException("Требуется вход", 401)
                 connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 7000
                     readTimeout = 30000
                     useCaches = false
+                    instanceFollowRedirects = false
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("X-Device-Name", deviceLabel())
                     setRequestProperty("X-Device-Id", deviceId())
@@ -1917,8 +2115,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                     throw apiException(code, text)
                 }
                 val result = connection.inputStream.use { it.readBytes() }
-                if (!path.contains("/media/")) runCatching { writeAtomic(fileCacheFile(path), result) }
-                if (base != configuredBaseUrl()) setBaseUrl(base)
+                if (allowFileCache) runCatching { writeAtomic(fileCacheFile(path), result) }
                 return result
             } catch (e: ApiException) {
                 throw e
@@ -1928,7 +2125,11 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 connection?.disconnect()
             }
         }
-        val cached = runCatching { fileCacheFile(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+        val cached = if (allowFileCache) {
+            runCatching { fileCacheFile(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+        } else {
+            null
+        }
         if (cached != null) {
             markCacheFallback()
             return cached
@@ -2680,6 +2881,23 @@ class AndroidAppRepository(context: Context) : AppRepository {
         private const val DEFAULT_PRODUCTION_BASE_URL = "https://158.160.205.107"
         private const val DEBUG_EMULATOR_BASE_URL = "http://10.0.2.2:8080"
         private const val DEBUG_LOCALHOST_BASE_URL = "http://127.0.0.1:8080"
+        private const val LOGOUT_TIMEOUT_MS = 3000
+        private val DEBUG_LOOPBACK_HOSTS = setOf("10.0.2.2", "127.0.0.1", "localhost", "::1")
+        private val SENSITIVE_CACHE_PREFIXES = listOf(
+            "/api/v1/auth/",
+            "/api/v1/me/sessions",
+            "/api/v1/qr/my-badge",
+            "/api/v1/me/profile",
+            "/api/v1/me/password",
+            "/api/v1/me/delete",
+            "/api/v1/me/muted",
+            "/api/v1/me/hidden-recommendations",
+            "/api/v1/blocks",
+            "/api/v1/reports",
+            "/api/v1/chats",
+            "/api/v1/presence",
+            "/api/v1/events",
+        )
         private const val WORK_NAME_PERIODIC = "sirius_notification_poll_periodic"
         private const val WORK_NAME_IMMEDIATE = "sirius_notification_poll_immediate"
         private const val KEY_READ_NOTIFICATIONS_PREFIX = "read_notifications_"

@@ -1,5 +1,14 @@
 package ru.siriusbiotech.app.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,803 +16,1281 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
-import ru.siriusbiotech.app.rememberPhotoPicker
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
-import ru.siriusbiotech.app.design.AppCard
-import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.DashedAddButton
-import ru.siriusbiotech.app.design.DetailTopBar
-import ru.siriusbiotech.app.design.RemotePhoto
+import ru.siriusbiotech.app.design.MssAnimatedProgressBar
+import ru.siriusbiotech.app.design.MssAvatar
+import ru.siriusbiotech.app.design.MssBottomSheet
+import ru.siriusbiotech.app.design.MssMotion
+import ru.siriusbiotech.app.design.MssShakeContainer
+import ru.siriusbiotech.app.design.MssShapes
 import ru.siriusbiotech.app.design.PillButton
-import ru.siriusbiotech.app.design.SiriusButton
-import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
-import ru.siriusbiotech.app.design.SiriusShape
-import ru.siriusbiotech.app.design.SiriusTextField
-import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireChip
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.design.mssFadeTransition
+import ru.siriusbiotech.app.design.mssMenuViewPress
+import ru.siriusbiotech.app.rememberPhotoPicker
+
+// =============================================================================
+// 1. MSS Verify OTP Screen (`com/eventicious/auth/login/verifyotp/i.java`
+//    + `auth/common/j.java` case 1)
+// =============================================================================
 
 @Composable
 fun OtpScreen(state: AppState) {
+    val ru = state.lang != "en"
+    val canvasColor = SiriusColors.Background
+    val cardColor = SiriusColors.SurfaceContainerLowest
+    val inkColor = SiriusColors.Ink
+    val mutedColor = SiriusColors.Muted
+    val ctaColor = SiriusColors.Dark
+
     var code by rememberSaveable { mutableStateOf("") }
-    var secondsLeft by rememberSaveable { mutableStateOf(60) }
-    var resendTick by remember { mutableStateOf(0) }
+    var secondsLeft by rememberSaveable { mutableIntStateOf(60) }
+    var resendTick by remember { mutableIntStateOf(0) }
+    var showHelpSheet by remember { mutableStateOf(false) }
+
+    var errorShakeTrigger by remember { mutableIntStateOf(0) }
+    var lastErrorSeen by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
 
+    LaunchedEffect(state.loginError) {
+        val current = state.loginError
+        if (!current.isNullOrBlank() && current != lastErrorSeen) {
+            errorShakeTrigger += 1
+        }
+        lastErrorSeen = current
+    }
+
+    // Exact MSS VerifyOtp countdown (`0s` initial delay -> `60s` countdown, `CountdownKt`)
     LaunchedEffect(resendTick) {
         secondsLeft = 60
         while (secondsLeft > 0) {
-            delay(1000)
+            delay(1000L)
             secondsLeft -= 1
         }
     }
+
     LaunchedEffect(Unit) {
-        delay(250)
+        delay(220L)
         runCatching { focusRequester.requestFocus() }
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        DetailTopBar(title = "Подтверждение", onBack = { state.backToLoginScreen() })
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 17.dp),
+    val contactTarget = state.otpContact.ifBlank {
+        if (ru) "вашу почту" else "your email"
+    }
+    val sentLine = remember(ru, contactTarget, mutedColor, inkColor) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = mutedColor, fontWeight = FontWeight.Normal)) {
+                append(if (ru) "Код был отправлен на email адрес: " else "Code has been sent to the email: ")
+            }
+            withStyle(SpanStyle(color = inkColor, fontWeight = FontWeight.Medium)) {
+                append(contactTarget)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(canvasColor)
+            .statusBarsPadding()
+            .imePadding(),
+    ) {
+        MssAuthTopBar(
+            title = if (ru) "Подтверждение" else "Verification",
+            inkColor = inkColor,
+            onBack = { state.backToLoginScreen() },
+        )
+
+        MssAuthContentCard(
+            modifier = Modifier.weight(1f),
+            outerTopPadding = 1.dp,
+            innerTopPadding = 0.dp,
+            innerBottomPadding = 12.dp,
         ) {
-            Spacer(Modifier.height(10.dp))
-            WireText(
-                text = "Введите код",
-                size = 25.sp,
-                lineHeight = 29.sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(7.dp))
-            WireText(
-                text = "Мы отправили 6-значный код на ${state.otpContact.ifBlank { "вашу почту" }}. Он действует 10 минут.",
-                size = 14.sp,
-                lineHeight = 20.sp,
-                color = SiriusColors.Muted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(18.dp))
-            Box(Modifier.fillMaxWidth()) {
-                BasicTextField(
-                    value = code,
-                    onValueChange = { value ->
-                        code = value.filter { it.isDigit() }.take(6)
-                        state.forgetLoginError()
-                    },
-                    modifier = Modifier
-                        .size(1.dp)
-                        .alpha(0f)
-                        .focusRequester(focusRequester),
-                    enabled = !state.loginBusy,
-                    singleLine = true,
-                    textStyle = TextStyle(fontFamily = AppFontFamily, fontSize = 1.sp, color = Color.Transparent),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    cursorBrush = SolidColor(Color.Transparent),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    repeat(6) { index ->
-                        val digit = code.getOrNull(index)?.toString().orEmpty()
-                        val focused = index == code.length.coerceAtMost(5)
-                        val shape = SiriusShape
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .clip(shape)
-                                .background(SiriusColors.Surface)
-                                .border(1.5.dp, if (focused) SiriusColors.Dark else SiriusColors.Line, shape)
-                                .clickable(enabled = !state.loginBusy) { runCatching { focusRequester.requestFocus() } },
-                            contentAlignment = Alignment.Center,
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val showFullHero = maxHeight >= 440.dp
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .mssFadeBottom(fadeHeight = 24.dp, surfaceColor = cardColor)
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 12.dp, bottom = 24.dp),
+                        // Exact MSS `j.java` case 1 vertical bias `-0.5f` & `spacedBy(24.dp)`
+                        verticalArrangement = Arrangement.spacedBy(22.dp, BiasAlignment.Vertical(-0.5f)),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Image(
+                            imageVector = MssAuthEnvelopeIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(if (showFullHero) 120.dp else 88.dp),
+                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (digit.isNotEmpty()) {
-                                WireText(
-                                    digit,
-                                    size = 19.sp,
-                                    lineHeight = 22.sp,
-                                    weight = FontWeight.Bold,
-                                    color = SiriusColors.Ink,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
+                            WireText(
+                                text = if (ru) "Введите код подтверждения" else "Enter verification code",
+                                size = 20.sp,
+                                lineHeight = 26.sp,
+                                weight = FontWeight.Medium,
+                                color = inkColor,
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            androidx.compose.material3.Text(
+                                text = sentLine,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.widthIn(max = 320.dp),
+                            )
+                        }
+
+                        // Exact MSS 6-slot OTP PinInput with dot scale pop, wave loading, eye toggle & shake
+                        MssPinCodeInput(
+                            value = code,
+                            onValueChange = { digits ->
+                                code = digits
+                                state.forgetLoginError()
+                            },
+                            length = 6,
+                            isLoading = state.loginBusy,
+                            hasError = !state.loginError.isNullOrBlank(),
+                            shakeTrigger = errorShakeTrigger,
+                            initiallyMasked = false,
+                            focusRequester = focusRequester,
+                            onComplete = {
+                                if (code.length == 6 && !state.loginBusy) {
+                                    state.verifyOtp(code)
+                                }
+                            },
+                        )
+
+                        AnimatedVisibility(
+                            visible = !state.loginError.isNullOrBlank(),
+                            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                            exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
+                        ) {
+                            WireText(
+                                text = state.loginError.orEmpty(),
+                                size = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SiriusColors.Danger,
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                            )
                         }
                     }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(Modifier.weight(1f))
-                if (secondsLeft > 0) {
-                    WireText(
-                        text = "Повторно через $secondsLeft с",
-                        size = 12.sp,
-                        lineHeight = 15.sp,
-                        color = SiriusColors.Muted,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .clip(SiriusShape)
-                            .clickable(enabled = !state.loginBusy) {
+
+                    // Pinned MSS bottom action stack (`spacedBy(8.dp)`)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MssPrimaryButton(
+                            text = if (ru) "Подтвердить" else "Verify",
+                            onClick = { state.verifyOtp(code) },
+                            enabled = code.length == 6 && !state.loginBusy,
+                            loading = state.loginBusy,
+                            background = ctaColor,
+                        )
+                        // Exact MSS countdown resend tonal button (`auth_otp_resend` / `Resend in %d sec.`)
+                        MssSecondaryButton(
+                            text = if (secondsLeft > 0) {
+                                if (ru) "Отправить повторно через $secondsLeft с" else "Resend in $secondsLeft sec."
+                            } else {
+                                if (ru) "Отправить код повторно" else "Resend code"
+                            },
+                            onClick = {
                                 resendTick += 1
                                 state.resendOtpCode()
-                            }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    ) {
-                        WireText(
-                            text = "Отправить код",
-                            size = 12.sp,
-                            lineHeight = 15.sp,
-                            weight = FontWeight.SemiBold,
-                            color = SiriusColors.TealDark,
+                            },
+                            enabled = secondsLeft == 0 && !state.loginBusy,
+                        )
+                        // Exact MSS `auth_otp_hint` help trigger
+                        MssTextActionButton(
+                            text = if (ru) "Не пришёл код?" else "Didn't receive a code?",
+                            onClick = { showHelpSheet = true },
+                            enabled = !state.loginBusy,
+                            contentColor = SiriusColors.Primary,
                         )
                     }
                 }
             }
-            if (!state.loginError.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                WireText(
-                    text = state.loginError.orEmpty(),
-                    size = 12.5.sp,
-                    lineHeight = 17.sp,
-                    color = SiriusColors.Danger,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.height(18.dp))
-            SiriusButton(
-                text = "Подтвердить",
-                onClick = { state.verifyOtp(code) },
-                enabled = code.length == 6 && !state.loginBusy,
-                loading = state.loginBusy,
-                height = 52.dp,
-            )
-            Spacer(Modifier.height(10.dp))
+        }
+    }
+
+    MssBottomSheet(
+        visible = showHelpSheet,
+        onDismiss = { showHelpSheet = false },
+        title = if (ru) "Не пришёл код подтверждения?" else "Didn't receive a verification code?",
+        showCloseButton = true,
+        useDialog = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             WireText(
-                text = "Нет письма? Проверьте «Спам» или напишите организатору.",
-                size = 12.sp,
-                lineHeight = 16.sp,
-                color = SiriusColors.Muted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
+                text = if (ru) {
+                    "Проверьте папку «Спам» и убедитесь, что указана почта из заявки на участие. Если письмо не пришло, напишите в службу поддержки: support@siriusbiotech.ru"
+                } else {
+                    "Check your Spam folder and make sure you used your registration email. If you still do not receive a code, contact support: support@siriusbiotech.ru"
+                },
+                size = 14.sp,
+                lineHeight = 20.sp,
+                color = mutedColor,
+                letterSpacing = 0.sp,
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(4.dp))
+            MssPrimaryButton(
+                text = if (ru) "Понятно" else "Got it",
+                onClick = { showHelpSheet = false },
+                background = ctaColor,
+            )
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
+
+// =============================================================================
+// 2. MSS No Access / Participant Not Found Screen
+// =============================================================================
 
 @Composable
 fun NoAccessScreen(state: AppState) {
+    val ru = state.lang != "en"
+    val canvasColor = SiriusColors.Background
+    val cardColor = SiriusColors.SurfaceContainerLowest
+    val inkColor = SiriusColors.Ink
+    val mutedColor = SiriusColors.Muted
+    val ctaColor = SiriusColors.Dark
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .background(canvasColor)
+            .statusBarsPadding(),
     ) {
-        DetailTopBar(title = "Нет доступа", onBack = { state.backToLoginScreen() })
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 17.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        MssAuthTopBar(
+            title = if (ru) "Нет доступа" else "No access",
+            inkColor = inkColor,
+            onBack = { state.backToLoginScreen() },
+        )
+
+        MssAuthContentCard(
+            modifier = Modifier.weight(1f),
+            outerTopPadding = 1.dp,
+            innerTopPadding = 0.dp,
+            innerBottomPadding = 12.dp,
         ) {
-            Spacer(Modifier.height(58.dp))
-            Box(
-                modifier = Modifier
-                    .clip(SiriusShape)
-                    .background(SiriusColors.TealTint)
-                    .padding(horizontal = 22.dp, vertical = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                WireText("!", size = 28.sp, lineHeight = 30.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
+            Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .mssFadeBottom(fadeHeight = 24.dp, surfaceColor = cardColor)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, BiasAlignment.Vertical(-0.35f)),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(SiriusColors.AvatarPlaceholderBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = WireIcons.Attention,
+                            contentDescription = null,
+                            tint = SiriusColors.Primary,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                    WireText(
+                        text = if (ru) "Участник не найден" else "Participant not found",
+                        size = 20.sp,
+                        lineHeight = 26.sp,
+                        weight = FontWeight.Medium,
+                        color = inkColor,
+                        letterSpacing = 0.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    WireText(
+                        text = if (ru) {
+                            "Проверьте почту или обратитесь к организаторам: support@siriusbiotech.ru"
+                        } else {
+                            "Check your email or contact support@siriusbiotech.ru"
+                        },
+                        size = 14.sp,
+                        lineHeight = 20.sp,
+                        color = mutedColor,
+                        letterSpacing = 0.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 320.dp),
+                    )
+                }
+
+                MssPrimaryButton(
+                    text = if (ru) "Назад ко входу" else "Back to sign in",
+                    onClick = { state.backToLoginScreen() },
+                    background = ctaColor,
+                )
             }
-            Spacer(Modifier.height(14.dp))
-            WireText(
-                text = "Участник не найден",
-                size = 22.sp,
-                lineHeight = 27.sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(8.dp))
-            WireText(
-                text = "Проверьте написание почты. Если вы регистрировались на Саммит, но доступ ещё не открыт, напишите организаторам: support@siriusbiotech.ru",
-                size = 14.sp,
-                lineHeight = 20.sp,
-                color = SiriusColors.Muted,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(22.dp))
-            SiriusButton(
-                text = "Назад ко входу",
-                onClick = { state.backToLoginScreen() },
-                height = 52.dp,
-            )
         }
     }
 }
 
+// =============================================================================
+// 3. MSS Password Recovery Screen (3 stages with `TransitionReplace` crossfade,
+//    6-digit PIN input + `MssShakeContainer` + `image_auth_complete_120`)
+// =============================================================================
+
 @Composable
 fun RecoveryScreen(state: AppState) {
+    val ru = state.lang != "en"
+    val canvasColor = SiriusColors.Background
+    val cardColor = SiriusColors.SurfaceContainerLowest
+    val inkColor = SiriusColors.Ink
+    val mutedColor = SiriusColors.Muted
+    val ctaColor = SiriusColors.Dark
+
     var email by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var repeatPassword by rememberSaveable { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
-    val stage = state.recoveryStage.coerceIn(0, 2)
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        val compact = maxWidth < 340.dp
-        Column(Modifier.fillMaxSize()) {
-            DetailTopBar(title = "Восстановление доступа", onBack = { state.backToLoginScreen() })
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 17.dp),
-            ) {
-                Spacer(Modifier.height(12.dp))
-                WireText(
-                    text = if (stage == 2) "Пароль изменён" else "Восстановите пароль",
-                    size = if (compact) 22.sp else 25.sp,
-                    lineHeight = 29.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                )
-                Spacer(Modifier.height(8.dp))
-                WireText(
-                    text = when (stage) {
-                        0 -> "Отправим код на почту, указанную при регистрации."
-                        1 -> "Введите код из письма и придумайте новый пароль."
-                        else -> "Теперь можно войти с почтой и новым паролем."
-                    },
-                    size = 14.sp,
-                    lineHeight = 20.sp,
-                    color = SiriusColors.Muted,
-                )
-                Spacer(Modifier.height(18.dp))
-                when (stage) {
+    var errorShakeTrigger by remember { mutableIntStateOf(0) }
+    var lastErrorSeen by remember { mutableStateOf<String?>(null) }
+
+    val stage = state.recoveryStage.coerceIn(0, 2)
+    val activeError = localError ?: state.recoveryError
+
+    LaunchedEffect(activeError) {
+        if (!activeError.isNullOrBlank() && activeError != lastErrorSeen) {
+            errorShakeTrigger += 1
+        }
+        lastErrorSeen = activeError
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(canvasColor)
+            .statusBarsPadding()
+            .imePadding(),
+    ) {
+        MssAuthTopBar(
+            title = if (ru) "Восстановление" else "Recovery",
+            inkColor = inkColor,
+            onBack = {
+                if (stage == 1 && !state.recoveryBusy) {
+                    code = ""
+                    password = ""
+                    repeatPassword = ""
+                    localError = null
+                    state.editRecoveryEmail()
+                } else {
+                    state.backToLoginScreen()
+                }
+            },
+        )
+
+        MssAuthContentCard(
+            modifier = Modifier.weight(1f),
+            outerTopPadding = 1.dp,
+            innerTopPadding = 0.dp,
+            innerBottomPadding = 12.dp,
+        ) {
+            AnimatedContent(
+                targetState = stage,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = { mssFadeTransition() },
+                label = "MssRecoveryStageTransition",
+            ) { currentStage ->
+                when (currentStage) {
                     0 -> {
-                        SiriusTextField(
-                            label = "Электронная почта",
-                            value = email,
-                            onValueChange = { email = it; localError = null },
-                            placeholder = "name@example.com",
-                            keyboardType = KeyboardType.Email,
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .mssFadeBottom(fadeHeight = 24.dp, surfaceColor = cardColor)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(top = 12.dp, bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    WireText(
+                                        text = if (ru) "Восстановление пароля" else "Reset password",
+                                        size = 20.sp,
+                                        lineHeight = 26.sp,
+                                        weight = FontWeight.Medium,
+                                        color = inkColor,
+                                        letterSpacing = 0.sp,
+                                    )
+                                    WireText(
+                                        text = if (ru) {
+                                            "Отправим одноразовый код на почту, указанную при регистрации."
+                                        } else {
+                                            "We'll send a verification code to your registration email."
+                                        },
+                                        size = 14.sp,
+                                        lineHeight = 20.sp,
+                                        color = mutedColor,
+                                        letterSpacing = 0.sp,
+                                    )
+                                }
+
+                                MssFlatField(
+                                    label = if (ru) "Электронная почта" else "Email",
+                                    value = email,
+                                    onValueChange = {
+                                        email = it
+                                        localError = null
+                                    },
+                                    placeholder = "name@example.com",
+                                    keyboardType = KeyboardType.Email,
+                                    enabled = !state.recoveryBusy,
+                                    isError = !activeError.isNullOrBlank(),
+                                )
+
+                                MssShakeContainer(triggerKey = errorShakeTrigger) {
+                                    AnimatedVisibility(
+                                        visible = !activeError.isNullOrBlank(),
+                                        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                                        exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
+                                    ) {
+                                        WireText(
+                                            text = activeError.orEmpty(),
+                                            size = 13.sp,
+                                            lineHeight = 18.sp,
+                                            color = SiriusColors.Danger,
+                                            letterSpacing = 0.sp,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MssPrimaryButton(
+                                    text = if (ru) "Получить код" else "Send code",
+                                    onClick = {
+                                        localError = if (email.isBlank() || '@' !in email) {
+                                            if (ru) "Введите почту, указанную при регистрации" else "Enter your registration email"
+                                        } else {
+                                            null
+                                        }
+                                        if (localError == null) {
+                                            state.requestPasswordReset(email)
+                                        }
+                                    },
+                                    enabled = !state.recoveryBusy,
+                                    loading = state.recoveryBusy,
+                                    background = ctaColor,
+                                )
+                                MssSecondaryButton(
+                                    text = if (ru) "Назад" else "Back",
+                                    onClick = { state.backToLoginScreen() },
+                                    enabled = !state.recoveryBusy,
+                                )
+                            }
+                        }
                     }
+
                     1 -> {
-                        WireText(
-                            text = "Код отправлен на ${state.recoveryContact}",
-                            size = 13.sp,
-                            lineHeight = 18.sp,
-                            color = SiriusColors.TealDark,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        SiriusTextField(
-                            label = "Код из письма",
-                            value = code,
-                            onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6); localError = null },
-                            placeholder = "6 цифр",
-                            keyboardType = KeyboardType.NumberPassword,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        SiriusTextField(
-                            label = "Новый пароль",
-                            value = password,
-                            onValueChange = { password = it; localError = null },
-                            placeholder = "12–128 символов",
-                            keyboardType = KeyboardType.Password,
-                            isPassword = true,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        SiriusTextField(
-                            label = "Повторите пароль",
-                            value = repeatPassword,
-                            onValueChange = { repeatPassword = it; localError = null },
-                            placeholder = "Повторите пароль",
-                            keyboardType = KeyboardType.Password,
-                            isPassword = true,
-                        )
+                        val contactLine = remember(ru, state.recoveryContact, mutedColor, inkColor) {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = mutedColor)) {
+                                    append(if (ru) "Код отправлен на " else "Code sent to ")
+                                }
+                                withStyle(SpanStyle(color = inkColor, fontWeight = FontWeight.Medium)) {
+                                    append(state.recoveryContact.ifBlank { state.recoveryEmail })
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .mssFadeBottom(fadeHeight = 24.dp, surfaceColor = cardColor)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(top = 12.dp, bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    WireText(
+                                        text = if (ru) "Новый пароль" else "New password",
+                                        size = 20.sp,
+                                        lineHeight = 26.sp,
+                                        weight = FontWeight.Medium,
+                                        color = inkColor,
+                                        letterSpacing = 0.sp,
+                                    )
+                                    androidx.compose.material3.Text(
+                                        text = contactLine,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        letterSpacing = 0.sp,
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    WireText(
+                                        text = if (ru) "Код из письма" else "Code from email",
+                                        size = 12.sp,
+                                        lineHeight = 16.sp,
+                                        weight = FontWeight.Medium,
+                                        color = mutedColor,
+                                        letterSpacing = 0.sp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    MssPinCodeInput(
+                                        value = code,
+                                        onValueChange = { digits ->
+                                            code = digits
+                                            localError = null
+                                        },
+                                        length = 6,
+                                        isLoading = state.recoveryBusy,
+                                        hasError = !activeError.isNullOrBlank() && code.length < 6,
+                                        shakeTrigger = errorShakeTrigger,
+                                        initiallyMasked = false,
+                                    )
+                                }
+
+                                MssFlatField(
+                                    label = if (ru) "Новый пароль" else "New password",
+                                    value = password,
+                                    onValueChange = {
+                                        password = it
+                                        localError = null
+                                    },
+                                    placeholder = if (ru) "12–128 символов" else "12–128 characters",
+                                    keyboardType = KeyboardType.Password,
+                                    isPassword = true,
+                                    enabled = !state.recoveryBusy,
+                                )
+                                MssFlatField(
+                                    label = if (ru) "Повторите пароль" else "Confirm password",
+                                    value = repeatPassword,
+                                    onValueChange = {
+                                        repeatPassword = it
+                                        localError = null
+                                    },
+                                    placeholder = if (ru) "Повторите пароль" else "Repeat password",
+                                    keyboardType = KeyboardType.Password,
+                                    isPassword = true,
+                                    enabled = !state.recoveryBusy,
+                                )
+
+                                MssShakeContainer(triggerKey = errorShakeTrigger) {
+                                    AnimatedVisibility(
+                                        visible = !activeError.isNullOrBlank(),
+                                        enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                                        exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
+                                    ) {
+                                        WireText(
+                                            text = activeError.orEmpty(),
+                                            size = 13.sp,
+                                            lineHeight = 18.sp,
+                                            color = SiriusColors.Danger,
+                                            letterSpacing = 0.sp,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MssPrimaryButton(
+                                    text = if (ru) "Сохранить пароль" else "Save password",
+                                    onClick = {
+                                        localError = when {
+                                            code.length != 6 -> if (ru) "Введите 6-значный код" else "Enter 6-digit code"
+                                            password.length < 12 -> if (ru) "Минимум 12 символов" else "At least 12 characters"
+                                            password != repeatPassword -> if (ru) "Пароли не совпадают" else "Passwords don't match"
+                                            else -> null
+                                        }
+                                        if (localError == null) {
+                                            state.confirmPasswordReset(code, password)
+                                        }
+                                    },
+                                    enabled = !state.recoveryBusy,
+                                    loading = state.recoveryBusy,
+                                    background = ctaColor,
+                                )
+                                MssSecondaryButton(
+                                    text = if (ru) "Изменить почту" else "Change email",
+                                    onClick = {
+                                        code = ""
+                                        password = ""
+                                        repeatPassword = ""
+                                        localError = null
+                                        state.editRecoveryEmail()
+                                    },
+                                    enabled = !state.recoveryBusy,
+                                )
+                            }
+                        }
                     }
+
                     else -> {
-                        AppCard(
-                            background = SiriusColors.TealTint,
-                            borderColor = Color(0xFFBFDCDC),
-                            padding = androidx.compose.foundation.layout.PaddingValues(14.dp),
-                        ) {
-                            WireText("Доступ восстановлен", size = 14.5.sp, lineHeight = 18.sp, weight = FontWeight.Bold, color = SiriusColors.TealDark)
-                            WireText(
-                                text = "Пароль для ${state.recoveryEmail} обновлён. Войдите с почтой и новым паролем.",
-                                size = 13.sp,
-                                lineHeight = 18.sp,
-                                color = SiriusColors.Ink,
-                                modifier = Modifier.padding(top = 4.dp),
+                        // Exact MSS `WelcomeScreenKt` completion visual (`image_auth_complete_120`, `24sp/32sp`)
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .mssFadeBottom(fadeHeight = 24.dp, surfaceColor = cardColor)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp, BiasAlignment.Vertical(-0.4f)),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Spacer(Modifier.height(20.dp))
+                                Image(
+                                    imageVector = WireIcons.AuthComplete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(120.dp),
+                                )
+                                Spacer(Modifier.height(20.dp))
+                                WireText(
+                                    text = if (ru) "Пароль изменён" else "Password updated",
+                                    size = 24.sp,
+                                    lineHeight = 32.sp,
+                                    weight = FontWeight.Medium,
+                                    color = inkColor,
+                                    letterSpacing = 0.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                WireText(
+                                    text = if (ru) {
+                                        "Пароль для ${state.recoveryEmail} обновлён. Теперь можно войти."
+                                    } else {
+                                        "Password for ${state.recoveryEmail} has been updated. You can now sign in."
+                                    },
+                                    size = 14.sp,
+                                    lineHeight = 20.sp,
+                                    color = mutedColor,
+                                    letterSpacing = 0.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+
+                            MssPrimaryButton(
+                                text = if (ru) "Ко входу" else "Back to sign in",
+                                onClick = { state.backToLoginScreen() },
+                                background = ctaColor,
                             )
                         }
                     }
                 }
-                val error = localError ?: state.recoveryError
-                if (!error.isNullOrBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    WireText(error, size = 12.5.sp, lineHeight = 17.sp, color = SiriusColors.Danger)
-                }
-                Spacer(Modifier.height(18.dp))
-                when (stage) {
-                    0 -> {
-                        SiriusButton(
-                            text = "Получить код",
-                            onClick = {
-                                localError = if (email.isBlank() || '@' !in email) "Введите почту, указанную при регистрации" else null
-                                if (localError == null) state.requestPasswordReset(email)
-                            },
-                            enabled = !state.recoveryBusy,
-                            loading = state.recoveryBusy,
-                            height = 52.dp,
-                        )
-                    }
-                    1 -> {
-                        SiriusButton(
-                            text = "Сохранить пароль",
-                            onClick = {
-                                localError = when {
-                                    code.length != 6 -> "Введите 6-значный код из письма"
-                                    password.length < 12 -> "Пароль должен содержать 12–128 символов"
-                                    password != repeatPassword -> "Пароли не совпадают"
-                                    else -> null
-                                }
-                                if (localError == null) state.confirmPasswordReset(code, password)
-                            },
-                            enabled = !state.recoveryBusy,
-                            loading = state.recoveryBusy,
-                            height = 52.dp,
-                        )
-                        CenteredTextLink("Изменить почту", onClick = {
-                            code = ""
-                            password = ""
-                            repeatPassword = ""
-                            localError = null
-                            state.editRecoveryEmail()
-                        })
-                    }
-                    else -> {
-                        SiriusButton(
-                            text = "Ко входу",
-                            onClick = { state.backToLoginScreen() },
-                            height = 52.dp,
-                        )
-                    }
-                }
-                if (stage != 2) {
-                    Spacer(Modifier.height(8.dp))
-                    SiriusButton(
-                        text = "Назад",
-                        onClick = { state.backToLoginScreen() },
-                        kind = SiriusButtonKind.Secondary,
-                        height = 50.dp,
-                        enabled = !state.recoveryBusy,
-                    )
-                }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }
 }
 
-@Composable
-private fun OnboardingTopBar(stepLabel: String?, onBack: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(SiriusColors.Background)
-            .statusBarsPadding()
-            .padding(start = 17.dp, end = 17.dp, top = 12.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(SiriusShape)
-                .background(SiriusColors.Surface)
-                .border(1.5.dp, SiriusColors.Line, SiriusShape)
-                .clickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            WireText("←", size = 20.sp, lineHeight = 22.sp, color = SiriusColors.Ink, softWrap = false)
-        }
-        if (stepLabel != null) {
-            Spacer(Modifier.width(12.dp))
-            WireText(
-                text = stepLabel.uppercase(),
-                size = 11.5.sp,
-                lineHeight = 14.sp,
-                weight = FontWeight.SemiBold,
-                color = SiriusColors.Muted,
-                letterSpacing = 0.4.sp,
-            )
-        }
-    }
-}
+// =============================================================================
+// 4. MSS Registration & Profile Onboarding Screen (`auth/common/v.java`
+//    + `event_privacy_view.xml` + MSS `ContentCard`)
+// =============================================================================
 
 @Composable
 fun OnboardingScreen(state: AppState) {
+    val ru = state.lang != "en"
+    val canvasColor = SiriusColors.Background
+    val cardColor = SiriusColors.SurfaceContainerLowest
+    val inkColor = SiriusColors.Ink
+    val mutedColor = SiriusColors.Muted
+    val ctaColor = SiriusColors.Dark
+    val accentBlue = SiriusColors.Primary
+
     val step = state.onboardingStep.coerceIn(0, 4)
     val sectionLabels = listOf(
-        "Основные данные",
-        "Сведения об организации",
-        "Контакты для связи",
-        "Интересы и фото",
+        if (ru) "Основные данные" else "Basic details",
+        if (ru) "Организация" else "Organization",
+        if (ru) "Контакты" else "Contacts",
+        if (ru) "Интересы и фото" else "Interests & photo",
     )
+
     var password by rememberSaveable { mutableStateOf("") }
     var repeatPassword by rememberSaveable { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
     var interestsSheetOpen by remember { mutableStateOf(false) }
+    var consentSheetOpen by remember { mutableStateOf(false) }
     var customInterest by remember { mutableStateOf("") }
+
+    var errorShakeTrigger by remember { mutableIntStateOf(0) }
+    var lastErrorSeen by remember { mutableStateOf<String?>(null) }
+
+    val activeError = localError ?: state.onboardingError
+
+    LaunchedEffect(activeError) {
+        if (!activeError.isNullOrBlank() && activeError != lastErrorSeen) {
+            errorShakeTrigger += 1
+        }
+        lastErrorSeen = activeError
+    }
+
     val pickPhoto = rememberPhotoPicker { picked ->
         if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        OnboardingTopBar(
-            stepLabel = if (step < 4) "Шаг ${step + 1} из 4" else null,
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(canvasColor)
+            .statusBarsPadding()
+            .imePadding(),
+    ) {
+        MssAuthTopBar(
+            title = if (step < 4) {
+                if (ru) "Профиль · ${step + 1}/4" else "Profile · ${step + 1}/4"
+            } else {
+                if (ru) "Пароль" else "Password"
+            },
+            inkColor = inkColor,
             onBack = { state.onboardingBack() },
         )
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val compact = maxWidth < 340.dp
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 17.dp),
-            ) {
-                Spacer(Modifier.height(2.dp))
-                WireText(
-                    text = if (step < 4) "Заполните профиль" else "Установите пароль",
-                    size = if (compact) 23.sp else 26.sp,
-                    lineHeight = if (compact) 27.sp else 30.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    letterSpacing = (-0.5).sp,
-                )
-                Spacer(Modifier.height(5.dp))
-                WireText(
-                    text = if (step < 4) sectionLabels[step] else "Так можно будет входить без кода из письма.",
-                    size = 14.sp,
-                    lineHeight = 19.sp,
-                    weight = if (step < 4) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (step < 4) SiriusColors.TealDark else SiriusColors.Muted,
-                )
-                Spacer(Modifier.height(14.dp))
 
-                when (step) {
-                    0 -> {
+        MssAuthContentCard(
+            modifier = Modifier.weight(1f),
+            outerTopPadding = 1.dp,
+            innerTopPadding = 12.dp,
+            innerBottomPadding = 12.dp,
+        ) {
+            MssAnimatedProgressBar(
+                progress = (step + 1) / 5f,
+                trackColor = SiriusColors.SurfaceDim,
+                fillColor = SiriusColors.Primary,
+            )
+            Spacer(Modifier.height(14.dp))
+
+            AnimatedContent(
+                targetState = step,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = { mssFadeTransition() },
+                label = "MssOnboardingStepCrossfade",
+            ) { currentStep ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .mssFadeBottom(fadeHeight = 24.dp, surfaceColor = cardColor)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (!state.onboardingNotice.isNullOrBlank() && currentStep == 0) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MssShapes.Control)
+                                .background(SiriusColors.PrimaryContainer)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            SiriusTextField(
-                                label = "Фамилия",
-                                value = state.draftSurname,
-                                onValueChange = { state.draftSurname = it; localError = null },
-                                placeholder = "Петрова",
-                                modifier = Modifier.weight(1f),
+                            Icon(
+                                imageVector = WireIcons.Info,
+                                contentDescription = null,
+                                tint = SiriusColors.Primary,
+                                modifier = Modifier.size(20.dp),
                             )
-                            SiriusTextField(
-                                label = "Имя",
-                                value = state.draftGivenName,
-                                onValueChange = { state.draftGivenName = it; localError = null },
-                                placeholder = "Анна",
+                            WireText(
+                                text = state.onboardingNotice.orEmpty(),
+                                size = 13.sp,
+                                lineHeight = 18.sp,
+                                color = inkColor,
+                                letterSpacing = 0.sp,
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        Spacer(Modifier.height(10.dp))
-                        SiriusTextField(
-                            label = "Отчество",
-                            value = state.draftPatronymic,
-                            onValueChange = { state.draftPatronymic = it },
-                            placeholder = "Сергеевна",
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        WireText(
+                            text = if (currentStep < 4) {
+                                if (ru) "Заполните профиль" else "Complete profile"
+                            } else {
+                                if (ru) "Установите пароль" else "Set password"
+                            },
+                            size = 20.sp,
+                            lineHeight = 26.sp,
+                            weight = FontWeight.Medium,
+                            color = inkColor,
+                            letterSpacing = 0.sp,
                         )
-                        Spacer(Modifier.height(14.dp))
-                        WireText("Категория участника", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
-                        Spacer(Modifier.height(7.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ONBOARDING_CATEGORIES.forEach { category ->
-                                val selected = state.draftCategory == category
-                                val shape = SiriusShape
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(shape)
-                                        .background(if (selected) SiriusColors.TealTint else SiriusColors.Surface)
-                                        .border(1.5.dp, if (selected) SiriusColors.TealDark else SiriusColors.Line, shape)
-                                        .clickable {
-                                            state.draftCategory = category
-                                            localError = null
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    WireText(
-                                        text = category,
-                                        size = 13.5.sp,
-                                        lineHeight = 18.sp,
-                                        weight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = SiriusColors.Ink,
-                                        modifier = Modifier.weight(1f),
+                        WireText(
+                            text = if (currentStep < 4) {
+                                sectionLabels[currentStep]
+                            } else {
+                                if (ru) "Чтобы входить без одноразового кода." else "For quick sign-in without a code."
+                            },
+                            size = 14.sp,
+                            lineHeight = 20.sp,
+                            color = mutedColor,
+                            letterSpacing = 0.sp,
+                        )
+                    }
+
+                    when (currentStep) {
+                        0 -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                MssFlatField(
+                                    label = if (ru) "Фамилия" else "Last name",
+                                    value = state.draftSurname,
+                                    onValueChange = {
+                                        state.draftSurname = it
+                                        localError = null
+                                    },
+                                    placeholder = if (ru) "Петрова" else "Petrova",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MssFlatField(
+                                    label = if (ru) "Имя" else "First name",
+                                    value = state.draftGivenName,
+                                    onValueChange = {
+                                        state.draftGivenName = it
+                                        localError = null
+                                    },
+                                    placeholder = if (ru) "Анна" else "Anna",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            MssFlatField(
+                                label = if (ru) "Отчество" else "Middle name",
+                                value = state.draftPatronymic,
+                                onValueChange = { state.draftPatronymic = it },
+                                placeholder = if (ru) "Сергеевна" else "Sergeevna",
+                            )
+
+                            Spacer(Modifier.height(2.dp))
+                            WireText(
+                                text = if (ru) "Категория участника" else "Category",
+                                size = 12.sp,
+                                lineHeight = 16.sp,
+                                weight = FontWeight.Medium,
+                                color = mutedColor,
+                                letterSpacing = 0.sp,
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ONBOARDING_CATEGORIES.forEach { category ->
+                                    val selected = state.draftCategory == category
+                                    val rowBg by animateColorAsState(
+                                        targetValue = if (selected) SiriusColors.PrimaryContainer else SiriusColors.SurfaceContainerHigh,
+                                        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+                                        label = "OnboardingCategoryBg",
                                     )
-                                    Spacer(Modifier.width(10.dp))
-                                    Box(
+                                    val rowBorder by animateColorAsState(
+                                        targetValue = if (selected) accentBlue else Color.Transparent,
+                                        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+                                        label = "OnboardingCategoryBorder",
+                                    )
+                                    Row(
                                         modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(SiriusShape)
-                                            .background(if (selected) SiriusColors.TealDark else SiriusColors.Surface)
-                                            .border(1.5.dp, if (selected) SiriusColors.TealDark else SiriusColors.LineStrong, SiriusShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (selected) {
-                                            Icon(
-                                                imageVector = WireIcons.Check,
-                                                contentDescription = "Выбрано",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(14.dp),
+                                            .fillMaxWidth()
+                                            .clip(MssShapes.Control)
+                                            .background(rowBg)
+                                            .then(
+                                                if (rowBorder != Color.Transparent) {
+                                                    Modifier.border(1.dp, rowBorder, MssShapes.Control)
+                                                } else {
+                                                    Modifier
+                                                },
                                             )
+                                            .mssMenuViewPress()
+                                            .clickable {
+                                                state.draftCategory = category
+                                                localError = null
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        WireText(
+                                            text = category,
+                                            size = 14.sp,
+                                            lineHeight = 20.sp,
+                                            weight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                            color = inkColor,
+                                            letterSpacing = 0.sp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(if (selected) accentBlue else Color.Transparent)
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    color = if (selected) accentBlue else SiriusColors.Outline,
+                                                    shape = CircleShape,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = WireIcons.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+
+                            if (state.onboardingRequiresConsent) {
+                                MssEventPrivacyConsentRow(
+                                    checked = state.onboardingConsentAccepted,
+                                    ru = ru,
+                                    onCheckedChange = {
+                                        state.onboardingConsentAccepted = it
+                                        localError = null
+                                    },
+                                    onOpenPrivacy = { consentSheetOpen = true },
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
                         }
-                    }
-                    1 -> {
-                        SiriusTextField(
-                            label = "Организация",
-                            value = state.draftCompany,
-                            onValueChange = { state.draftCompany = it; localError = null },
-                            placeholder = "BIOCAD",
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        SiriusTextField(
-                            label = "Должность или статус",
-                            value = state.draftPosition,
-                            onValueChange = { state.draftPosition = it; localError = null },
-                            placeholder = "Руководитель направления",
-                        )
-                    }
-                    2 -> {
-                        SiriusTextField(
-                            label = "Электронная почта",
-                            value = state.profile?.email.orEmpty(),
-                            onValueChange = {},
-                            placeholder = "Почта подтверждена",
-                            enabled = false,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        SiriusTextField(
-                            label = "Телефон",
-                            value = state.draftPhone,
-                            onValueChange = { state.draftPhone = it },
-                            placeholder = "+7 (999) 123-45-67",
-                            keyboardType = KeyboardType.Phone,
-                        )
-                    }
-                    3 -> {
-                        AppCard(padding = androidx.compose.foundation.layout.PaddingValues(13.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RemotePhoto(url = state.profile?.avatarUrl, size = if (compact) 48.dp else 54.dp)
+
+                        1 -> {
+                            MssFlatField(
+                                label = if (ru) "Организация" else "Organization",
+                                value = state.draftCompany,
+                                onValueChange = {
+                                    state.draftCompany = it
+                                    localError = null
+                                },
+                                placeholder = "BIOCAD",
+                            )
+                            MssFlatField(
+                                label = if (ru) "Должность или статус" else "Role / Title",
+                                value = state.draftPosition,
+                                onValueChange = {
+                                    state.draftPosition = it
+                                    localError = null
+                                },
+                                placeholder = if (ru) "Руководитель направления" else "Head of R&D",
+                            )
+                        }
+
+                        2 -> {
+                            val verifiedEmail = state.profile?.email.orEmpty()
+                            MssFlatField(
+                                label = if (ru) "Электронная почта" else "Email",
+                                value = if (verifiedEmail.isNotBlank()) verifiedEmail else state.draftEmail,
+                                onValueChange = { state.draftEmail = it },
+                                placeholder = "name@example.com",
+                                keyboardType = KeyboardType.Email,
+                                enabled = verifiedEmail.isBlank(),
+                            )
+                            MssFlatField(
+                                label = if (ru) "Телефон" else "Phone",
+                                value = state.draftPhone,
+                                onValueChange = { state.draftPhone = it },
+                                placeholder = "+7 (999) 123-45-67",
+                                keyboardType = KeyboardType.Phone,
+                            )
+                        }
+
+                        3 -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MssShapes.Control)
+                                    .background(SiriusColors.SurfaceContainerHigh)
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MssAvatar(
+                                    name = listOf(state.draftGivenName, state.draftSurname)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" "),
+                                    avatarUrl = state.profile?.avatarUrl,
+                                    size = 56.dp,
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
                                     WireText(
-                                        text = "Фото профиля",
-                                        size = 14.5.sp,
-                                        lineHeight = 18.sp,
-                                        weight = FontWeight.Bold,
-                                        color = SiriusColors.Ink,
+                                        text = if (ru) "Фото профиля" else "Profile photo",
+                                        size = 15.sp,
+                                        lineHeight = 20.sp,
+                                        weight = FontWeight.Medium,
+                                        color = inkColor,
+                                        letterSpacing = 0.sp,
                                     )
                                     WireText(
-                                        text = "Поможет участникам узнать вас",
+                                        text = if (ru) "Поможет участникам узнать вас" else "Helps others recognize you",
                                         size = 12.sp,
-                                        lineHeight = 15.sp,
-                                        color = SiriusColors.Muted,
-                                        modifier = Modifier.padding(top = 3.dp),
+                                        lineHeight = 16.sp,
+                                        color = mutedColor,
+                                        letterSpacing = 0.sp,
+                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 PillButton(
-                                    text = if (state.profile?.avatarUrl.isNullOrBlank()) "Добавить" else "Заменить",
+                                    text = if (state.profile?.avatarUrl.isNullOrBlank()) {
+                                        if (ru) "Добавить" else "Add"
+                                    } else {
+                                        if (ru) "Заменить" else "Replace"
+                                    },
                                     onClick = pickPhoto,
                                     primary = false,
                                     enabled = !state.avatarUploading,
                                     loading = state.avatarUploading,
-                                    height = 36.dp,
-                                    horizontalPadding = 11.dp,
-                                    fontSize = 12.sp,
+                                    height = 38.dp,
+                                    horizontalPadding = 12.dp,
+                                    fontSize = 13.sp,
                                 )
                             }
-                        }
-                        Spacer(Modifier.height(16.dp))
-                        WireText("О себе", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                        Spacer(Modifier.height(8.dp))
-                        SiriusTextField(
-                            label = "",
-                            value = state.draftBio,
-                            onValueChange = { state.draftBio = it.take(600) },
-                            placeholder = "Расскажите о своём опыте и интересах",
-                            singleLine = false,
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        WireText("Интересы", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                        Spacer(Modifier.height(9.dp))
-                        InterestTagsRow(
-                            interests = state.draftInterests,
-                            onRemove = { value -> state.draftInterests = state.draftInterests - value },
-                            onAdd = { interestsSheetOpen = true },
-                        )
-                    }
-                    else -> {
-                        SiriusTextField(
-                            label = "Пароль",
-                            value = password,
-                            onValueChange = { password = it; localError = null },
-                            placeholder = "12–128 символов",
-                            keyboardType = KeyboardType.Password,
-                            isPassword = true,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        SiriusTextField(
-                            label = "Повторите пароль",
-                            value = repeatPassword,
-                            onValueChange = { repeatPassword = it; localError = null },
-                            placeholder = "Повторите пароль",
-                            keyboardType = KeyboardType.Password,
-                            isPassword = true,
-                        )
-                    }
-                }
 
-                val error = localError ?: state.onboardingError
-                if (!error.isNullOrBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    WireText(error, size = 12.5.sp, lineHeight = 17.sp, color = SiriusColors.Danger)
+                            MssFlatField(
+                                label = if (ru) "О себе" else "Bio",
+                                value = state.draftBio,
+                                onValueChange = { state.draftBio = it.take(600) },
+                                placeholder = if (ru) "Кратко о вашем опыте и задачах" else "Briefly about your work",
+                                singleLine = false,
+                            )
+
+                            WireText(
+                                text = if (ru) "Интересы" else "Interests",
+                                size = 12.sp,
+                                lineHeight = 16.sp,
+                                weight = FontWeight.Medium,
+                                color = mutedColor,
+                                letterSpacing = 0.sp,
+                            )
+                            InterestTagsRow(
+                                interests = state.draftInterests,
+                                chipBg = SiriusColors.PrimaryContainer,
+                                chipInk = inkColor,
+                                addLabel = if (ru) "+ Добавить" else "+ Add",
+                                onRemove = { value -> state.draftInterests = state.draftInterests - value },
+                                onAdd = { interestsSheetOpen = true },
+                            )
+                        }
+
+                        else -> {
+                            MssFlatField(
+                                label = if (ru) "Пароль" else "Password",
+                                value = password,
+                                onValueChange = {
+                                    password = it
+                                    localError = null
+                                },
+                                placeholder = if (ru) "12–128 символов" else "12–128 characters",
+                                keyboardType = KeyboardType.Password,
+                                isPassword = true,
+                                enabled = !state.onboardingBusy,
+                            )
+                            MssFlatField(
+                                label = if (ru) "Повторите пароль" else "Confirm password",
+                                value = repeatPassword,
+                                onValueChange = {
+                                    repeatPassword = it
+                                    localError = null
+                                },
+                                placeholder = if (ru) "Повторите пароль" else "Repeat password",
+                                keyboardType = KeyboardType.Password,
+                                isPassword = true,
+                                enabled = !state.onboardingBusy,
+                            )
+                        }
+                    }
+
+                    MssShakeContainer(triggerKey = errorShakeTrigger) {
+                        AnimatedVisibility(
+                            visible = !activeError.isNullOrBlank(),
+                            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+                            exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
+                        ) {
+                            WireText(
+                                text = activeError.orEmpty(),
+                                size = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SiriusColors.Danger,
+                                letterSpacing = 0.sp,
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.height(16.dp))
+            }
+
+            // Pinned MSS bottom action stack (`spacedBy(8.dp)`)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 when (step) {
-                    0, 1, 2 -> {
-                        SiriusButton(
-                            text = "Далее",
+                    0, 1 -> {
+                        MssPrimaryButton(
+                            text = if (ru) "Далее" else "Continue",
                             onClick = { state.onboardingNext() },
                             enabled = !state.onboardingBusy,
-                            height = 52.dp,
+                            background = ctaColor,
                         )
-                        if (step == 2) {
-                            CenteredTextLink("Пропустить", onClick = { state.onboardingStepNext() })
-                        }
                     }
-                    3 -> {
-                        SiriusButton(
-                            text = "Далее",
+
+                    2 -> {
+                        MssPrimaryButton(
+                            text = if (ru) "Далее" else "Continue",
+                            onClick = { state.onboardingNext() },
+                            enabled = !state.onboardingBusy,
+                            background = ctaColor,
+                        )
+                        MssSecondaryButton(
+                            text = if (ru) "Пропустить" else "Skip",
                             onClick = { state.onboardingStepNext() },
                             enabled = !state.onboardingBusy,
-                            height = 52.dp,
                         )
-                        CenteredTextLink(
-                            text = "Пропустить",
+                    }
+
+                    3 -> {
+                        MssPrimaryButton(
+                            text = if (ru) "Далее" else "Continue",
+                            onClick = { state.onboardingStepNext() },
+                            enabled = !state.onboardingBusy,
+                            background = ctaColor,
+                        )
+                        MssSecondaryButton(
+                            text = if (ru) "Пропустить" else "Skip",
                             onClick = {
                                 state.draftBio = ""
                                 state.draftInterests = emptyList()
                                 state.onboardingStepNext()
                             },
+                            enabled = !state.onboardingBusy,
                         )
                     }
+
                     else -> {
-                        SiriusButton(
-                            text = "Установить пароль",
+                        MssPrimaryButton(
+                            text = if (ru) "Установить пароль" else "Set password",
                             onClick = {
                                 localError = when {
-                                    password.length < 12 -> "Пароль должен содержать 12–128 символов"
-                                    password != repeatPassword -> "Пароли не совпадают"
+                                    password.length < 12 -> if (ru) "Минимум 12 символов" else "At least 12 characters"
+                                    password != repeatPassword -> if (ru) "Пароли не совпадают" else "Passwords don't match"
                                     else -> null
                                 }
-                                if (localError == null) state.finishOnboarding(password)
+                                if (localError == null) {
+                                    state.finishOnboarding(password)
+                                }
                             },
                             enabled = !state.onboardingBusy,
                             loading = state.onboardingBusy,
-                            height = 52.dp,
+                            background = ctaColor,
                         )
-                        CenteredTextLink("Позже", onClick = { state.finishOnboarding(null) })
+                        MssSecondaryButton(
+                            text = if (ru) "Сделаю это позже" else "Later",
+                            onClick = { state.finishOnboarding(null) },
+                            enabled = !state.onboardingBusy,
+                        )
                     }
                 }
-                Spacer(Modifier.height(28.dp))
             }
         }
     }
 
-    if (interestsSheetOpen) {
-        WireBottomSheet(onDismiss = { interestsSheetOpen = false }) {
+    MssBottomSheet(
+        visible = interestsSheetOpen,
+        onDismiss = { interestsSheetOpen = false },
+        title = if (ru) "Добавить интерес" else "Add interest",
+        showCloseButton = true,
+        useDialog = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    WireText("Добавить интерес", size = 19.sp, lineHeight = 23.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                    WireText(
-                        text = "Выберите из подборки или введите свой",
-                        size = 12.5.sp,
-                        lineHeight = 16.sp,
-                        color = SiriusColors.Muted,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                CloseButton(onClick = { interestsSheetOpen = false })
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SiriusTextField(
+                MssFlatField(
                     label = "",
                     value = customInterest,
                     onValueChange = { customInterest = it.take(60) },
-                    placeholder = "Свой интерес",
+                    placeholder = if (ru) "Свой интерес" else "Custom topic",
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -817,14 +1304,20 @@ fun OnboardingScreen(state: AppState) {
                         customInterest = ""
                     },
                     enabled = customInterest.isNotBlank(),
-                    height = 50.dp,
-                    horizontalPadding = 16.dp,
+                    height = 56.dp,
+                    horizontalPadding = 18.dp,
                     fontSize = 18.sp,
                 )
             }
-            Spacer(Modifier.height(14.dp))
-            WireText("Популярные темы", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
-            Spacer(Modifier.height(8.dp))
+
+            WireText(
+                text = if (ru) "Популярные темы" else "Popular topics",
+                size = 12.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Medium,
+                color = mutedColor,
+                letterSpacing = 0.sp,
+            )
             InterestSuggestionChips(
                 selected = state.draftInterests,
                 onToggle = { value ->
@@ -835,64 +1328,87 @@ fun OnboardingScreen(state: AppState) {
                     }
                 },
             )
-            Spacer(Modifier.height(16.dp))
-            SiriusButton(
-                text = "Готово",
+            Spacer(Modifier.height(4.dp))
+            MssPrimaryButton(
+                text = if (ru) "Готово" else "Done",
                 onClick = { interestsSheetOpen = false },
-                height = 50.dp,
+                background = ctaColor,
             )
+            Spacer(Modifier.height(4.dp))
         }
     }
+
+    MssPrivacyPolicySheet(
+        visible = consentSheetOpen,
+        ru = ru,
+        onDismiss = { consentSheetOpen = false },
+    )
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InterestTagsRow(
     interests: List<String>,
+    chipBg: Color,
+    chipInk: Color,
+    addLabel: String,
     onRemove: (String) -> Unit,
     onAdd: () -> Unit,
 ) {
-    androidx.compose.foundation.layout.FlowRow(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         interests.forEach { interest ->
-            val shape = SiriusShape
             Row(
                 modifier = Modifier
-                    .clip(shape)
-                    .background(SiriusColors.TealTint)
+                    .clip(MssShapes.FilterChip)
+                    .background(chipBg)
                     .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                WireText(interest, size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.TealDeep, maxLines = 1)
-                Spacer(Modifier.width(5.dp))
+                WireText(
+                    text = interest,
+                    size = 13.sp,
+                    lineHeight = 17.sp,
+                    weight = FontWeight.Medium,
+                    color = chipInk,
+                    letterSpacing = 0.sp,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
                         .size(20.dp)
-                        .clip(SiriusShape)
+                        .clip(CircleShape)
+                        .mssMenuViewPress()
                         .clickable { onRemove(interest) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    WireText("×", size = 16.sp, lineHeight = 17.sp, color = SiriusColors.TealDeep, softWrap = false)
+                    Icon(
+                        imageVector = WireIcons.Close,
+                        contentDescription = "Удалить",
+                        tint = chipInk,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
         }
-        DashedAddButton(text = "+ Добавить", onClick = onAdd)
+        DashedAddButton(text = addLabel, onClick = onAdd)
     }
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InterestSuggestionChips(
     selected: List<String>,
     onToggle: (String) -> Unit,
 ) {
-    androidx.compose.foundation.layout.FlowRow(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BIOPHARMA_INTERESTS.forEach { item ->
             WireChip(
@@ -901,26 +1417,5 @@ private fun InterestSuggestionChips(
                 onClick = { onToggle(item) },
             )
         }
-    }
-}
-
-@Composable
-private fun CenteredTextLink(text: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(SiriusShape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        WireText(
-            text = text,
-            size = 13.5.sp,
-            lineHeight = 17.sp,
-            weight = FontWeight.SemiBold,
-            color = SiriusColors.Accent,
-            textAlign = TextAlign.Center,
-        )
     }
 }

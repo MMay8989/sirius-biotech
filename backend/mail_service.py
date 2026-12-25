@@ -25,6 +25,27 @@ _EMAIL_RE = re.compile(
 )
 
 
+_KNOWN_DEMO_SECRETS = frozenset({
+    'demo', 'sirius-demo', 'changeme', 'change-me', '123456', '1234567890123456',
+    'password', 'admin', 'secret', 'default', 'example', 'qwerty', 'test',
+    'sirius-demo-admin-2027-local', 'sirius-demo-pin-secret-2027-local',
+    'sirius-demo-admin-2027', 'sirius-demo-pin-2027', 'sbs-2027-dev-secret',
+    'dev-secret-change-me',
+})
+_KNOWN_DEMO_SUBSTRINGS = (
+    'sirius-demo', 'changeme', 'change-me', 'change_me', 'placeholder',
+    'replace-me', 'replace_me', 'example-secret', 'demo-admin', 'demo-pin',
+    'demo-secret', 'dev-secret', 'insecure',
+)
+
+
+def _is_weak_demo_secret(value: str) -> bool:
+    low = (value or '').strip().lower()
+    if len(low) < 16 or low in _KNOWN_DEMO_SECRETS:
+        return True
+    return any(tok in low for tok in _KNOWN_DEMO_SUBSTRINGS)
+
+
 def _mail_secret():
     return os.environ.get('PIN_LOOKUP_SECRET') or os.environ.get('ADMIN_CODE', '')
 
@@ -47,6 +68,10 @@ def cipher():
     secret = _mail_secret()
     if len(secret) < 16:
         raise RuntimeError('Mail encryption secret is not configured')
+    env_mode = (os.environ.get('SBS_ENV') or '').strip().lower()
+    testing = os.environ.get('SBS_TESTING', '0').strip() == '1'
+    if env_mode != 'local-demo' and not testing and _is_weak_demo_secret(secret):
+        raise RuntimeError('Mail encryption secret must not use a published demo value')
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(('sbs-mail-v1:' + secret).encode('utf-8')).digest()))
 
 

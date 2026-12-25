@@ -7,8 +7,9 @@ def test_public_guest_config_and_notifications(client):
     public = client.get('/api/v1/public/bootstrap')
     assert public.status_code == 200, public.text
     body = public.json()
-    assert len(body['sessions']) == 62 and len(body['posts']) == 3 and len(body['partners']) == 3 and body['people']
-    assert all('contacts' not in person or person['contacts'] == {} for person in body['people'])
+    assert len(body['sessions']) == 62 and len(body['posts']) == 3 and len(body['partners']) == 3
+    assert body['people'] == [] and len(body['speakers']) == 12
+    assert all('contacts' not in person or person['contacts'] == {} for person in body['speakers'])
     assert client.get('/api/v1/chats').status_code == 401
 
     a = admin(client)

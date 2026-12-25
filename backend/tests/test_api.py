@@ -182,5 +182,6 @@ def test_delete_removes_from_admin_list_and_retains_conversation(client):
     assert client.post('/api/v1/auth/login',json={'code':first_code}).status_code==401
     with m.db() as c:
         assert c.execute('SELECT deleted FROM people WHERE id=?',(first['id'],)).fetchone()[0]==1
-        assert c.execute('SELECT text FROM messages WHERE chat_id=?',(chat['id'],)).fetchone()[0]=='Preserved history'
+        raw_text = c.execute('SELECT text FROM messages WHERE chat_id=?',(chat['id'],)).fetchone()[0]
+        assert raw_text.startswith(m.MSG_ENC_PREFIX) and m.dec_message_body(raw_text) == 'Preserved history'
     assert client.delete('/admin/api/participants/admin',headers=headers).status_code==403

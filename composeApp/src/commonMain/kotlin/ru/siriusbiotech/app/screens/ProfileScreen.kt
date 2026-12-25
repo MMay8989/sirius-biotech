@@ -1,617 +1,1543 @@
 package ru.siriusbiotech.app.screens
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
-import ru.siriusbiotech.app.data.UserProfile
-import ru.siriusbiotech.app.data.personCategory
-import ru.siriusbiotech.app.data.personInterests
-import ru.siriusbiotech.app.design.AppCard
-import ru.siriusbiotech.app.design.EmptyState
-import ru.siriusbiotech.app.design.DetailTopBar
-import ru.siriusbiotech.app.design.PhotoHero
+import ru.siriusbiotech.app.data.InterestProfile
+import ru.siriusbiotech.app.data.OwnProfilePatch
+import ru.siriusbiotech.app.data.initialsOf
+import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.DialogActionButton
-import ru.siriusbiotech.app.design.RemotePhoto
-import ru.siriusbiotech.app.design.SharedHeader
-import ru.siriusbiotech.app.design.SiriusButton
-import ru.siriusbiotech.app.design.SiriusButtonKind
+import ru.siriusbiotech.app.design.MssAnimatedProgressBar
+import ru.siriusbiotech.app.design.MssBottomSheet
+import ru.siriusbiotech.app.design.MssDivider
+import ru.siriusbiotech.app.design.MssElevation
+import ru.siriusbiotech.app.design.MssEmptyState
+import ru.siriusbiotech.app.design.MssMotion
+import ru.siriusbiotech.app.design.MssScrollElevationShadow
+import ru.siriusbiotech.app.design.MssShapes
+import ru.siriusbiotech.app.design.MssTopBar
+import ru.siriusbiotech.app.design.MssTopBarActionButton
+import ru.siriusbiotech.app.design.MssUnauthorizedState
+import ru.siriusbiotech.app.design.MssZoomableImageOverlay
 import ru.siriusbiotech.app.design.SiriusColors
-import ru.siriusbiotech.app.design.SiriusShape
-import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
-import ru.siriusbiotech.app.design.rememberPhotoPullConnection
-import ru.siriusbiotech.app.design.rememberPhotoPullState
+import ru.siriusbiotech.app.design.mssMenuViewPress
+import ru.siriusbiotech.app.rememberPhotoPicker
+import ru.siriusbiotech.app.rememberRemoteBitmap
+
+// ---------------------------------------------------------------------------
+// Authentic MSS Palette & Shared Profile Primitives (Light + Dark, Pure KMP)
+// Backed 1:1 by decompiled MSS res/values/colors.xml & ob/c.java tokens.
+// ---------------------------------------------------------------------------
+
+internal object ProfileMssColors {
+    val isDark: Boolean get() = SiriusColors.isDark
+
+    val Canvas: Color get() = SiriusColors.SurfaceContainerHighest // #F2F3F5 light / #10131C dark
+    val Sheet: Color get() = SiriusColors.Surface                  // #FFFFFF light / #181C28 dark
+    val FieldBg: Color get() = SiriusColors.SurfaceContainer       // #F6F7F8 light / #181C28 -> dark #222738
+    val SurfaceContainerHigh: Color get() = SiriusColors.SurfaceContainerHigh // #F4F5F7 / #222738
+    val SurfaceDim: Color get() = SiriusColors.SurfaceDim          // #EDEFF2 / #1C2030
+    val Hairline: Color get() = SiriusColors.OutlineVariant        // #E9EBEF / #2B3144
+    val Outline: Color get() = SiriusColors.Outline                // #B1BAC6 / #3F4863
+
+    val Ink: Color get() = SiriusColors.Ink                        // #2A333D / #F1F4FA
+    val Muted: Color get() = SiriusColors.Muted                    // #8F9DAD
+    val Placeholder: Color get() = SiriusColors.OnSecondaryContainer // #94999E / #9AA3B5
+
+    val Navy: Color get() = SiriusColors.Dark                      // #252650 / #356AFF
+    val NavyInk: Color get() = if (isDark) Color(0xFFCBD5FF) else Color(0xFF252650)
+    val Blue: Color get() = SiriusColors.Primary                   // #356AFF / #6B93FF
+    val Azure: Color get() = if (isDark) Color(0xFF42AEFF) else Color(0xFF0F94F3)
+    val AvatarBg: Color get() = SiriusColors.AvatarPlaceholderBg   // #EBF1FC / #232C44
+    val AvatarInk: Color get() = SiriusColors.AvatarPlaceholderInk // #252650 / #A5BDFF
+    val BlueSoft: Color get() = SiriusColors.PrimaryContainer      // #E9EEF5 / #1F2A44
+
+    val Green: Color get() = SiriusColors.Green                    // #0FC42E / #22D35C
+    val GreenCompose: Color get() = if (isDark) Color(0xFF22D35C) else Color(0xFF0DC268) // ob/c.java colorTertiary
+    val GreenSoft: Color get() = SiriusColors.TertiaryContainer    // #E7F9EA / #143120
+    val GreenInk: Color get() = SiriusColors.OnTertiaryContainer   // #0FC42E / #6EE7A0
+    val SunflowerYellow: Color = SiriusColors.SunflowerYellow      // #FFD900
+    val Amber: Color get() = if (isDark) Color(0xFFF59E0B) else Color(0xFFE08A00)
+    val AmberSoft: Color get() = SiriusColors.WarnBg               // #FFF8D6 / #362B12
+    val AmberLine: Color get() = if (isDark) Color(0xFF5C421C) else Color(0xFFF3DDA8)
+    val Danger: Color get() = SiriusColors.Danger                  // #FB1616 / #FF4D4F
+    val DangerSoft: Color get() = SiriusColors.ErrorContainer      // #FFDEE2 / #3A1A22
+    val DangerLine: Color get() = SiriusColors.DangerLine
+    val Scrim: Color get() = SiriusColors.Scrim
+}
+
+internal object ProfileMssIcons {
+    val Back: ImageVector get() = WireIcons.Back
+    val ChevronRight: ImageVector get() = WireIcons.ChevronRightSmall
+    val Close: ImageVector get() = WireIcons.Close
+    val Check: ImageVector get() = WireIcons.Check
+    val ProfileBadge: ImageVector get() = WireIcons.Profile
+}
+
+internal val ProfileMssSheetShape: RoundedCornerShape = MssShapes.ContentCardTop // 6dp top corners (Widget.Eventicious.ContentCard)
+internal val ProfileMssCardShape: RoundedCornerShape = MssShapes.Control         // 12dp (ob/c.java Shapes.medium)
+internal val ProfileMssFieldShape: RoundedCornerShape = MssShapes.Input          // 8dp (compose/n1.java filled input)
+internal val ProfileMssButtonShape: RoundedCornerShape = MssShapes.Control       // 12dp (Widget.Eventicious.Button)
+internal val ProfileMssChipShape: RoundedCornerShape = MssShapes.Badge           // 8dp (Widget.Eventicious.Badge)
+
+// Deterministic tag bullet/dot colors drawn strictly from MSS icon_tags_24 & ev_sys_* palette
+internal val MssTagPalette: List<Color> = listOf(
+    Color(0xFF356AFF), // ev_sys_primary
+    Color(0xFF0FC42E), // ev_sys_tertiary
+    Color(0xFF0F94F3), // azure
+    Color(0xFF511BDF), // purple
+    Color(0xFFFA5251), // icon_tags_24 red
+    Color(0xFF3BC9DB), // icon_tags_24 cyan
+    Color(0xFF94D82E), // icon_tags_24 lime
+    Color(0xFFFFD800), // icon_tags_24 yellow
+)
+
+internal fun mssTagDotColor(label: String): Color {
+    val hash = label.trim().lowercase().fold(0) { acc, c -> (acc * 31 + c.code) and 0x7FFFFFFF }
+    return MssTagPalette[hash % MssTagPalette.size]
+}
+
+// ---------------------------------------------------------------------------
+// Profile Completion Calculation (Explicitly Includes User + RecSys Interests)
+// ---------------------------------------------------------------------------
+
+internal fun collectEffectiveUserInterests(
+    profileInterests: List<String>,
+    interestProfile: InterestProfile,
+): List<String> = (
+    profileInterests +
+        interestProfile.interests +
+        interestProfile.modalities +
+        interestProfile.therapeuticAreas +
+        interestProfile.seekingIntents +
+        interestProfile.offeringIntents +
+        interestProfile.customTags
+    )
+    .map { it.trim() }
+    .filter { it.isNotBlank() }
+    .distinct()
+
+/**
+ * Computes profile completion percent across all 7 MSS + Sirius Biotech fields:
+ * name (15%), photo/avatar (15%), company (15%), position (10%),
+ * bio (15%), contacts (10%), and user + RecSys interests (20%).
+ *
+ * When interests are empty, completion CANNOT exceed 80% (never reaches 100%).
+ */
+internal fun calculateProfileCompletionPercent(
+    name: String,
+    avatarUrl: String,
+    company: String,
+    position: String,
+    bio: String,
+    phone: String,
+    email: String,
+    interests: List<String>,
+): Int {
+    var score = 0
+    if (name.isNotBlank()) score += 15
+    if (avatarUrl.isNotBlank()) score += 15
+    if (company.isNotBlank()) score += 15
+    if (position.isNotBlank()) score += 10
+    if (bio.isNotBlank()) score += 15
+    if (phone.isNotBlank() || email.isNotBlank()) score += 10
+    if (interests.any { it.isNotBlank() }) score += 20
+    return score.coerceIn(0, 100)
+}
+
+// ---------------------------------------------------------------------------
+// Shared MSS Primitives (Backwards-Compatible with Sibling Screens)
+// ---------------------------------------------------------------------------
 
 @Composable
+internal fun ProfileMssTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    scrolled: Boolean = false,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    MssTopBar(
+        title = title,
+        onBack = onBack,
+        modifier = modifier,
+        scrolled = scrolled,
+        navigationIcon = WireIcons.Back,
+        backgroundColor = ProfileMssColors.Canvas,
+        contentColor = ProfileMssColors.Ink,
+        actions = trailing,
+    )
+}
+
+@Composable
+internal fun ProfileMssSheet(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                start = AppSpacing.contentCardMarginH,
+                end = AppSpacing.contentCardMarginH,
+                top = 1.dp,
+            )
+            .then(
+                if (!ProfileMssColors.isDark) {
+                    Modifier.shadow(MssElevation.ContentCard, ProfileMssSheetShape)
+                } else {
+                    Modifier
+                },
+            )
+            .clip(ProfileMssSheetShape)
+            .background(ProfileMssColors.Sheet)
+            .then(
+                if (ProfileMssColors.isDark) {
+                    Modifier.border(1.dp, ProfileMssColors.Hairline, ProfileMssSheetShape)
+                } else {
+                    Modifier
+                },
+            ),
+        content = content,
+    )
+}
+
+@Composable
+internal fun ProfileMssCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    padding: PaddingValues = PaddingValues(16.dp),
+    background: Color = ProfileMssColors.Sheet,
+    borderColor: Color = ProfileMssColors.Hairline,
+    shape: RoundedCornerShape = ProfileMssCardShape,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var base = modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(background)
+    if (borderColor != Color.Transparent) {
+        base = base.border(1.dp, borderColor, shape)
+    }
+    if (onClick != null) {
+        base = base
+            .mssMenuViewPress()
+            .clickable(onClick = onClick)
+    }
+    Column(modifier = base.padding(padding), content = content)
+}
+
+@Composable
+internal fun ProfileMssHairline(
+    modifier: Modifier = Modifier,
+    color: Color = ProfileMssColors.Hairline,
+) {
+    MssDivider(modifier = modifier, color = color)
+}
+
+@Composable
+internal fun ProfileMssAvatar(
+    name: String,
+    avatarUrl: String?,
+    size: Dp = 40.dp,
+    modifier: Modifier = Modifier,
+    loading: Boolean = false,
+    onClick: (() -> Unit)? = null,
+) {
+    val bitmap = rememberRemoteBitmap(avatarUrl.orEmpty())
+    val imageAlpha by animateFloatAsState(
+        targetValue = if (bitmap != null) 1f else 0f,
+        animationSpec = tween(MssMotion.ImageFadeMs, easing = MssMotion.Standard),
+        label = "ProfileMssAvatarAlpha",
+    )
+    val clickModifier = if (onClick != null) {
+        Modifier
+            .mssMenuViewPress()
+            .clickable(onClick = onClick)
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(ProfileMssColors.AvatarBg)
+            .border(1.dp, ProfileMssColors.Outline.copy(alpha = 0.65f), CircleShape)
+            .then(clickModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        val initials = initialsOf(name)
+        if (initials == "?" || name.isBlank()) {
+            Icon(
+                imageVector = WireIcons.User,
+                contentDescription = null,
+                tint = ProfileMssColors.Muted,
+                modifier = Modifier.size(size * 0.50f),
+            )
+        } else {
+            WireText(
+                text = initials,
+                size = (size.value * 0.34f).coerceIn(11f, 28f).sp,
+                weight = FontWeight.Medium,
+                color = ProfileMssColors.AvatarInk,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = name.takeIf { it.isNotBlank() },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = imageAlpha },
+            )
+        }
+        if (loading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size((size * 0.42f).coerceIn(16.dp, 32.dp)),
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Exact MSS Compose `profile/ui/edit/components/a.java#e` photo picker:
+ * - Centered `96dp × 96dp` circle avatar with `1dp` `colorOutline` (`#B1BAC6`) border.
+ * - Tapping the avatar opens fullscreen `MssZoomableImageOverlay` when a photo exists (or picker if blank).
+ * - Bottom-end `28dp × 28dp` circular camera badge (`#FFFFFF` outer ring -> `2dp` -> `24dp` accent circle ->
+ *   `16dp` `icon_take_image_24` tinted `#FFFFFF`) launches photo picker.
+ */
+@Composable
+internal fun ProfileMssPhotoPicker(
+    name: String,
+    avatarUrl: String,
+    loading: Boolean,
+    ru: Boolean,
+    onPreviewAvatar: (String) -> Unit,
+    onPickPhoto: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            ProfileMssAvatar(
+                name = name,
+                avatarUrl = avatarUrl,
+                size = 96.dp,
+                loading = loading,
+                onClick = {
+                    if (avatarUrl.isNotBlank()) {
+                        onPreviewAvatar(avatarUrl)
+                    } else if (!loading) {
+                        onPickPhoto()
+                    }
+                },
+            )
+            // Exact 28dp MSS camera badge (components/a.java#e)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(ProfileMssColors.Sheet)
+                    .mssMenuViewPress(enabled = !loading)
+                    .clickable(enabled = !loading, onClick = onPickPhoto)
+                    .padding(2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(ProfileMssColors.Blue)
+                        .padding(4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.Camera,
+                        contentDescription = if (ru) "Изменить фото" else "Change photo",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        WireText(
+            text = if (avatarUrl.isBlank()) {
+                if (ru) "Добавить фото" else "Add photo"
+            } else {
+                if (ru) "Изменить фото" else "Change photo"
+            },
+            size = 13.sp,
+            lineHeight = 16.sp,
+            weight = FontWeight.Medium,
+            color = ProfileMssColors.Blue,
+            letterSpacing = 0.sp,
+            modifier = Modifier
+                .clip(ProfileMssChipShape)
+                .mssMenuViewPress(enabled = !loading)
+                .clickable(enabled = !loading, onClick = onPickPhoto)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/**
+ * Exact MSS Compose `compose/k1.java` case 1 centered profile section group header:
+ * `24dp × 24dp` icon tinted `eventColor` + `8dp` gap + `14sp/20sp Medium` `#8F9DAD` centered title.
+ */
+@Composable
+internal fun ProfileMssGroupHeader(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    iconTint: Color = ProfileMssColors.Blue,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(24.dp),
+        )
+        WireText(
+            text = title,
+            size = 14.sp,
+            lineHeight = 20.sp,
+            weight = FontWeight.Medium,
+            color = ProfileMssColors.Muted,
+            letterSpacing = 0.sp,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * Exact MSS Compose `profile/ui/edit/components/a.java#f` completion banner powered by `MssAnimatedProgressBar`:
+ * - Surface with `2dp` elevation (`#FFFFFF`).
+ * - Smoothly animated integer percentage (`animateIntAsState`).
+ * - Exact MSS color thresholds: `< 35%` `#FB1616`, `35..64%` `#FFD900`, `>= 65%` `#0DC268`.
+ * - Smooth `MssAnimatedProgressBar` fill + 100% completion pulse.
+ */
+@Composable
+internal fun ProfileMssCompletionBar(
+    percent: Int,
+    ru: Boolean = true,
+) {
+    val clamped = percent.coerceIn(0, 100)
+    val animatedPercent by animateIntAsState(
+        targetValue = clamped,
+        animationSpec = tween(
+            durationMillis = MssMotion.ProgressAnimateMs,
+            easing = MssMotion.FastOutExtraSlowIn,
+        ),
+        label = "MssProfileCompletionInt",
+    )
+    val targetColor = when {
+        clamped < 35 -> ProfileMssColors.Danger
+        clamped < 65 -> ProfileMssColors.SunflowerYellow
+        else -> ProfileMssColors.GreenCompose
+    }
+    val barColor by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(
+            durationMillis = MssMotion.ProgressAnimateMs,
+            easing = MssMotion.Standard,
+        ),
+        label = "MssProfileCompletionColor",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (!ProfileMssColors.isDark) {
+                    Modifier.shadow(2.dp)
+                } else {
+                    Modifier
+                },
+            )
+            .background(ProfileMssColors.Sheet),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        WireText(
+            text = if (ru) {
+                "Профиль заполнен на $animatedPercent%"
+            } else {
+                "The profile is $animatedPercent% complete"
+            },
+            size = 12.sp,
+            lineHeight = 16.sp,
+            weight = FontWeight.Medium,
+            color = ProfileMssColors.Muted,
+            letterSpacing = 0.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+        MssAnimatedProgressBar(
+            progress = clamped / 100f,
+            trackColor = ProfileMssColors.Hairline.copy(alpha = 0.55f),
+            fillColor = barColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp),
+        )
+    }
+}
+
+@Composable
+internal fun ProfileMssField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = label,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false,
+    singleLine: Boolean = true,
+    minHeight: Dp = 56.dp,
+    enabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    var passwordVisible by remember { mutableStateOf(false) }
+    val hidden = isPassword && !passwordVisible
+    val showFloatingLabel = label.isNotBlank() && (value.isNotEmpty() || focused)
+    val showClear = enabled && focused && value.isNotEmpty() && !isPassword && trailing == null
+
+    val bg by animateColorAsState(
+        targetValue = when {
+            !enabled -> ProfileMssColors.FieldBg.copy(alpha = 0.72f)
+            focused -> ProfileMssColors.Sheet
+            else -> ProfileMssColors.FieldBg
+        },
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "ProfileMssFieldBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) ProfileMssColors.Blue else Color.Transparent,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "ProfileMssFieldBorder",
+    )
+
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = singleLine,
+        textStyle = TextStyle(
+            fontFamily = AppFontFamily,
+            fontSize = 16.sp,
+            lineHeight = 20.sp,
+            letterSpacing = 0.sp,
+            color = if (enabled) ProfileMssColors.Ink else ProfileMssColors.Muted,
+        ),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+        interactionSource = interactionSource,
+        cursorBrush = SolidColor(ProfileMssColors.Blue),
+        decorationBox = { inner ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = minHeight)
+                    .clip(ProfileMssFieldShape)
+                    .background(bg)
+                    .then(
+                        if (borderColor != Color.Transparent) {
+                            Modifier.border(1.5.dp, borderColor, ProfileMssFieldShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(
+                        start = 14.dp,
+                        end = if (isPassword || trailing != null || showClear) 8.dp else 14.dp,
+                        top = if (showFloatingLabel) 9.dp else 14.dp,
+                        bottom = if (showFloatingLabel) 10.dp else 14.dp,
+                    ),
+                verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    if (showFloatingLabel) {
+                        WireText(
+                            text = label,
+                            size = 12.sp,
+                            lineHeight = 16.sp,
+                            weight = FontWeight.Medium,
+                            color = if (focused) ProfileMssColors.Blue else ProfileMssColors.Muted,
+                            letterSpacing = 0.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                    }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (value.isEmpty() && placeholder.isNotBlank()) {
+                            WireText(
+                                text = placeholder,
+                                size = 16.sp,
+                                lineHeight = 20.sp,
+                                color = ProfileMssColors.Placeholder,
+                                letterSpacing = 0.sp,
+                                maxLines = if (singleLine) 1 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
+                }
+                if (isPassword) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .mssMenuViewPress(enabled = enabled)
+                            .clickable(enabled = enabled) { passwordVisible = !passwordVisible },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (passwordVisible) WireIcons.EyeOff else WireIcons.Eye,
+                            contentDescription = if (passwordVisible) "Скрыть пароль" else "Показать пароль",
+                            tint = ProfileMssColors.Muted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else if (trailing != null) {
+                    Spacer(Modifier.width(6.dp))
+                    trailing()
+                } else {
+                    AnimatedVisibility(
+                        visible = showClear,
+                        enter = fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.8f),
+                        exit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.8f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .mssMenuViewPress()
+                                .clickable { onValueChange("") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.Close,
+                                contentDescription = "Очистить",
+                                tint = ProfileMssColors.Muted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun ProfileMssPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    danger: Boolean = false,
+    height: Dp = 52.dp,
+) {
+    val active = enabled && !loading
+    val bg = when {
+        !active -> ProfileMssColors.Ink.copy(alpha = 0.12f)
+        danger -> ProfileMssColors.Danger
+        else -> ProfileMssColors.Navy
+    }
+    val contentColor = if (active) Color.White else ProfileMssColors.Ink.copy(alpha = MssMotion.DisabledAlpha)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(ProfileMssButtonShape)
+            .background(bg)
+            .mssMenuViewPress(enabled = active)
+            .clickable(enabled = active, onClick = onClick)
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = contentColor,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            WireText(
+                text = text,
+                size = 14.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Medium,
+                color = contentColor,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ProfileMssSecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    height: Dp = 48.dp,
+) {
+    val bg = if (danger) ProfileMssColors.DangerSoft else ProfileMssColors.BlueSoft
+    val fg = if (danger) ProfileMssColors.Danger else ProfileMssColors.Blue
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .alpha(if (enabled) 1f else MssMotion.DisabledAlpha)
+            .clip(ProfileMssButtonShape)
+            .background(bg)
+            .mssMenuViewPress(enabled = enabled)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText(
+            text = text,
+            size = 14.sp,
+            lineHeight = 20.sp,
+            weight = FontWeight.Medium,
+            color = fg,
+            letterSpacing = 0.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Exact MSS Compose `k1.java` case 2 profile action row:
+ * `RoundedCornerShape(8dp)`, `#F6F7F8` (`colorSurfaceContainer`) fill,
+ * `padding(horizontal = 12dp, vertical = 16dp)`, trailing `16dp` chevron `#8F9DAD`.
+ */
+@Composable
+internal fun ProfileMssSoftRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    value: String? = null,
+    danger: Boolean = false,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(ProfileMssFieldShape)
+            .background(ProfileMssColors.FieldBg)
+            .mssMenuViewPress()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WireText(
+            text = title,
+            size = 16.sp,
+            lineHeight = 20.sp,
+            weight = FontWeight.Normal,
+            color = if (danger) ProfileMssColors.Danger else ProfileMssColors.Ink,
+            letterSpacing = 0.sp,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            WireText(
+                text = value,
+                size = 14.sp,
+                lineHeight = 20.sp,
+                color = ProfileMssColors.Muted,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = ProfileMssIcons.ChevronRight,
+            contentDescription = null,
+            tint = if (danger) ProfileMssColors.Danger.copy(alpha = 0.75f) else ProfileMssColors.Muted,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+internal fun ProfileMssListRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    value: String? = null,
+    danger: Boolean = false,
+    showChevron: Boolean = true,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .mssMenuViewPress()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            WireText(
+                text = title,
+                size = 16.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Normal,
+                color = if (danger) ProfileMssColors.Danger else ProfileMssColors.Ink,
+                letterSpacing = 0.sp,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                WireText(
+                    text = subtitle,
+                    size = 13.sp,
+                    lineHeight = 18.sp,
+                    color = ProfileMssColors.Muted,
+                    letterSpacing = 0.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            WireText(
+                text = value,
+                size = 14.sp,
+                lineHeight = 20.sp,
+                color = ProfileMssColors.Muted,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showChevron) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = ProfileMssIcons.ChevronRight,
+                contentDescription = null,
+                tint = if (danger) ProfileMssColors.Danger.copy(alpha = 0.75f) else ProfileMssColors.Muted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ProfileMssSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) ProfileMssColors.Blue else if (ProfileMssColors.isDark) Color(0xFF343B52) else Color(0xFFD7DCE6),
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "mssSwitchTrack",
+    )
+    Box(
+        modifier = modifier
+            .width(46.dp)
+            .height(26.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .mssMenuViewPress()
+            .clickable { onCheckedChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+    }
+}
+
+@Composable
+internal fun ProfileMssChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) ProfileMssColors.Blue else ProfileMssColors.FieldBg,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "ProfileMssChipBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) Color.White else ProfileMssColors.Ink,
+        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+        label = "ProfileMssChipFg",
+    )
+    Box(
+        modifier = modifier
+            .clip(ProfileMssChipShape)
+            .background(bg)
+            .mssMenuViewPress()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText(
+            text = text,
+            size = 13.sp,
+            lineHeight = 16.sp,
+            weight = FontWeight.Medium,
+            color = fg,
+            letterSpacing = 0.sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+internal fun ProfileMssCloseIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .mssMenuViewPress()
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = ProfileMssIcons.Close,
+            contentDescription = "Закрыть",
+            tint = ProfileMssColors.Muted,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+internal fun ProfileMssSheetModal(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    MssBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 8.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun ProfileMssInlineShadow(scrolled: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                layout(placeable.width, 0) {
+                    placeable.place(0, 0)
+                }
+            },
+    ) {
+        MssScrollElevationShadow(scrolled = scrolled)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ProfileScreen — 100% Authentic MSS Profile
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun ProfileScreen(state: AppState) {
+    val ru = state.lang != "en"
     if (state.isGuest) {
-        GuestProfileScreen(state)
+        GuestProfileScreen(state, ru)
         return
     }
     val profile = state.profile
     var confirmLogout by remember { mutableStateOf(false) }
+    var zoomAvatarUrl by remember { mutableStateOf<String?>(null) }
+    var tagsSelectionOpen by remember { mutableStateOf(false) }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .background(ProfileMssColors.Canvas),
     ) {
-        if (profile == null) {
-            EmptyState(title = "Профиль недоступен", text = "Войдите в аккаунт ещё раз.")
-            return@Column
-        }
-        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val compact = maxWidth < 340.dp
-            val scrollState = rememberScrollState()
-            val photoPull = rememberPhotoPullState()
-            val scrollConnection = rememberPhotoPullConnection(scrollState, photoPull, compact)
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .nestedScroll(scrollConnection)
-                    .verticalScroll(scrollState)
-                    .navigationBarsPadding(),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize()
-                        .semantics {
-                            customActions = listOf(
-                                CustomAccessibilityAction(
-                                    if (photoPull.expanded) "Свернуть фото" else "Развернуть фото",
-                                ) {
-                                    photoPull.toggle()
-                                    true
-                                },
-                            )
-                        },
-                ) {
-                    if (photoPull.expanded) {
-                        OwnExpandedHeader(
-                            profile = profile,
-                            compact = compact,
-                            onBack = { state.handleBack() },
-                            onEdit = { state.openEditProfile() },
-                        )
-                    } else {
-                        OwnCollapsedHeader(
-                            profile = profile,
-                            compact = compact,
-                            onBack = { state.handleBack() },
-                            onEdit = { state.openEditProfile() },
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (profile == null) {
+                ProfileMssTopBar(
+                    title = if (ru) "Профиль" else "Profile",
+                    onBack = { state.handleBack() },
+                )
+                ProfileMssSheet(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MssEmptyState(
+                            message = if (ru) "Профиль недоступен" else "Profile unavailable",
+                            icon = WireIcons.EmptyAttendees,
+                            iconSize = 84.dp,
                         )
                     }
                 }
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp)) {
-                val ru = state.lang != "en"
-                Spacer(Modifier.height(18.dp))
-                WireText(
-                    text = if (ru) "Инструменты участника" else "Summit tools",
-                    size = 18.sp,
-                    lineHeight = 22.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                )
-                Spacer(Modifier.height(9.dp))
-                AppCard(padding = PaddingValues(horizontal = 15.dp, vertical = 4.dp)) {
-                    ProfileToolRow(
-                        icon = WireIcons.Person,
-                        title = if (ru) "Мой QR-бейдж" else "My QR badge",
-                        subtitle = if (ru) "Динамический код и обмен контактами" else "Rotating badge & contact exchange",
-                        onClick = { state.openQrBadge() },
+                return@Column
+            }
+
+            val scrollState = rememberScrollState()
+            val scrolled = scrollState.value > 0
+
+            var fullName by rememberSaveable(profile.id, profile.name) { mutableStateOf(profile.name) }
+            var company by rememberSaveable(profile.id, profile.company) { mutableStateOf(profile.company) }
+            var position by rememberSaveable(profile.id, profile.position) { mutableStateOf(profile.position) }
+            var bio by rememberSaveable(profile.id, profile.bio) { mutableStateOf(profile.bio) }
+            var contacts by rememberSaveable(profile.id, profile.phone) { mutableStateOf(profile.phone) }
+            var interests by rememberSaveable(profile.id, profile.interests) { mutableStateOf(profile.interests) }
+
+            val pickPhoto = rememberPhotoPicker { picked ->
+                if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
+            }
+
+            // Combined user.interests + RecSys profile interests/modalities/therapeuticAreas/seekingIntents/offeringIntents
+            val effectiveInterests = remember(interests, state.interestProfile) {
+                collectEffectiveUserInterests(interests, state.interestProfile)
+            }
+            val completionPercent = calculateProfileCompletionPercent(
+                name = fullName,
+                avatarUrl = profile.avatarUrl,
+                company = company,
+                position = position,
+                bio = bio,
+                phone = contacts,
+                email = profile.email,
+                interests = effectiveInterests,
+            )
+
+            // Authentic MSS TopBar: "← Профиль" + edit-all pencil action
+            ProfileMssTopBar(
+                title = if (ru) "Профиль" else "Profile",
+                onBack = { state.handleBack() },
+                scrolled = scrolled,
+                trailing = {
+                    MssTopBarActionButton(
+                        icon = WireIcons.Pencil,
+                        contentDescription = if (ru) "Расширенное редактирование" else "Edit details",
+                        onClick = { state.openEditProfile() },
                     )
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
-                    ProfileToolRow(
-                        icon = WireIcons.People,
-                        title = if (ru) "Мои интересы (подбор)" else "My interests (matching)",
-                        subtitle = if (state.interestProfile.onboardingCompleted) {
-                            if (ru) "Настроено · ${state.interestProfile.modalities.size.coerceAtLeast(state.interestProfile.interests.size)} тем" else "Configured · ${state.interestProfile.modalities.size.coerceAtLeast(state.interestProfile.interests.size)} topics"
+                },
+            )
+
+            // Authentic MSS ContentCard (10dp H margin, 6dp top corners, 1dp elevation)
+            ProfileMssSheet(modifier = Modifier.weight(1f)) {
+                ProfileMssCompletionBar(percent = completionPercent, ru = ru)
+                ProfileMssInlineShadow(scrolled = scrolled)
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(AppSpacing.contentCardPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // MSS centered group header + 96dp photo picker (tap avatar -> MssZoomableImageOverlay)
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Profile,
+                        title = if (ru) "Профиль" else "Profile",
+                    )
+
+                    ProfileMssPhotoPicker(
+                        name = fullName.ifBlank { profile.name },
+                        avatarUrl = profile.avatarUrl,
+                        loading = state.avatarUploading,
+                        ru = ru,
+                        onPreviewAvatar = { url -> zoomAvatarUrl = url },
+                        onPickPhoto = pickPhoto,
+                    )
+
+                    // Core identity fields (exact MSS 8dp #F6F7F8 filled inputs)
+                    ProfileMssField(
+                        label = if (ru) "Имя" else "Name",
+                        value = fullName,
+                        onValueChange = { fullName = it.take(120) },
+                        placeholder = if (ru) "Имя и фамилия" else "Full name",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Организация" else "Organization",
+                        value = company,
+                        onValueChange = { company = it.take(120) },
+                        placeholder = if (ru) "Организация" else "Organization",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Должность" else "Position",
+                        value = position,
+                        onValueChange = { position = it.take(120) },
+                        placeholder = if (ru) "Должность" else "Position",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "О себе" else "About",
+                        value = bio,
+                        onValueChange = { bio = it.take(600) },
+                        placeholder = if (ru) "Опыт, направления и задачи" else "Experience and goals",
+                        singleLine = false,
+                        minHeight = 88.dp,
+                    )
+
+                    // Contacts group
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Phone,
+                        title = if (ru) "Контакты" else "Contacts",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Телефон" else "Phone",
+                        value = contacts,
+                        onValueChange = { contacts = it.take(64) },
+                        placeholder = "+7 (999) 123-45-67",
+                        keyboardType = KeyboardType.Phone,
+                    )
+                    if (profile.email.isNotBlank()) {
+                        ProfileMssField(
+                            label = if (ru) "Почта" else "Email",
+                            value = profile.email,
+                            onValueChange = {},
+                            enabled = false,
+                        )
+                    }
+                    ProfileMssSoftRow(
+                        title = if (ru) "Видимость контактов" else "Contact visibility",
+                        value = visibilityLabel(profile.phoneVisibility, ru),
+                        onClick = { state.openContactVisibility() },
+                    )
+
+                    // Interests group — directly feeds completion % and opens MSS tags_selection_view
+                    ProfileMssGroupHeader(
+                        icon = WireIcons.Tags,
+                        title = if (ru) "Интересы" else "Interests",
+                        iconTint = Color.Unspecified,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(ProfileMssFieldShape)
+                            .background(ProfileMssColors.FieldBg)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (effectiveInterests.isEmpty()) {
+                            WireText(
+                                text = if (ru) "Интересы не выбраны" else "No topics selected",
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                color = ProfileMssColors.Muted,
+                                letterSpacing = 0.sp,
+                            )
                         } else {
-                            if (ru) "Быстрая настройка за 15 сек" else "Quick 15s chip setup"
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                effectiveInterests.forEach { tag ->
+                                    val editableTag = tag in interests
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(ProfileMssChipShape)
+                                            .background(ProfileMssColors.Sheet)
+                                            .border(1.dp, ProfileMssColors.Hairline, ProfileMssChipShape)
+                                            .padding(
+                                                start = 10.dp,
+                                                end = if (editableTag) 6.dp else 10.dp,
+                                                top = 6.dp,
+                                                bottom = 6.dp,
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(mssTagDotColor(tag)),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        WireText(
+                                            text = tag,
+                                            size = 13.sp,
+                                            lineHeight = 16.sp,
+                                            weight = FontWeight.Medium,
+                                            color = ProfileMssColors.Ink,
+                                            letterSpacing = 0.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (editableTag) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .mssMenuViewPress()
+                                                    .clickable {
+                                                        val updated = interests - tag
+                                                        interests = updated
+                                                        if (!state.profileSaving) {
+                                                            state.saveOwnProfile(
+                                                                OwnProfilePatch(interests = updated),
+                                                                successMessage = if (ru) "Интересы обновлены" else "Interests updated",
+                                                            ) {}
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = WireIcons.Close,
+                                                    contentDescription = null,
+                                                    tint = ProfileMssColors.Muted,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(ProfileMssChipShape)
+                                .background(ProfileMssColors.BlueSoft)
+                                .mssMenuViewPress()
+                                .clickable { tagsSelectionOpen = true }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WireText(
+                                text = if (ru) "+ Выбрать темы" else "+ Choose topics",
+                                size = 13.sp,
+                                lineHeight = 16.sp,
+                                weight = FontWeight.Medium,
+                                color = ProfileMssColors.Blue,
+                                letterSpacing = 0.sp,
+                            )
+                        }
+                    }
+
+                    // Summit utility rows
+                    ProfileMssSoftRow(
+                        title = if (ru) "Интересы для подбора" else "Matching interests",
+                        value = if (effectiveInterests.isNotEmpty()) {
+                            if (ru) "${effectiveInterests.size} тем" else "${effectiveInterests.size} topics"
+                        } else {
+                            if (ru) "Выбрать" else "Set up"
                         },
                         onClick = { state.openMicroOnboarding() },
                     )
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
-                    ProfileToolRow(
-                        icon = WireIcons.Calendar,
-                        title = if (ru) "Свободные слоты встреч" else "Meeting availability",
-                        subtitle = if (ru) "20–22 мая · лимит ${state.availabilityDailyCap} встреч/день" else "May 20–22 · cap ${state.availabilityDailyCap}/day",
+                    ProfileMssSoftRow(
+                        title = if (ru) "Мой QR-бейдж" else "My QR badge",
+                        onClick = { state.openQrBadge() },
+                    )
+                    ProfileMssSoftRow(
+                        title = if (ru) "Время для встреч" else "Meeting availability",
+                        value = if (ru) "20–22 мая" else "May 20–22",
                         onClick = { state.openMeetingAvailability() },
                     )
-                }
-                Spacer(Modifier.height(20.dp))
-                if (profile.bio.isNotBlank()) {
-                    WireText("О себе", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                    Spacer(Modifier.height(7.dp))
-                    WireText(
-                        text = profile.bio,
-                        size = 14.5.sp,
-                        lineHeight = 21.sp,
-                        color = SiriusColors.Muted,
+
+                    Spacer(Modifier.height(4.dp))
+                    ProfileMssSecondaryButton(
+                        text = if (ru) "Выйти из профиля" else "Log out",
+                        onClick = { confirmLogout = true },
+                        danger = true,
+                        height = 48.dp,
                     )
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(4.dp))
                 }
-                WireText("Сведения", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                Spacer(Modifier.height(9.dp))
-                AppCard(padding = PaddingValues(17.dp)) {
-                    OwnInfoPair("Организация", profile.company.ifBlank { "Не указана" })
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
-                    Spacer(Modifier.height(10.dp))
-                    OwnInfoPair("Должность", profile.position.ifBlank { "Не указана" })
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
-                    Spacer(Modifier.height(10.dp))
-                    OwnInfoPair("Категория", profile.category.ifBlank { personCategory(profile.id) })
-                }
-                Spacer(Modifier.height(20.dp))
-                WireText("Интересы", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                Spacer(Modifier.height(9.dp))
-                if (profile.interests.isEmpty()) {
-                    WireText("Интересы не указаны", size = 13.5.sp, lineHeight = 18.sp, color = SiriusColors.Muted)
-                } else {
-                    profile.interests.chunked(2).forEach { rowTags ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            rowTags.forEach { Tag(it) }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                WireText("Портфолио", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
-                Spacer(Modifier.height(9.dp))
-                AppCard(padding = PaddingValues(17.dp)) {
-                    WireText(
-                        text = "Проекты и публикации",
-                        size = 15.sp,
-                        lineHeight = 19.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.Ink,
-                    )
-                    WireText(
-                        text = "Доступно участникам Сириус.Биотех 2027",
-                        size = 12.5.sp,
-                        lineHeight = 16.sp,
-                        color = SiriusColors.Muted,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
-                }
-                Spacer(Modifier.height(20.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+
+                // Pinned full-width MSS Save footer (e0.java#b)
+                MssDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ProfileMssColors.Sheet)
+                        .navigationBarsPadding()
+                        .padding(AppSpacing.contentCardPadding),
                 ) {
-                    WireText(
-                        text = "Контакты",
-                        size = 18.sp,
-                        lineHeight = 22.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.Ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    WireText(
-                        text = "Настроить",
-                        size = 12.5.sp,
-                        lineHeight = 16.sp,
-                        weight = FontWeight.SemiBold,
-                        color = SiriusColors.Accent,
-                        modifier = Modifier
-                            .clip(SiriusShape)
-                            .clickable { state.openContactVisibility() }
-                            .padding(horizontal = 5.dp, vertical = 6.dp),
-                    )
-                }
-                Spacer(Modifier.height(9.dp))
-                AppCard(padding = PaddingValues(17.dp)) {
-                    OwnInfoPair("Почта", profile.email.ifBlank { "Не указана" })
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
-                    Spacer(Modifier.height(10.dp))
-                    OwnInfoPair("Телефон", profile.phone.ifBlank { "Не указан" })
-                }
-                Spacer(Modifier.height(16.dp))
-                AppCard(
-                    onClick = { state.openSettings() },
-                    padding = PaddingValues(horizontal = 17.dp, vertical = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    val error = state.profileError
+                    if (!error.isNullOrBlank()) {
                         WireText(
-                            text = "Настройки",
-                            size = 15.sp,
-                            lineHeight = 19.sp,
-                            weight = FontWeight.Medium,
-                            color = SiriusColors.Ink,
-                            modifier = Modifier.weight(1f),
+                            text = error,
+                            size = 12.sp,
+                            lineHeight = 16.sp,
+                            color = ProfileMssColors.Danger,
+                            letterSpacing = 0.sp,
+                            modifier = Modifier.padding(bottom = 8.dp),
                         )
-                        WireText("›", size = 18.sp, lineHeight = 20.sp, color = SiriusColors.Muted, softWrap = false)
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                SiriusButton(
-                    text = "Выйти из аккаунта",
-                    onClick = { confirmLogout = true },
-                    kind = SiriusButtonKind.Secondary,
-                    height = 50.dp,
-                )
-                Spacer(Modifier.height(28.dp))
+                    ProfileMssPrimaryButton(
+                        text = if (ru) "Сохранить" else "Save",
+                        onClick = {
+                            val nameParts = fullName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                            val parsedGiven = nameParts.firstOrNull().orEmpty()
+                            val parsedSurname = nameParts.drop(1).joinToString(" ")
+                            state.saveOwnProfile(
+                                OwnProfilePatch(
+                                    givenName = parsedGiven,
+                                    surname = parsedSurname,
+                                    company = company.trim(),
+                                    position = position.trim(),
+                                    bio = bio.trim(),
+                                    phone = contacts.trim(),
+                                    interests = interests,
+                                ),
+                                successMessage = if (ru) "Профиль сохранён" else "Profile saved",
+                            ) {}
+                        },
+                        enabled = fullName.isNotBlank() && !state.profileSaving,
+                        loading = state.profileSaving,
+                        height = 52.dp,
+                    )
                 }
             }
+
+            if (tagsSelectionOpen) {
+                MssTagsSelectionOverlay(
+                    selectedTags = interests,
+                    ru = ru,
+                    onDismiss = { tagsSelectionOpen = false },
+                    onConfirm = { chosen ->
+                        interests = chosen
+                        tagsSelectionOpen = false
+                        if (!state.profileSaving) {
+                            state.saveOwnProfile(
+                                OwnProfilePatch(interests = chosen),
+                                successMessage = if (ru) "Интересы сохранены" else "Interests saved",
+                            ) {}
+                        }
+                    },
+                )
+            }
         }
+
+        // Fullscreen pinch-to-zoom MSS image viewer on avatar tap
+        MssZoomableImageOverlay(
+            imageUrl = zoomAvatarUrl,
+            onDismiss = { zoomAvatarUrl = null },
+        )
     }
 
     if (confirmLogout) {
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
-            title = { WireText("Выйти из аккаунта?", size = 19.sp, lineHeight = 23.sp, weight = FontWeight.Bold, color = SiriusColors.Ink) },
+            title = {
+                WireText(
+                    text = if (ru) "Выйти из профиля?" else "Log out?",
+                    size = 18.sp,
+                    lineHeight = 24.sp,
+                    weight = FontWeight.Medium,
+                    color = ProfileMssColors.Ink,
+                    letterSpacing = 0.sp,
+                )
+            },
             text = {
                 WireText(
-                    "Сохранённый токен будет удалён с устройства. Для входа снова понадобится код участника.",
+                    text = if (ru) {
+                        "Для повторного входа потребуется код участника."
+                    } else {
+                        "You will need your participant code to sign in again."
+                    },
                     size = 14.sp,
                     lineHeight = 20.sp,
-                    color = SiriusColors.Muted,
+                    color = ProfileMssColors.Muted,
+                    letterSpacing = 0.sp,
                 )
             },
             confirmButton = {
-                DialogActionButton("Выйти", SiriusColors.Danger, onClick = {
-                    confirmLogout = false
-                    state.logout()
-                })
+                DialogActionButton(
+                    text = if (ru) "Выйти" else "Log out",
+                    color = ProfileMssColors.Danger,
+                    onClick = {
+                        confirmLogout = false
+                        state.logout()
+                    },
+                )
             },
             dismissButton = {
-                DialogActionButton("Отмена", SiriusColors.Muted, onClick = { confirmLogout = false })
+                DialogActionButton(
+                    text = if (ru) "Отмена" else "Cancel",
+                    color = ProfileMssColors.Muted,
+                    onClick = { confirmLogout = false },
+                )
             },
-            containerColor = SiriusColors.Surface,
-            shape = SiriusShape,
+            containerColor = ProfileMssColors.Sheet,
+            shape = MssShapes.InfoDialog,
         )
     }
 }
 
+private fun visibilityLabel(raw: String, ru: Boolean): String = when (raw) {
+    "all" -> if (ru) "Всем" else "Everyone"
+    "nobody" -> if (ru) "Никому" else "No one"
+    else -> if (ru) "После встречи" else "After meeting"
+}
+
 @Composable
-private fun OwnCollapsedHeader(
-    profile: UserProfile,
-    compact: Boolean,
-    onBack: () -> Unit,
-    onEdit: () -> Unit,
-) {
+private fun GuestProfileScreen(state: AppState, ru: Boolean) {
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 17.dp),
+            .fillMaxSize()
+            .background(ProfileMssColors.Canvas),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OwnHeaderButton("←", "Назад", onBack)
-            Spacer(Modifier.weight(1f))
-            OwnHeaderButton("", "Редактировать профиль", onEdit, icon = WireIcons.Pencil)
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            RemotePhoto(url = profile.avatarUrl, size = if (compact) 100.dp else 112.dp)
-            Spacer(Modifier.height(14.dp))
-            OwnNameLines(profile, light = false, expanded = false)
-            Spacer(Modifier.height(6.dp))
-            WireText(
-                text = listOf(profile.position, profile.company).filter { it.isNotBlank() }.joinToString(", "),
-                size = 13.sp,
-                lineHeight = 17.sp,
-                color = SiriusColors.Muted,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun OwnExpandedHeader(
-    profile: UserProfile,
-    compact: Boolean,
-    onBack: () -> Unit,
-    onEdit: () -> Unit,
-) {
-    PhotoHero(
-        modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-        darkenBottom = true,
-        imageUrl = profile.avatarUrl,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(start = 17.dp, end = 17.dp, top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OwnHeroButton("←", "Назад", onBack)
-            Spacer(Modifier.weight(1f))
-            OwnHeroButton("", "Редактировать профиль", onEdit, icon = WireIcons.Pencil)
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomStart)
-                .padding(
-                    start = 18.dp,
-                    end = 18.dp,
-                    bottom = if (compact) 16.dp else 20.dp,
-                ),
-        ) {
-            OwnNameLines(profile, light = true, expanded = true)
-            Spacer(Modifier.height(5.dp))
-            WireText(
-                text = listOf(profile.position, profile.company).filter { it.isNotBlank() }.joinToString(", "),
-                size = 13.sp,
-                lineHeight = 17.sp,
-                color = Color.White.copy(alpha = 0.82f),
-                maxLines = 2,
-            )
-        }
-    }
-}
-
-@Composable
-private fun OwnNameLines(profile: UserProfile, light: Boolean, expanded: Boolean) {
-    val parts = profile.name.trim().split(Regex("\\s+"))
-    val lastName = parts.lastOrNull().orEmpty()
-    val firstName = if (parts.size > 1) parts.first() else ""
-    WireText(
-        text = lastName,
-        size = if (expanded) 28.sp else 27.sp,
-        lineHeight = if (expanded) 30.sp else 29.sp,
-        weight = FontWeight.Bold,
-        color = if (light) Color.White else SiriusColors.Ink,
-        letterSpacing = (-0.5).sp,
-        textAlign = if (expanded) TextAlign.Start else TextAlign.Center,
-    )
-    if (firstName.isNotBlank()) {
-        WireText(
-            text = firstName,
-            size = if (expanded) 25.sp else 25.sp,
-            lineHeight = if (expanded) 27.sp else 27.sp,
-            weight = FontWeight.Bold,
-            color = if (light) Color.White else SiriusColors.Ink,
-            letterSpacing = (-0.4).sp,
-            textAlign = if (expanded) TextAlign.Start else TextAlign.Center,
+        ProfileMssTopBar(
+            title = if (ru) "Профиль" else "Profile",
+            onBack = { state.handleBack() },
         )
-    }
-}
-
-@Composable
-private fun ProfileToolRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(SiriusShape)
-                .background(SiriusColors.TealTint),
-            contentAlignment = Alignment.Center,
-        ) {
-            androidx.compose.material3.Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = SiriusColors.TealDark,
-                modifier = Modifier.size(19.dp),
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            WireText(
-                text = title,
-                size = 14.5.sp,
-                lineHeight = 18.5.sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
-            )
-            WireText(
-                text = subtitle,
-                size = 12.sp,
-                lineHeight = 16.sp,
-                color = SiriusColors.Muted,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        WireText("›", size = 18.sp, lineHeight = 20.sp, color = SiriusColors.Muted, softWrap = false)
-    }
-}
-
-@Composable
-private fun OwnInfoPair(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        WireText(
-            text = label,
-            size = 12.sp,
-            lineHeight = 15.sp,
-            color = SiriusColors.Muted,
-        )
-        Spacer(Modifier.width(10.dp))
-        WireText(
-            text = value,
-            size = 13.sp,
-            lineHeight = 16.sp,
-            weight = FontWeight.Bold,
-            color = SiriusColors.Ink,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun OwnHeaderButton(
-    symbol: String,
-    contentDescription: String,
-    onClick: () -> Unit,
-    icon: ImageVector? = null,
-) {
-    Box(
-        modifier = Modifier
-            .size(36.dp)
-            .clip(SiriusShape)
-            .background(SiriusColors.Surface)
-            .border(1.5.dp, SiriusColors.Line, SiriusShape)
-            .clickable(onClickLabel = contentDescription, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (icon != null) {
-            androidx.compose.material3.Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = SiriusColors.Ink,
-                modifier = Modifier.size(18.dp),
-            )
-        } else {
-            WireText(
-                text = symbol,
-                size = 20.sp,
-                lineHeight = 22.sp,
-                color = SiriusColors.Ink,
-                softWrap = false,
-            )
-        }
-    }
-}
-
-@Composable
-private fun OwnHeroButton(
-    symbol: String,
-    contentDescription: String,
-    onClick: () -> Unit,
-    icon: ImageVector? = null,
-) {
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .clip(SiriusShape)
-            .background(Color.Black.copy(alpha = 0.30f))
-            .border(1.5.dp, Color.White.copy(alpha = 0.38f), SiriusShape)
-            .clickable(onClickLabel = contentDescription, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (icon != null) {
-            androidx.compose.material3.Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(19.dp),
-            )
-        } else {
-            WireText(
-                text = symbol,
-                size = 20.sp,
-                lineHeight = 22.sp,
-                color = Color.White,
-                softWrap = false,
-            )
-        }
-    }
-}
-
-@Composable
-private fun GuestProfileScreen(state: AppState) {
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        DetailTopBar(title = "", onBack = { state.handleBack() })
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 17.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.height(18.dp))
+        ProfileMssSheet(modifier = Modifier.weight(1f)) {
             Box(
-                modifier = Modifier.size(96.dp).clip(SiriusShape).background(SiriusColors.SoftBg).border(1.5.dp, SiriusColors.Line, SiriusShape),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                WireText("Г", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.Muted)
+                MssUnauthorizedState(
+                    message = if (ru) {
+                        "Войдите, чтобы открыть профиль участника"
+                    } else {
+                        "Sign in to view your participant profile"
+                    },
+                    loginText = if (ru) "Войти" else "Sign in",
+                    onLogin = { state.openGuestLogin() },
+                )
             }
-            Spacer(Modifier.height(12.dp))
-            WireText("Гость", size = 24.sp, lineHeight = 28.sp, weight = FontWeight.ExtraBold, color = SiriusColors.Ink)
-            Spacer(Modifier.height(6.dp))
-            WireText(
-                "Войдите в аккаунт, чтобы открыть свой профиль, расписание, встречи и чаты.",
-                size = 13.5.sp,
-                lineHeight = 19.sp,
-                color = SiriusColors.Muted,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(20.dp))
-            SiriusButton("Войти в аккаунт", onClick = { state.openGuestLogin() }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(10.dp))
-            SiriusButton(
-                "Настройки",
-                onClick = { state.openSettings() },
-                kind = SiriusButtonKind.Secondary,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(28.dp))
+            MssDivider()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(AppSpacing.contentCardPadding),
+            ) {
+                ProfileMssPrimaryButton(
+                    text = if (ru) "Войти в аккаунт" else "Sign in",
+                    onClick = { state.openGuestLogin() },
+                    height = 52.dp,
+                )
+            }
         }
     }
 }

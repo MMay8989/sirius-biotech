@@ -6,8 +6,8 @@
 #   1. NEVER overwrites live .env, data/sbs.sqlite3 (-wal/-shm), or letsencrypt/.
 #   2. Takes a consistent SQLite .backup via cloud-backup.sh BEFORE touching containers.
 #   3. Optionally provisions a 2 GiB /swapfile (only if `swapon --show` is empty).
-#   4. Syncs backend/, pwa/, shared/, deploy/, and A100 models/ -> /opt/sirius-biotech/.
-#   5. Builds & starts Docker Compose, verifies all health/PWA/admin/API endpoints,
+#   4. Syncs backend/, shared/, deploy/, and A100 models/ -> /opt/sirius-biotech/.
+#   5. Builds & starts Docker Compose, verifies all health/ready/admin/API endpoints,
 #      and prints exact copy-paste rollback instructions.
 
 set -euo pipefail
@@ -22,7 +22,6 @@ SSH_KEY="${SBS_SSH_KEY:-}"
 MODELS_DIR="${SBS_MODELS_DIR_LOCAL:-}"
 AUTH_TOKEN="${SBS_VERIFY_TOKEN:-}"
 PROVISION_SWAP=1
-BUILD_PWA=1
 SKIP_BUILD=0
 DRY_RUN=0
 
@@ -40,7 +39,6 @@ Options:
   --auth-token TOKEN     Optional participant Bearer token for 200 OK checks on
                          /api/v1/polls, /api/v1/partners, /api/v1/recsys/vector-pack
   --skip-swap            Skip automatic 2 GiB /swapfile provisioning check
-  --skip-pwa-build       Skip running local pwa/build.py before sync
   --skip-build           Skip docker compose build (restart existing image)
   --dry-run              Validate local inputs and show planned sync/deploy steps only
   -h, --help             Show this help message
@@ -56,7 +54,6 @@ while [[ $# -gt 0 ]]; do
     --models-dir)    MODELS_DIR="$2"; shift 2 ;;
     --auth-token)    AUTH_TOKEN="$2"; shift 2 ;;
     --skip-swap)     PROVISION_SWAP=0; shift ;;
-    --skip-pwa-build) BUILD_PWA=0; shift ;;
     --skip-build)    SKIP_BUILD=1; shift ;;
     --dry-run)       DRY_RUN=1; shift ;;
     -h|--help)       usage; exit 0 ;;
@@ -78,7 +75,7 @@ die() {
 }
 
 # 1. Local pre-flight validation
-for req_dir in backend pwa shared deploy; do
+for req_dir in backend shared deploy; do
   [[ -d "$REPO_ROOT/$req_dir" ]] || die "Missing required directory: $REPO_ROOT/$req_dir"
 done
 [[ -f "$REPO_ROOT/deploy/compose.cloud.yaml" ]] || die "Missing deploy/compose.cloud.yaml"
@@ -100,19 +97,6 @@ fi
 
 # Validate scripts locally before touching the remote host
 bash -n "$REPO_ROOT/deploy/cloud-backup.sh" "$REPO_ROOT/deploy/deploy_yandex_vm.sh"
-
-# Build PWA dist locally unless skipped
-if [[ "$BUILD_PWA" == "1" ]]; then
-  if [[ "$DRY_RUN" == "1" ]]; then
-    log "[dry-run] Would run: python3 $REPO_ROOT/pwa/build.py"
-  else
-    log "Building attendee PWA bundle locally (pwa/build.py)..."
-    python3 "$REPO_ROOT/pwa/build.py"
-  fi
-fi
-if [[ "$DRY_RUN" == "0" && ! -f "$REPO_ROOT/pwa/dist/index.html" ]]; then
-  die "pwa/dist/index.html not found; run python3 pwa/build.py first"
-fi
 
 RELEASE_ID="rel-$(date -u +%Y%m%dT%H%M%SZ)"
 SSH_OPTS=(
@@ -143,8 +127,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
   log "[dry-run] Models Dir:   ${MODELS_DIR:-<none found locally; will keep existing VM models>}"
   log "[dry-run] Swap check:   $([[ "$PROVISION_SWAP" == "1" ]] && echo 'enabled (2 GiB if swapon --show is empty)' || echo 'skipped')"
   log "[dry-run] Protected:    .env, data/sbs.sqlite3*, letsencrypt/, backups/"
-  log "[dry-run] Sync plan:    backend/, pwa/, shared/, deploy/, models/ -> $REMOTE_DIR/"
-  log "[dry-run] Verify URLs:  /health, /app/, /admin, /api/v1/polls, /api/v1/partners, /api/v1/recsys/vector-pack"
+  log "[dry-run] Sync plan:    backend/, shared/, deploy/, models/ -> $REMOTE_DIR/"
+  log "[dry-run] Verify URLs:  /health, /ready, /admin, /api/v1/map/config, /api/v1/polls, /api/v1/partners, /api/v1/recsys/vector-pack"
   exit 0
 fi
 
@@ -155,9 +139,9 @@ set -euo pipefail
 REMOTE_DIR="$1"
 RELEASE_ID="$2"
 
-mkdir -p "$REMOTE_DIR"/{deploy,data,models,backups,certbot-www,releases/"$RELEASE_ID",backend,shared,pwa}
+mkdir -p "$REMOTE_DIR"/{deploy,data,models,backups,certbot-www,releases/"$RELEASE_ID",backend,shared}
 mkdir -p "$REMOTE_DIR"/data/{uploads,chat-images,chat-files}
-chown -R biotech:biotech "$REMOTE_DIR"/{deploy,models,backend,shared,pwa} 2>/dev/null || true
+chown -R biotech:biotech "$REMOTE_DIR"/{deploy,models,backend,shared} 2>/dev/null || true
 
 if [[ ! -f "$REMOTE_DIR/.env" ]]; then
   echo "[remote] ERROR: $REMOTE_DIR/.env does not exist." >&2
@@ -261,12 +245,6 @@ rsync -az --delete -e "$RSYNC_SSH" \
   "$REPO_ROOT/shared/" \
   "$REMOTE_HOST:$REMOTE_DIR/shared/"
 
-log "Syncing pwa/ -> $REMOTE_DIR/pwa/ (preserving runtime assets)..."
-rsync -az -e "$RSYNC_SSH" \
-  --exclude '.DS_Store' \
-  "$REPO_ROOT/pwa/" \
-  "$REMOTE_HOST:$REMOTE_DIR/pwa/"
-
 log "Syncing deploy/ -> $REMOTE_DIR/deploy/ (strictly excluding .env, data, letsencrypt, models, backups)..."
 rsync -az -e "$RSYNC_SSH" \
   --exclude '.DS_Store' \
@@ -318,7 +296,7 @@ SKIP_BUILD="$2"
 cd "$REMOTE_DIR"
 
 # Ensure live runtime directories exist without ever modifying existing DB or certs
-mkdir -p "$REMOTE_DIR/data"/{uploads,chat-images,chat-files} "$REMOTE_DIR/models" "$REMOTE_DIR/certbot-www" "$REMOTE_DIR/pwa/dist"
+mkdir -p "$REMOTE_DIR/data"/{uploads,chat-images,chat-files} "$REMOTE_DIR/models" "$REMOTE_DIR/certbot-www"
 
 # If compressed A100 ONNX INT8 weights were synced, decompress cleanly for embed_worker
 if [[ -f "$REMOTE_DIR/models/model_int8.onnx.zst" ]]; then
@@ -331,19 +309,6 @@ if [[ -f "$REMOTE_DIR/models/model_int8.onnx.zst" ]]; then
     fi
   fi
 fi
-
-# Preserve ONLY Kotlin-JS navigator core.js and splash PNGs from flat /opt/sirius-biotech/pwa/ into pwa/dist/
-# NEVER copy legacy raw assets/map/* (which would risk leaking unmasked floor1/floor3/staff data!).
-if [[ -f "$REMOTE_DIR/pwa/navigator/core.js" && ! -f "$REMOTE_DIR/pwa/dist/navigator/core.js" ]]; then
-  mkdir -p "$REMOTE_DIR/pwa/dist/navigator"
-  cp -a "$REMOTE_DIR/pwa/navigator/core.js" "$REMOTE_DIR/pwa/dist/navigator/core.js"
-fi
-for sp in "$REMOTE_DIR"/pwa/assets/splash-*.png "$REMOTE_DIR"/pwa/assets/icon-*.png; do
-  if [[ -f "$sp" ]]; then
-    mkdir -p "$REMOTE_DIR/pwa/dist/assets"
-    cp -an "$sp" "$REMOTE_DIR/pwa/dist/assets/" 2>/dev/null || true
-  fi
-done
 
 # Ensure non-root backend UID 10001 can read/write newly created data subdirs (best-effort if non-root)
 if [[ "$(id -u)" -eq 0 ]]; then
@@ -369,7 +334,6 @@ export SBS_ENV_FILE="$REMOTE_DIR/.env"
 export SBS_DATA_DIR="$REMOTE_DIR/data"
 export SBS_MODELS_DIR="$REMOTE_DIR/models"
 export SBS_LETSENCRYPT_DIR="$REMOTE_DIR/letsencrypt"
-export SBS_PWA_DIR="$REMOTE_DIR/pwa/dist"
 export SBS_CERTBOT_WWW_DIR="$REMOTE_DIR/certbot-www"
 
 COMPOSE_CMD=(docker compose -f "$REMOTE_DIR/deploy/compose.cloud.yaml" --env-file "$REMOTE_DIR/.env")
@@ -419,7 +383,7 @@ fi
 REMOTE_DEPLOY
 
 # 7. Post-deploy endpoint & security verification
-log "Verifying live endpoints (/health, /app/, /admin, /api/v1/polls, /api/v1/partners, /api/v1/recsys/vector-pack)..."
+log "Verifying live endpoints (/health, /ready, /admin, /api/v1/map/config, /api/v1/polls, /api/v1/partners, /api/v1/recsys/vector-pack)..."
 run_ssh bash -s -- "$PUBLIC_HOST" "$AUTH_TOKEN" <<'REMOTE_VERIFY'
 set -euo pipefail
 PUBLIC_HOST="${1:-158.160.205.107}"
@@ -446,14 +410,26 @@ grep -qi '^x-frame-options:.*DENY' "$HEALTH_HEADERS" || { echo "[verify] ERROR: 
 grep -qi '^referrer-policy:.*no-referrer' "$HEALTH_HEADERS" || { echo "[verify] ERROR: Missing Referrer-Policy header" >&2; exit 1; }
 echo "[verify] HTTPS /health -> 200 OK (security headers verified)"
 
-# 7d. PWA /app/ and Admin /admin
+# 7d. Readiness, root redirect (/ -> /admin), removed /app/ (404), Admin /admin, and public map config
+READY_CODE="$("${CURL_HTTPS[@]}" -o /dev/null -w '%{http_code}' "https://${PUBLIC_HOST}/ready")"
+[[ "$READY_CODE" == "200" ]] || { echo "[verify] ERROR: /ready returned HTTP $READY_CODE" >&2; exit 1; }
+echo "[verify] HTTPS /ready -> $READY_CODE OK"
+
+ROOT_CODE="$("${CURL_HTTPS[@]}" -o /dev/null -w '%{http_code}' "https://${PUBLIC_HOST}/")"
+[[ "$ROOT_CODE" == "302" ]] || { echo "[verify] ERROR: / returned HTTP $ROOT_CODE (expected 302 -> /admin)" >&2; exit 1; }
+echo "[verify] HTTPS / -> $ROOT_CODE (redirects to /admin)"
+
 APP_CODE="$("${CURL_HTTPS[@]}" -o /dev/null -w '%{http_code}' "https://${PUBLIC_HOST}/app/")"
-[[ "$APP_CODE" == "200" ]] || { echo "[verify] ERROR: /app/ returned HTTP $APP_CODE" >&2; exit 1; }
-echo "[verify] HTTPS /app/ -> $APP_CODE OK"
+[[ "$APP_CODE" == "404" ]] || { echo "[verify] ERROR: removed /app/ returned HTTP $APP_CODE (expected 404)" >&2; exit 1; }
+echo "[verify] HTTPS /app/ -> $APP_CODE (attendee web app removed)"
 
 ADMIN_CODE="$("${CURL_HTTPS[@]}" -o /dev/null -w '%{http_code}' "https://${PUBLIC_HOST}/admin")"
 [[ "$ADMIN_CODE" == "200" ]] || { echo "[verify] ERROR: /admin returned HTTP $ADMIN_CODE" >&2; exit 1; }
 echo "[verify] HTTPS /admin -> $ADMIN_CODE OK"
+
+MAP_CODE="$("${CURL_HTTPS[@]}" -o /dev/null -w '%{http_code}' "https://${PUBLIC_HOST}/api/v1/map/config")"
+[[ "$MAP_CODE" == "200" ]] || { echo "[verify] ERROR: /api/v1/map/config returned HTTP $MAP_CODE" >&2; exit 1; }
+echo "[verify] HTTPS /api/v1/map/config -> $MAP_CODE OK"
 
 # 7e. Protected API modules: /api/v1/polls, /api/v1/partners, /api/v1/recsys/vector-pack
 for endpoint in /api/v1/polls /api/v1/partners /api/v1/recsys/vector-pack; do
@@ -472,7 +448,11 @@ for endpoint in /api/v1/polls /api/v1/partners /api/v1/recsys/vector-pack; do
 done
 
 # 7f. Print live container RAM snapshot
-docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+if docker info >/dev/null 2>&1; then
+  docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+else
+  sudo docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+fi
 REMOTE_VERIFY
 
 # 8. Print clean rollback instructions
@@ -482,7 +462,7 @@ cat <<EOF
  DEPLOYMENT SUCCEEDED — Sirius.Biotech 2027 ($RELEASE_ID)
 ================================================================================
  Target VM:        $REMOTE_HOST ($REMOTE_DIR)
- Live HTTPS:       https://${PUBLIC_HOST}/app/
+ Mobile API Base:  https://${PUBLIC_HOST}/api/v1
  Organizer Panel:  https://${PUBLIC_HOST}/admin
  Pre-Deploy DB:    ${BACKUP_FILE:-<none (fresh VM)>}
  Release Snapshot: ${REMOTE_DIR}/releases/${RELEASE_ID}

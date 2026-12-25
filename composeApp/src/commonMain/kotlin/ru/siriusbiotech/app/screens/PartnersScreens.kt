@@ -1,6 +1,14 @@
 package ru.siriusbiotech.app.screens
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,12 +26,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,35 +44,70 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Fill
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ru.siriusbiotech.app.design.AppCard
-import ru.siriusbiotech.app.design.CloseButton
-import ru.siriusbiotech.app.design.DetailTopBar
-import ru.siriusbiotech.app.design.DividerLine
-import ru.siriusbiotech.app.design.EmptyState
-import ru.siriusbiotech.app.design.PillButton
-import ru.siriusbiotech.app.design.SearchField
+import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.AppFontFamily
+import ru.siriusbiotech.app.PlatformBackHandler
+import ru.siriusbiotech.app.design.AppSpacing
+import ru.siriusbiotech.app.design.MssAnimatedChevron
+import ru.siriusbiotech.app.design.MssBottomSheet
+import ru.siriusbiotech.app.design.MssDivider
+import ru.siriusbiotech.app.design.MssElevation
+import ru.siriusbiotech.app.design.MssEmptyState
+import ru.siriusbiotech.app.design.MssExpandableCardContent
+import ru.siriusbiotech.app.design.MssFavoriteToggle
+import ru.siriusbiotech.app.design.MssFilterChip
+import ru.siriusbiotech.app.design.MssMotion
+import ru.siriusbiotech.app.design.MssRouteActionBanner
+import ru.siriusbiotech.app.design.MssScrollElevationShadow
+import ru.siriusbiotech.app.design.MssSearchField
+import ru.siriusbiotech.app.design.MssShapes
+import ru.siriusbiotech.app.design.MssTopBar
+import ru.siriusbiotech.app.design.MssTopBarActionButton
+import ru.siriusbiotech.app.design.SegmentedTabs
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusColors
-import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.Tag
-import ru.siriusbiotech.app.design.WireBottomSheet
-import ru.siriusbiotech.app.design.WireChip
 import ru.siriusbiotech.app.design.WireIcons
-import ru.siriusbiotech.app.design.WireStatus
-import ru.siriusbiotech.app.design.WireStatusTone
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.design.mssFadeTransition
+import ru.siriusbiotech.app.design.mssMenuViewPress
+import ru.siriusbiotech.app.design.mssSpringFromRight
+
+// ---------------------------------------------------------------------------
+// Authentic MSS Ticket Vector (`res/drawable/icon_ticket_16.xml`, 32x32)
+// Used inside `catalog_item_booking.xml` (`24dp × 24dp`, tinted `colorPrimary`)
+// ---------------------------------------------------------------------------
+
+private val MssTicketIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "mss_icon_ticket_16",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 32f,
+        viewportHeight = 32f,
+    ).apply {
+        addPath(
+            pathData = PathParser()
+                .parsePathString(
+                    "M8,22.193L8,22a1.33,1.33 0,0 1,1.333 -1.332c0.737,0 1.334,0.59 1.334,1.332v0.194a4.676,4.676 0,0 1,2.5 1.813c0.49,-0.005 16.167,-0.005 16.167,-0.005v-16S13.691,8 13.168,7.993a4.676,4.676 0,0 1,-2.501 1.814L10.667,10a1.33,1.33 0,0 1,-1.334 1.332c-0.736,0 -1.333,-0.59 -1.333,-1.332v-0.194A4.676,4.676 0,0 1,5.504 8L2.668,8v16s2.305,0 2.836,-0.002A4.676,4.676 0,0 1,8 22.193zM1.334,26.667A1.331,1.331 0,0 1,0 25.332L0,6.668c0,-0.737 0.597,-1.335 1.334,-1.335h5.334c0.368,0 0.749,0.278 0.891,0.633 0,0 0.231,1.367 1.774,1.367 1.544,0 1.774,-1.367 1.774,-1.367 0.125,-0.35 0.53,-0.633 0.892,-0.633h18.667c0.737,0 1.334,0.593 1.334,1.335v18.664c0,0.737 -0.597,1.335 -1.334,1.335L11.999,26.667c-0.368,0 -0.76,-0.278 -0.903,-0.611 0,0 -0.302,-1.39 -1.763,-1.39 -1.46,0 -1.763,1.39 -1.763,1.39 -0.13,0.337 -0.526,0.61 -0.902,0.61L1.334,26.666zM8,14a1.33,1.33 0,0 1,1.333 -1.333A1.33,1.33 0,0 1,10.667 14a1.33,1.33 0,0 1,-1.334 1.333A1.33,1.33 0,0 1,8 14zM8,18a1.33,1.33 0,0 1,1.333 -1.333A1.33,1.33 0,0 1,10.667 18a1.33,1.33 0,0 1,-1.334 1.333A1.33,1.33 0,0 1,8 18zM14.667,12c0,-0.736 0.595,-1.333 1.33,-1.333h9.34c0.734,0 1.33,0.591 1.33,1.333 0,0.736 -0.595,1.333 -1.33,1.333h-9.34c-0.735,0 -1.33,-0.591 -1.33,-1.333zM14.667,16c0,-0.736 0.598,-1.333 1.337,-1.333h6.659C23.4,14.667 24,15.258 24,16c0,0.736 -0.598,1.333 -1.337,1.333h-6.66A1.332,1.332 0,0 1,14.668 16zM14.667,20c0,-0.736 0.598,-1.333 1.337,-1.333h6.659C23.4,18.667 24,19.258 24,20c0,0.736 -0.598,1.333 -1.337,1.333h-6.66A1.332,1.332 0,0 1,14.668 20z",
+                )
+                .toNodes(),
+            pathFillType = PathFillType.EvenOdd,
+            fill = SolidColor(Color.White),
+        )
+    }.build()
+}
 
 // ---------------------------------------------------------------------------
 // Self-contained Models & Complete 23-Booth Sirius Biotech 2027 Exhibitor Catalog
@@ -316,8 +363,7 @@ val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
     ),
 )
 
-private val PARTNER_CATEGORIES: List<String?> = listOf(
-    null,
+private val PARTNER_CATEGORIES: List<String> = listOf(
     "Фарма и CDMO",
     "Биотех и R&D",
     "Оборудование и реагенты",
@@ -347,7 +393,7 @@ private val BOOTH_15_MIN_SLOTS: List<String> = listOf(
 )
 
 // ---------------------------------------------------------------------------
-// Searchable & Filterable Partners / Exhibitors Catalog Screen
+// Authentic MSS Catalog Screen (`catalog_view.xml` + `catalog_search_view.xml`)
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -359,167 +405,368 @@ fun PartnersCatalogScreen(
     onBookBoothMeeting: (BoothMeetingBookingRequest) -> Unit = {},
     onBack: () -> Unit = {},
 ) {
+    var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var onlyBookmarked by remember { mutableStateOf(false) }
     var bookmarkedIds by remember(initialBookmarkedIds) { mutableStateOf(initialBookmarkedIds) }
+    var expandedIds by remember { mutableStateOf(setOf<String>()) }
     var bookingTarget by remember { mutableStateOf<PartnerBoothUi?>(null) }
-    var bookedPartnerIds by remember { mutableStateOf(setOf<String>()) }
+    var bookedSlotByPartnerId by remember { mutableStateOf(mapOf<String, String>()) }
     var lastConfirmationText by remember { mutableStateOf<String?>(null) }
 
-    val filtered = remember(exhibitors, query, selectedCategory, onlyBookmarked, bookmarkedIds) {
-        val needle = query.trim().lowercase()
+    // Gate initial staggered entrance so subsequent scrolling / filtering stays instantaneous
+    var initialEntranceFinished by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(1500L)
+        initialEntranceFinished = true
+    }
+
+    PlatformBackHandler(enabled = searchActive) {
+        searchActive = false
+        query = ""
+    }
+
+    val browseFiltered = remember(exhibitors, selectedCategory, onlyBookmarked, bookmarkedIds) {
         exhibitors.filter { item ->
             val categoryOk = selectedCategory == null || item.category == selectedCategory
             val bookmarkOk = !onlyBookmarked || item.id in bookmarkedIds
-            val queryOk = needle.isEmpty() ||
-                item.name.lowercase().contains(needle) ||
-                item.category.lowercase().contains(needle) ||
-                item.description.lowercase().contains(needle) ||
-                "стенд №${item.boothNumber}".contains(needle) ||
-                "стенд ${item.boothNumber}".contains(needle) ||
-                item.boothNumber.toString() == needle ||
-                item.tags.any { it.lowercase().contains(needle) }
-            categoryOk && bookmarkOk && queryOk
+            categoryOk && bookmarkOk
         }
     }
 
-    Column(
+    val searchFiltered = remember(exhibitors, query) {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) {
+            emptyList()
+        } else {
+            exhibitors.filter { item -> matchesPartnerQuery(item, needle) }
+        }
+    }
+
+    fun togglePartnerBookmark(partner: PartnerBoothUi) {
+        val next = partner.id !in bookmarkedIds
+        bookmarkedIds = if (next) bookmarkedIds + partner.id else bookmarkedIds - partner.id
+        onToggleBookmark(partner.id, next)
+    }
+
+    fun togglePartnerExpanded(partnerId: String) {
+        expandedIds = if (partnerId in expandedIds) expandedIds - partnerId else expandedIds + partnerId
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(SiriusColors.Background),
     ) {
-        DetailTopBar(
-            title = "Партнёры и стенды",
-            onBack = onBack,
-            trailing = {
-                Tag(
-                    text = "${filtered.size} из ${exhibitors.size}",
-                    background = SiriusColors.TealTint,
-                    color = SiriusColors.TealDeep,
-                )
-            },
-        )
+        AnimatedContent(
+            targetState = searchActive,
+            transitionSpec = { mssFadeTransition() },
+            label = "CatalogSearchTransition",
+            modifier = Modifier.fillMaxSize(),
+        ) { isSearchMode ->
+            if (!isSearchMode) {
+                // -----------------------------------------------------------------
+                // Exact `catalog_view.xml`: Dynamic Toolbar + Filter Rail + ContentCard
+                // -----------------------------------------------------------------
+                val browseScrollState = rememberScrollState()
+                val isScrolled = browseScrollState.value > 0
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 17.dp),
-        ) {
-            SearchField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = "Поиск компании, направления или № стенда…",
-                minHeight = 46.dp,
-            )
-            Spacer(Modifier.height(10.dp))
-
-            // Horizontal category chips + Bookmarked filter chip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                WireChip(
-                    text = "Избранные (${bookmarkedIds.size})",
-                    selected = onlyBookmarked,
-                    onClick = { onlyBookmarked = !onlyBookmarked },
-                )
-                PARTNER_CATEGORIES.forEach { cat ->
-                    WireChip(
-                        text = cat ?: "Все (${exhibitors.size})",
-                        selected = !onlyBookmarked && selectedCategory == cat,
-                        onClick = {
-                            onlyBookmarked = false
-                            selectedCategory = cat
+                Column(modifier = Modifier.fillMaxSize()) {
+                    MssTopBar(
+                        title = "Партнёры",
+                        onBack = onBack,
+                        scrolled = false,
+                        backgroundColor = SiriusColors.Background,
+                        actions = {
+                            MssTopBarActionButton(
+                                icon = WireIcons.Search,
+                                contentDescription = "Поиск",
+                                onClick = { searchActive = true },
+                            )
                         },
                     )
-                }
-            }
 
-            if (!lastConfirmationText.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(SiriusShape)
-                        .background(SiriusColors.OkBg)
-                        .border(1.dp, SiriusColors.OkInk.copy(alpha = 0.25f), SiriusShape)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = WireIcons.Check,
-                        contentDescription = null,
-                        tint = SiriusColors.OkInk,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    WireText(
-                        text = lastConfirmationText.orEmpty(),
-                        size = 12.sp,
-                        lineHeight = 16.sp,
-                        weight = FontWeight.SemiBold,
-                        color = SiriusColors.OkInk,
-                        modifier = Modifier.weight(1f),
-                    )
-                    WireText(
-                        text = "×",
-                        size = 16.sp,
-                        color = SiriusColors.OkInk,
+                    // Staggered horizontal MSS filter chips (`spring_from_right_layout_animation.xml`)
+                    Row(
                         modifier = Modifier
-                            .clickable { lastConfirmationText = null }
-                            .padding(horizontal = 4.dp),
-                    )
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(
+                                start = AppSpacing.contentCardMarginH,
+                                end = AppSpacing.contentCardMarginH,
+                                top = 2.dp,
+                                bottom = 8.dp,
+                            ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val animateChips = remember { !initialEntranceFinished }
+                        MssFilterChip(
+                            text = "Все",
+                            count = exhibitors.size,
+                            selected = !onlyBookmarked && selectedCategory == null,
+                            onClick = {
+                                onlyBookmarked = false
+                                selectedCategory = null
+                            },
+                            modifier = Modifier.mssSpringFromRight(index = 0, enabled = animateChips),
+                        )
+                        MssFilterChip(
+                            text = "Избранные",
+                            leadingIcon = WireIcons.StarFilled,
+                            count = bookmarkedIds.size.takeIf { it > 0 },
+                            selected = onlyBookmarked,
+                            onClick = { onlyBookmarked = !onlyBookmarked },
+                            modifier = Modifier.mssSpringFromRight(index = 1, enabled = animateChips),
+                        )
+                        PARTNER_CATEGORIES.forEachIndexed { catIdx, category ->
+                            MssFilterChip(
+                                text = category,
+                                selected = !onlyBookmarked && selectedCategory == category,
+                                onClick = {
+                                    onlyBookmarked = false
+                                    selectedCategory = if (selectedCategory == category) null else category
+                                },
+                                modifier = Modifier.mssSpringFromRight(index = catIdx + 2, enabled = animateChips),
+                            )
+                        }
+                    }
+
+                    // Signature floating white `Widget.Eventicious.ContentCard` (`6dp` top corners, `10dp` horizontal margin)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(
+                                start = AppSpacing.contentCardMarginH,
+                                end = AppSpacing.contentCardMarginH,
+                                top = 1.dp,
+                            )
+                            .then(
+                                if (!SiriusColors.isDark) {
+                                    Modifier.shadow(MssElevation.ContentCard, MssShapes.ContentCardTop)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clip(MssShapes.ContentCardTop)
+                            .background(SiriusColors.Surface)
+                            .border(1.dp, SiriusColors.OutlineVariant, MssShapes.ContentCardTop),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(browseScrollState)
+                                .navigationBarsPadding(),
+                        ) {
+                            AnimatedVisibility(
+                                visible = !lastConfirmationText.isNullOrBlank(),
+                                enter = expandVertically(
+                                    animationSpec = tween(
+                                        durationMillis = MssMotion.ExpandDurationMs,
+                                        easing = MssMotion.FastOutExtraSlowIn,
+                                    ),
+                                ) + fadeIn(tween(MssMotion.ShortAnimMs)),
+                                exit = shrinkVertically(
+                                    animationSpec = tween(
+                                        durationMillis = MssMotion.CollapseDurationMs,
+                                        easing = MssMotion.Standard,
+                                    ),
+                                ) + fadeOut(tween(150)),
+                            ) {
+                                CatalogBookingConfirmationBanner(
+                                    text = lastConfirmationText.orEmpty(),
+                                    onDismiss = { lastConfirmationText = null },
+                                )
+                            }
+
+                            if (browseFiltered.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 48.dp, bottom = 32.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (onlyBookmarked) {
+                                        MssEmptyState(
+                                            message = "Нет избранных стендов",
+                                            icon = WireIcons.EmptyFavourites,
+                                            iconSize = 48.dp,
+                                            iconTint = SiriusColors.Outline,
+                                            actionText = "Показать все",
+                                            onAction = { onlyBookmarked = false },
+                                        )
+                                    } else {
+                                        MssEmptyState(
+                                            message = "Стенды не найдены",
+                                            icon = WireIcons.EmptyContent,
+                                            iconSize = 88.dp,
+                                            actionText = "Сбросить фильтры",
+                                            onAction = {
+                                                selectedCategory = null
+                                                onlyBookmarked = false
+                                            },
+                                        )
+                                    }
+                                }
+                            } else {
+                                browseFiltered.forEachIndexed { index, partner ->
+                                    key(partner.id) {
+                                        val shouldSpring = remember(partner.id) {
+                                            !initialEntranceFinished && index < 8
+                                        }
+                                        PartnerCatalogItemRow(
+                                            partner = partner,
+                                            bookmarked = partner.id in bookmarkedIds,
+                                            expanded = partner.id in expandedIds,
+                                            bookedSlotLabel = bookedSlotByPartnerId[partner.id],
+                                            onToggleExpand = { togglePartnerExpanded(partner.id) },
+                                            onToggleBookmark = { togglePartnerBookmark(partner) },
+                                            onOpenOnMap = {
+                                                onOpenOnFloor2Map(partner.zoneId, partner.boothNumber)
+                                            },
+                                            onOpenBooking = { bookingTarget = partner },
+                                            modifier = Modifier.mssSpringFromRight(
+                                                index = index,
+                                                enabled = shouldSpring,
+                                            ),
+                                        )
+                                        // Exact `eb/a.java`: 1dp `colorOutlineVariant` hairline except after last row
+                                        if (index < browseFiltered.lastIndex) {
+                                            MssDivider()
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(20.dp))
+                        }
+
+                        // Exact `toolbar_shadow_animator.xml` scroll elevation shadow over list top
+                        MssScrollElevationShadow(
+                            scrolled = isScrolled,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        )
+                    }
                 }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 17.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            if (filtered.isEmpty()) {
-                EmptyState(
-                    title = if (onlyBookmarked) "Нет сохранённых стендов" else "Стенды не найдены",
-                    text = if (onlyBookmarked) {
-                        "Отметьте нужные компании закладкой, чтобы быстро спланировать обход 2-го этажа."
-                    } else {
-                        "Попробуйте изменить поисковый запрос или сбросить фильтр категории."
-                    },
-                    actionText = "Сбросить фильтры",
-                    onAction = {
-                        query = ""
-                        selectedCategory = null
-                        onlyBookmarked = false
-                    },
-                )
             } else {
-                filtered.forEach { partner ->
-                    val bookmarked = partner.id in bookmarkedIds
-                    val booked = partner.id in bookedPartnerIds
-                    PartnerExhibitorCard(
-                        partner = partner,
-                        bookmarked = bookmarked,
-                        hasBookedMeeting = booked,
-                        onToggleBookmark = {
-                            val next = !bookmarked
-                            bookmarkedIds = if (next) bookmarkedIds + partner.id else bookmarkedIds - partner.id
-                            onToggleBookmark(partner.id, next)
-                        },
-                        onOpenOnMap = { onOpenOnFloor2Map(partner.zoneId, partner.boothNumber) },
-                        onOpenBooking = { bookingTarget = partner },
-                    )
+                // -----------------------------------------------------------------
+                // Exact `catalog_search_view.xml`: Floating ContentCard + SearchInputView
+                // -----------------------------------------------------------------
+                val searchScrollState = rememberScrollState()
+                val isSearchScrolled = searchScrollState.value > 0
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(
+                            start = AppSpacing.contentCardMarginH,
+                            end = AppSpacing.contentCardMarginH,
+                            top = 10.dp,
+                        )
+                        .then(
+                            if (!SiriusColors.isDark) {
+                                Modifier.shadow(MssElevation.ContentCard, MssShapes.ContentCardTop)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clip(MssShapes.ContentCardTop)
+                        .background(SiriusColors.Surface)
+                        .border(1.dp, SiriusColors.OutlineVariant, MssShapes.ContentCardTop),
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Exact `search_input_view.xml` (`56dp` bar, Back `←`, `16sp Medium`, animated clear, `1dp` divider)
+                        MssSearchField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = "Поиск компании или № стенда",
+                            onBack = {
+                                searchActive = false
+                                query = ""
+                            },
+                            showDivider = true,
+                            filledStyle = false,
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(searchScrollState)
+                                    .navigationBarsPadding(),
+                            ) {
+                                when {
+                                    query.isBlank() -> {
+                                        // Exact `catalog_search_view.xml`: `icon_search_96` tinted `colorOutline`, vertical_bias ~0.2
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 56.dp, bottom = 32.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            MssEmptyState(
+                                                message = "Поиск по всей информации",
+                                                icon = WireIcons.EmptySearch,
+                                                iconSize = 96.dp,
+                                                iconTint = SiriusColors.Outline,
+                                            )
+                                        }
+                                    }
+
+                                    searchFiltered.isEmpty() -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 56.dp, bottom = 32.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            MssEmptyState(
+                                                message = "Ничего не найдено",
+                                                icon = WireIcons.EmptySearch,
+                                                iconSize = 96.dp,
+                                                iconTint = SiriusColors.Outline,
+                                            )
+                                        }
+                                    }
+
+                                    else -> {
+                                        searchFiltered.forEachIndexed { index, partner ->
+                                            key("search-${partner.id}") {
+                                                PartnerSearchResultRow(
+                                                    partner = partner,
+                                                    bookmarked = partner.id in bookmarkedIds,
+                                                    expanded = partner.id in expandedIds,
+                                                    bookedSlotLabel = bookedSlotByPartnerId[partner.id],
+                                                    onToggleExpand = { togglePartnerExpanded(partner.id) },
+                                                    onToggleBookmark = { togglePartnerBookmark(partner) },
+                                                    onOpenOnMap = {
+                                                        onOpenOnFloor2Map(partner.zoneId, partner.boothNumber)
+                                                    },
+                                                    onOpenBooking = { bookingTarget = partner },
+                                                )
+                                                if (index < searchFiltered.lastIndex) {
+                                                    MssDivider()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(20.dp))
+                            }
+
+                            MssScrollElevationShadow(
+                                scrolled = isSearchScrolled,
+                                modifier = Modifier.align(Alignment.TopCenter),
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -528,8 +775,9 @@ fun PartnersCatalogScreen(
             partner = target,
             onDismiss = { bookingTarget = null },
             onConfirm = { request ->
-                bookedPartnerIds = bookedPartnerIds + target.id
-                lastConfirmationText = "Слот ${request.dayLabel}, ${request.slotLabel} у стенда №${request.boothNumber} (${request.specialty.title}) запрошен"
+                val shortSlot = "${request.dayLabel}, ${request.slotLabel.substringBefore('–')} · ${request.specialty.title}"
+                bookedSlotByPartnerId = bookedSlotByPartnerId + (target.id to shortSlot)
+                lastConfirmationText = "Вы записаны · $shortSlot · Стенд №${request.boothNumber}"
                 bookingTarget = null
                 onBookBoothMeeting(request)
             },
@@ -537,162 +785,462 @@ fun PartnersCatalogScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private fun matchesPartnerQuery(item: PartnerBoothUi, needle: String): Boolean =
+    item.name.lowercase().contains(needle) ||
+        item.category.lowercase().contains(needle) ||
+        item.description.lowercase().contains(needle) ||
+        "стенд №${item.boothNumber}".contains(needle) ||
+        "стенд ${item.boothNumber}".contains(needle) ||
+        "№${item.boothNumber}" == needle ||
+        item.boothNumber.toString() == needle ||
+        item.tags.any { it.lowercase().contains(needle) }
+
+// ---------------------------------------------------------------------------
+// Exact `catalog_item_text_image.xml` + `MssExpandableCardContent` + `catalog_item_booking.xml`
+// ---------------------------------------------------------------------------
+
 @Composable
-private fun PartnerExhibitorCard(
+private fun PartnerCatalogItemRow(
     partner: PartnerBoothUi,
     bookmarked: Boolean,
-    hasBookedMeeting: Boolean,
+    expanded: Boolean,
+    bookedSlotLabel: String?,
+    onToggleExpand: () -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenOnMap: () -> Unit,
     onOpenBooking: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    AppCard(padding = PaddingValues(15.dp)) {
-        // Header row: Booth Badge + Category + Bookmark Toggle
+    Column(modifier = modifier.fillMaxWidth()) {
+        // Header row matching `catalog_item_text_image.xml` (`16dp` start, `10-12dp` vertical, `16sp/21sp` title)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .mssMenuViewPress()
+                .clickable(onClick = onToggleExpand)
+                .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Crisp Booth Badge: "Стенд №18"
-            Box(
+            // Leading Booth Tile (`catalog_item_text_image.xml` @android:id/icon)
+            Column(
                 modifier = Modifier
-                    .clip(SiriusShape)
-                    .background(SiriusColors.TealTint)
-                    .border(1.dp, SiriusColors.TealTintStrong, SiriusShape)
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                    .size(46.dp)
+                    .clip(MssShapes.Badge)
+                    .background(SiriusColors.AvatarPlaceholderBg)
+                    .border(1.dp, SiriusColors.PrimaryContainer, MssShapes.Badge),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 WireText(
-                    text = "Стенд №${partner.boothNumber}",
-                    size = 11.5.sp,
-                    lineHeight = 14.sp,
-                    weight = FontWeight.ExtraBold,
-                    color = SiriusColors.TealDeep,
+                    text = "№${partner.boothNumber}",
+                    size = 13.5.sp,
+                    lineHeight = 16.sp,
+                    weight = FontWeight.SemiBold,
+                    color = SiriusColors.Accent,
+                    letterSpacing = 0.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                WireText(
+                    text = "${partner.floor} эт.",
+                    size = 10.sp,
+                    lineHeight = 12.sp,
+                    weight = FontWeight.Normal,
+                    color = SiriusColors.Muted,
+                    letterSpacing = 0.sp,
+                    maxLines = 1,
                     softWrap = false,
                 )
             }
-            Spacer(Modifier.width(7.dp))
-            Tag(
-                text = partner.category,
-                background = SiriusColors.SoftBg,
-                color = SiriusColors.Muted,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.weight(1f))
-            if (hasBookedMeeting) {
-                WireStatus("15 мин ✓", WireStatusTone.Ok)
-                Spacer(Modifier.width(6.dp))
-            }
-            // Bookmark toggle button
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(SiriusShape)
-                    .background(if (bookmarked) SiriusColors.TealTint else SiriusColors.Surface)
-                    .border(
-                        width = 1.5.dp,
-                        color = if (bookmarked) SiriusColors.TealDark else SiriusColors.Line,
-                        shape = SiriusShape,
+
+            Spacer(Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                WireText(
+                    text = partner.name,
+                    size = 16.sp,
+                    lineHeight = 21.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                    letterSpacing = 0.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WireText(
+                        text = partner.category,
+                        size = 13.sp,
+                        lineHeight = 18.sp,
+                        weight = FontWeight.Normal,
+                        color = SiriusColors.Muted,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    .clickable(onClick = onToggleBookmark),
-                contentAlignment = Alignment.Center,
-            ) {
-                BookmarkGlyph(
-                    filled = bookmarked,
-                    size = 17.dp,
-                    tint = if (bookmarked) SiriusColors.TealDark else SiriusColors.Muted,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        WireText(
-            text = "${partner.boothNumber}. ${partner.name}",
-            size = 16.5.sp,
-            lineHeight = 20.sp,
-            weight = FontWeight.Bold,
-            color = SiriusColors.Ink,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(4.dp))
-        WireText(
-            text = partner.description,
-            size = 13.sp,
-            lineHeight = 18.sp,
-            color = SiriusColors.Muted,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        if (partner.tags.isNotEmpty()) {
-            Spacer(Modifier.height(9.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Tag(
-                    text = "Этаж ${partner.floor}",
-                    background = SiriusColors.AccentSoft,
-                    color = SiriusColors.Accent,
-                )
-                partner.tags.forEach { tag ->
-                    Tag(text = tag)
+                    if (!bookedSlotLabel.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(MssShapes.Badge)
+                                .background(SiriusColors.TertiaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            WireText(
+                                text = "Вы записаны",
+                                size = 11.sp,
+                                lineHeight = 14.sp,
+                                weight = FontWeight.Medium,
+                                color = SiriusColors.OnTertiaryContainer,
+                                letterSpacing = 0.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
+
+            Spacer(Modifier.width(4.dp))
+
+            MssFavoriteToggle(
+                isFavorite = bookmarked,
+                onToggle = onToggleBookmark,
+            )
+
+            MssAnimatedChevron(
+                expanded = expanded,
+                tint = SiriusColors.Muted,
+            )
         }
 
-        Spacer(Modifier.height(12.dp))
-        DividerLine()
-        Spacer(Modifier.height(11.dp))
-
-        // Action row: "На карте" (Floor-2 map deep-link) + "Назначить 15 мин у стенда"
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .height(40.dp)
-                    .clip(SiriusShape)
-                    .background(SiriusColors.Surface)
-                    .border(1.5.dp, SiriusColors.LineStrong, SiriusShape)
-                    .clickable(onClick = onOpenOnMap)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = WireIcons.Map,
-                    contentDescription = "Показать на карте 2-го этажа",
-                    tint = SiriusColors.TealDark,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                WireText(
-                    text = "На карте",
-                    size = 12.5.sp,
-                    lineHeight = 15.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    softWrap = false,
-                )
-            }
-
-            PillButton(
-                text = "Назначить 15 мин у стенда",
-                onClick = onOpenBooking,
-                primary = true,
-                height = 40.dp,
-                horizontalPadding = 12.dp,
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f),
+        // Smooth expandable catalog details (`MssExpandableCardContent`)
+        MssExpandableCardContent(expanded = expanded) {
+            PartnerCatalogExpandedDetails(
+                partner = partner,
+                bookedSlotLabel = bookedSlotLabel,
+                onOpenOnMap = onOpenOnMap,
+                onOpenBooking = onOpenBooking,
             )
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// "Назначить 15 мин у стенда" Bottom Sheet with Specialty Selector (BD / R&D / GMP)
+// Exact `catalog_search_item_folder.xml` Row (2-line title + subtitle + chevron)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun PartnerSearchResultRow(
+    partner: PartnerBoothUi,
+    bookmarked: Boolean,
+    expanded: Boolean,
+    bookedSlotLabel: String?,
+    onToggleExpand: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onOpenOnMap: () -> Unit,
+    onOpenBooking: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .mssMenuViewPress()
+                .clickable(onClick = onToggleExpand)
+                .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                WireText(
+                    text = partner.name,
+                    size = 16.sp,
+                    lineHeight = 21.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                    letterSpacing = 0.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                WireText(
+                    text = "Стенд №${partner.boothNumber} · ${partner.category} · ${partner.floor} этаж",
+                    size = 13.sp,
+                    lineHeight = 20.sp,
+                    weight = FontWeight.Normal,
+                    color = SiriusColors.Muted,
+                    letterSpacing = 0.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            MssFavoriteToggle(
+                isFavorite = bookmarked,
+                onToggle = onToggleBookmark,
+            )
+            MssAnimatedChevron(
+                expanded = expanded,
+                tint = SiriusColors.Muted,
+            )
+        }
+
+        MssExpandableCardContent(expanded = expanded) {
+            PartnerCatalogExpandedDetails(
+                partner = partner,
+                bookedSlotLabel = bookedSlotLabel,
+                onOpenOnMap = onOpenOnMap,
+                onOpenBooking = onOpenBooking,
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expanded Catalog Module Stack:
+// `expandable_item_view.xml` + Badges + MSS «Маршрут к стенду» + `catalog_item_booking.xml`
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PartnerCatalogExpandedDetails(
+    partner: PartnerBoothUi,
+    bookedSlotLabel: String?,
+    onOpenOnMap: () -> Unit,
+    onOpenBooking: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+    ) {
+        if (partner.description.isNotBlank()) {
+            CatalogExpandableDescription(text = partner.description)
+        }
+
+        // Tags & Floor badge row (`Widget.Eventicious.Badge`, `8dp` corner radius)
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Tag(
+                text = "Стенд №${partner.boothNumber} · ${partner.floor} этаж",
+                background = SiriusColors.PrimaryContainer,
+                color = SiriusColors.Accent,
+            )
+            partner.tags.forEach { tag ->
+                Tag(
+                    text = tag,
+                    background = SiriusColors.SecondaryContainer,
+                    color = SiriusColors.Ink,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Authentic MSS-styled «Маршрут к стенду» Floor-2 navigation action
+        MssRouteActionBanner(
+            title = "Маршрут к стенду",
+            subtitle = "Стенд №${partner.boothNumber} · ${partner.floor} этаж",
+            actionLabel = "На карте",
+            icon = WireIcons.Pin,
+            onClick = onOpenOnMap,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        // Exact `catalog_item_booking.xml`:
+        // CardView `colorSurfaceContainerHighest` (`#F2F3F5`), `12dp` corner, `0dp` elevation,
+        // `16dp/12dp` padding, `14sp/16sp` title, `12sp` status (`colorPrimary` / `colorTertiary`), `24dp` ticket icon.
+        CatalogBookingCard(
+            title = "Встреча 15 мин у стенда",
+            statusText = if (!bookedSlotLabel.isNullOrBlank()) {
+                "Вы записаны · $bookedSlotLabel"
+            } else {
+                "Регистрация открыта · ${partner.specialties.joinToString(" / ") { it.title }}"
+            },
+            isRegistered = !bookedSlotLabel.isNullOrBlank(),
+            onClick = onOpenBooking,
+        )
+    }
+}
+
+/**
+ * Exact `expandable_item_view.xml` + Compose `ExpandableRichText` (`q.java`):
+ * `14sp/21sp` body text with `animateContentSize` and `colorPrimary` «Читать далее» / «Свернуть» toggle
+ * whenever text overflows [collapsedMaxLines].
+ */
+@Composable
+private fun CatalogExpandableDescription(
+    text: String,
+    collapsedMaxLines: Int = 3,
+) {
+    var expanded by remember(text) { mutableStateOf(false) }
+    var hasOverflow by remember(text) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = tween(
+                    durationMillis = MssMotion.ExpandDurationMs,
+                    easing = MssMotion.FastOutExtraSlowIn,
+                ),
+            ),
+    ) {
+        Text(
+            text = text,
+            fontFamily = AppFontFamily,
+            fontSize = 14.sp,
+            lineHeight = 21.sp,
+            fontWeight = FontWeight.Normal,
+            letterSpacing = 0.sp,
+            color = SiriusColors.Ink,
+            maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { layoutResult ->
+                if (!expanded) {
+                    hasOverflow = layoutResult.hasVisualOverflow
+                }
+            },
+        )
+        if (hasOverflow || expanded) {
+            WireText(
+                text = if (expanded) "Свернуть" else "Читать далее",
+                size = 14.sp,
+                lineHeight = 20.sp,
+                weight = FontWeight.Medium,
+                color = SiriusColors.Accent,
+                letterSpacing = 0.sp,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .clip(MssShapes.Badge)
+                    .mssMenuViewPress()
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 2.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Exact `res/layout/catalog_item_booking.xml` (`module/d.java`, `module/b0.java`):
+ * `colorSurfaceContainerHighest` (`#F2F3F5`) card, `12dp` radius, `0dp` elevation,
+ * `16dp × 12dp` padding, `14sp/18sp` title, `12sp` booking status (`colorPrimary` or `colorTertiary`),
+ * and trailing `24dp` `icon_ticket_16` vector.
+ */
+@Composable
+private fun CatalogBookingCard(
+    title: String,
+    statusText: String,
+    isRegistered: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusColor = if (isRegistered) SiriusColors.Green else SiriusColors.Accent
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MssShapes.Control)
+            .background(SiriusColors.SurfaceContainerHighest)
+            .mssMenuViewPress()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            WireText(
+                text = title,
+                size = 14.sp,
+                lineHeight = 18.sp,
+                weight = FontWeight.Medium,
+                color = SiriusColors.Ink,
+                letterSpacing = 0.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            WireText(
+                text = statusText,
+                size = 12.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Normal,
+                color = statusColor,
+                letterSpacing = 0.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Icon(
+            imageVector = MssTicketIcon,
+            contentDescription = null,
+            tint = statusColor,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+/**
+ * MSS tertiary completion confirmation strip (`ev_sys_tertiaryContainer` `#E7F9EA`,
+ * `ev_sys_onTertiaryContainer` `#0FC42E`, `icon_check_filled_tertiary_16`).
+ */
+@Composable
+private fun CatalogBookingConfirmationBanner(
+    text: String,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+            .clip(MssShapes.Badge)
+            .background(SiriusColors.TertiaryContainer)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = WireIcons.CheckFilledTertiary,
+            contentDescription = null,
+            tint = Color.Unspecified,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        WireText(
+            text = text,
+            size = 13.sp,
+            lineHeight = 18.sp,
+            weight = FontWeight.Medium,
+            color = SiriusColors.OnTertiaryContainer,
+            letterSpacing = 0.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .mssMenuViewPress()
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = WireIcons.Close,
+                contentDescription = "Закрыть",
+                tint = SiriusColors.OnTertiaryContainer,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Authentic MSS 15-Min Booth Meeting Bottom Sheet (`MssBottomSheet`)
 // ---------------------------------------------------------------------------
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -711,220 +1259,203 @@ fun BoothMeetingBookingSheet(
 
     val (dateIso, dayLabel) = BOOTH_BOOKING_DAYS[selectedDayIndex.coerceIn(BOOTH_BOOKING_DAYS.indices)]
 
-    WireBottomSheet(onDismiss = onDismiss) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+    MssBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
+        title = "Встреча 15 мин у стенда",
+        showCloseButton = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                WireText(
-                    text = "Назначить 15 мин у стенда",
-                    size = 19.sp,
-                    lineHeight = 23.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
+            // Location badge strip (`PrimaryContainer` + `icon_pin_16`)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MssShapes.Badge)
+                    .background(SiriusColors.PrimaryContainer)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = WireIcons.PinSmall,
+                    contentDescription = null,
+                    tint = SiriusColors.Accent,
+                    modifier = Modifier.size(16.dp),
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.width(8.dp))
                 WireText(
-                    text = "${partner.name} · Стенд №${partner.boothNumber} (Этаж ${partner.floor})",
+                    text = "${partner.name} · Стенд №${partner.boothNumber} (${partner.floor} этаж)",
                     size = 13.sp,
-                    lineHeight = 17.sp,
-                    color = SiriusColors.TealDark,
-                    weight = FontWeight.SemiBold,
+                    lineHeight = 18.sp,
+                    weight = FontWeight.Medium,
+                    color = SiriusColors.Ink,
+                    letterSpacing = 0.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            CloseButton(onClick = onDismiss)
-        }
 
-        Spacer(Modifier.height(10.dp))
-        Tag(
-            text = "15 мин · Ознакомительная встреча на стенде",
-            background = SiriusColors.TealTint,
-            color = SiriusColors.TealDeep,
-        )
+            Spacer(Modifier.height(16.dp))
+            WireText(
+                text = "Направление встречи",
+                size = 12.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Medium,
+                color = SiriusColors.Muted,
+                letterSpacing = 0.sp,
+            )
+            Spacer(Modifier.height(8.dp))
 
-        Spacer(Modifier.height(14.dp))
-        WireText(
-            text = "Профиль представителя у стенда",
-            size = 13.sp,
-            lineHeight = 16.sp,
-            weight = FontWeight.Bold,
-            color = SiriusColors.Ink,
-        )
-        Spacer(Modifier.height(8.dp))
-
-        // Specialty selector: BD / R&D / GMP
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BoothMeetingSpecialty.entries.forEach { spec ->
-                val available = spec in partner.specialties
-                val active = selectedSpecialty == spec
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(SiriusShape)
-                        .background(
-                            when {
-                                active -> SiriusColors.Dark
-                                !available -> SiriusColors.SoftBg
-                                else -> SiriusColors.Surface
-                            },
-                        )
-                        .border(
-                            width = 1.5.dp,
-                            color = if (active) SiriusColors.Dark else SiriusColors.Line,
-                            shape = SiriusShape,
-                        )
-                        .clickable(enabled = available) { selectedSpecialty = spec }
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    WireText(
-                        text = spec.title,
-                        size = 14.sp,
-                        lineHeight = 17.sp,
-                        weight = FontWeight.ExtraBold,
-                        color = when {
-                            active -> Color.White
-                            !available -> SiriusColors.Soft
-                            else -> SiriusColors.Ink
-                        },
-                        softWrap = false,
+            // MSS segmented specialty selector (`SurfaceDim` track, `10dp` segment pills)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MssShapes.Control)
+                    .background(SiriusColors.SurfaceDim)
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BoothMeetingSpecialty.entries.forEach { spec ->
+                    val available = spec in partner.specialties
+                    val active = selectedSpecialty == spec
+                    val cellBg by animateColorAsState(
+                        targetValue = if (active) SiriusColors.Surface else Color.Transparent,
+                        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+                        label = "SpecialtyBg",
                     )
-                    Spacer(Modifier.height(3.dp))
-                    WireText(
-                        text = when (spec) {
-                            BoothMeetingSpecialty.BD -> "Сделки"
-                            BoothMeetingSpecialty.RD -> "Наука"
-                            BoothMeetingSpecialty.GMP -> "Завод"
-                        },
-                        size = 10.5.sp,
-                        lineHeight = 13.sp,
-                        color = when {
-                            active -> Color.White.copy(alpha = 0.82f)
-                            !available -> SiriusColors.Soft
+                    val titleColor by animateColorAsState(
+                        targetValue = when {
+                            active -> SiriusColors.Ink
+                            !available -> SiriusColors.Muted.copy(alpha = MssMotion.DisabledAlpha)
                             else -> SiriusColors.Muted
                         },
-                        maxLines = 1,
-                        softWrap = false,
+                        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
+                        label = "SpecialtyTitle",
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(MssShapes.SegmentPill)
+                            .background(cellBg)
+                            .mssMenuViewPress(enabled = available)
+                            .clickable(enabled = available) { selectedSpecialty = spec }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        WireText(
+                            text = spec.title,
+                            size = 14.sp,
+                            lineHeight = 18.sp,
+                            weight = FontWeight.Medium,
+                            color = titleColor,
+                            letterSpacing = 0.sp,
+                            softWrap = false,
+                        )
+                        WireText(
+                            text = when (spec) {
+                                BoothMeetingSpecialty.BD -> "Сделки"
+                                BoothMeetingSpecialty.RD -> "Наука"
+                                BoothMeetingSpecialty.GMP -> "Завод"
+                            },
+                            size = 11.sp,
+                            lineHeight = 14.sp,
+                            color = if (active) {
+                                SiriusColors.Accent
+                            } else if (!available) {
+                                SiriusColors.Muted.copy(alpha = MssMotion.DisabledAlpha)
+                            } else {
+                                SiriusColors.Muted
+                            },
+                            letterSpacing = 0.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+            }
+            WireText(
+                text = "${selectedSpecialty.title}: ${selectedSpecialty.subtitle}",
+                size = 12.sp,
+                lineHeight = 16.sp,
+                color = SiriusColors.Muted,
+                letterSpacing = 0.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+
+            Spacer(Modifier.height(14.dp))
+            WireText(
+                text = "День",
+                size = 12.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Medium,
+                color = SiriusColors.Muted,
+                letterSpacing = 0.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            SegmentedTabs(
+                options = BOOTH_BOOKING_DAYS.map { it.second },
+                selectedIndex = selectedDayIndex,
+                onSelect = { selectedDayIndex = it },
+            )
+
+            Spacer(Modifier.height(14.dp))
+            WireText(
+                text = "Слот 15 мин (МСК)",
+                size = 12.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Medium,
+                color = SiriusColors.Muted,
+                letterSpacing = 0.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BOOTH_15_MIN_SLOTS.forEach { slot ->
+                    MssFilterChip(
+                        text = slot,
+                        selected = selectedSlot == slot,
+                        onClick = { selectedSlot = slot },
+                        selectedContainerColor = SiriusColors.Dark,
+                        selectedContentColor = Color.White,
                     )
                 }
             }
-        }
-        Spacer(Modifier.height(5.dp))
-        WireText(
-            text = "${selectedSpecialty.title}: ${selectedSpecialty.subtitle}",
-            size = 11.5.sp,
-            lineHeight = 15.sp,
-            color = SiriusColors.Muted,
-        )
 
-        Spacer(Modifier.height(14.dp))
-        WireText(
-            text = "День саммита",
-            size = 13.sp,
-            lineHeight = 16.sp,
-            weight = FontWeight.Bold,
-            color = SiriusColors.Ink,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BOOTH_BOOKING_DAYS.forEachIndexed { idx, (_, label) ->
-                WireChip(
-                    text = label,
-                    selected = idx == selectedDayIndex,
-                    onClick = { selectedDayIndex = idx },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+            Spacer(Modifier.height(14.dp))
+            SiriusTextField(
+                label = "Тема встречи (необязательно)",
+                value = note,
+                onValueChange = { note = it.take(180) },
+                placeholder = "Например: пилот по LNP или GMP",
+                singleLine = false,
+            )
 
-        Spacer(Modifier.height(14.dp))
-        WireText(
-            text = "Свободный 15-минутный слот (МСК)",
-            size = 13.sp,
-            lineHeight = 16.sp,
-            weight = FontWeight.Bold,
-            color = SiriusColors.Ink,
-        )
-        Spacer(Modifier.height(8.dp))
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            BOOTH_15_MIN_SLOTS.forEach { slot ->
-                WireChip(
-                    text = slot,
-                    selected = selectedSlot == slot,
-                    onClick = { selectedSlot = slot },
-                )
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-        SiriusTextField(
-            label = "Короткая тема встречи (необязательно)",
-            value = note,
-            onValueChange = { note = it.take(180) },
-            placeholder = "Например: обсудить пилот по LNP или мощности GMP",
-            singleLine = false,
-        )
-
-        Spacer(Modifier.height(16.dp))
-        SiriusButton(
-            text = "Подтвердить: $dayLabel, ${selectedSlot.substringBefore('–')} (${selectedSpecialty.title})",
-            onClick = {
-                onConfirm(
-                    BoothMeetingBookingRequest(
-                        partnerId = partner.id,
-                        partnerName = partner.name,
-                        boothNumber = partner.boothNumber,
-                        zoneId = partner.zoneId,
-                        floor = partner.floor,
-                        specialty = selectedSpecialty,
-                        dayLabel = dayLabel,
-                        dateIso = dateIso,
-                        slotLabel = selectedSlot,
-                        note = note.trim(),
-                    ),
-                )
-            },
-            height = 50.dp,
-        )
-    }
-}
-
-@Composable
-private fun BookmarkGlyph(
-    filled: Boolean,
-    size: Dp,
-    tint: Color,
-) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val path = Path().apply {
-            moveTo(w * 0.22f, h * 0.12f)
-            lineTo(w * 0.78f, h * 0.12f)
-            lineTo(w * 0.78f, h * 0.88f)
-            lineTo(w * 0.50f, h * 0.67f)
-            lineTo(w * 0.22f, h * 0.88f)
-            close()
-        }
-        if (filled) {
-            drawPath(path = path, color = tint, style = Fill)
-        } else {
-            drawPath(
-                path = path,
-                color = tint,
-                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            Spacer(Modifier.height(18.dp))
+            SiriusButton(
+                text = "Подтвердить · $dayLabel, ${selectedSlot.substringBefore('–')} (${selectedSpecialty.title})",
+                onClick = {
+                    onConfirm(
+                        BoothMeetingBookingRequest(
+                            partnerId = partner.id,
+                            partnerName = partner.name,
+                            boothNumber = partner.boothNumber,
+                            zoneId = partner.zoneId,
+                            floor = partner.floor,
+                            specialty = selectedSpecialty,
+                            dayLabel = dayLabel,
+                            dateIso = dateIso,
+                            slotLabel = selectedSlot,
+                            note = note.trim(),
+                        ),
+                    )
+                },
             )
         }
     }

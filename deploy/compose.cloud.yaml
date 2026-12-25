@@ -34,6 +34,12 @@ services:
       - path: ${SBS_ENV_FILE:-../.env}
         required: false
     environment:
+      SBS_ENV: production
+      SBS_DEMO_MAIL: "0"
+      SBS_ENCRYPT_MESSAGES: "1"
+      SBS_ADMIN_IDLE_SECONDS: "1800"
+      SBS_STORAGE_KEY: ${SBS_STORAGE_KEY:-}
+      SBS_REQUIRE_VERIFIED_ONBOARDING: ${SBS_REQUIRE_VERIFIED_ONBOARDING:-false}
       ADMIN_CODE: ${ADMIN_CODE:?Required}
       ADMIN_VIEWER_CODE: ${ADMIN_VIEWER_CODE:-}
       PIN_LOOKUP_SECRET: ${PIN_LOOKUP_SECRET:?Required}
@@ -44,7 +50,7 @@ services:
       CHAT_IMAGE_DIR: /app/data/chat-images
       CHAT_FILE_DIR: /app/data/chat-files
       RECSYS_MODEL_DIR: /app/models
-      SBS_APP_URL: ${SBS_APP_URL:-https://158.160.205.107/app/}
+      SBS_APP_URL: ${SBS_APP_URL:-https://158.160.205.107}
       SBS_PUBLIC_URL: ${SBS_PUBLIC_URL:-https://158.160.205.107}
       SBS_FORUM_START: ${SBS_FORUM_START:-2027-05-20}
       SBS_FORUM_END: ${SBS_FORUM_END:-2027-05-22}
@@ -62,7 +68,6 @@ services:
     volumes:
       - ${SBS_DATA_DIR:-./data}:/app/data
       - ${SBS_MODELS_DIR:-./models}:/app/models:ro
-      - ${SBS_PWA_DIR:-../pwa/dist}:/app/pwa:ro
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -154,9 +159,12 @@ services:
       - path: ${SBS_ENV_FILE:-../.env}
         required: false
     environment:
+      SBS_ENV: production
+      SBS_DEMO_MAIL: "0"
+      SBS_STORAGE_KEY: ${SBS_STORAGE_KEY:-}
       DATABASE_PATH: /app/data/sbs.sqlite3
       PIN_LOOKUP_SECRET: ${PIN_LOOKUP_SECRET:?Required}
-      SBS_APP_URL: ${SBS_APP_URL:-https://158.160.205.107/app/}
+      SBS_APP_URL: ${SBS_APP_URL:-https://158.160.205.107}
       SBS_PUBLIC_URL: ${SBS_PUBLIC_URL:-https://158.160.205.107}
       SBS_SMTP_HOST: ${SBS_SMTP_HOST:-}
       SBS_SMTP_PORT: ${SBS_SMTP_PORT:-587}
@@ -202,7 +210,6 @@ services:
     volumes:
       - ./cloud-nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ${SBS_LETSENCRYPT_DIR:-./letsencrypt}:/etc/letsencrypt:ro
-      - ${SBS_PWA_DIR:-../pwa/dist}:/usr/share/nginx/html/app:ro
       - ${SBS_CERTBOT_WWW_DIR:-./certbot-www}:/var/www/certbot:ro
     depends_on:
       server:

@@ -3,70 +3,535 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Сириус.Биотех — организатор</title>
+  <title>Сириус.Биотех 2027 — Кабинет организатора</title>
   <link rel="icon" type="image/png" sizes="64x64" href="/static/assets/favicon.png?v=3">
   <link rel="stylesheet" href="/static/admin.css">
   <script src="/static/admin.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">К содержимому</a>
-  <header class="topbar">
-    <a href="/admin" class="brand" aria-label="Сириус.Биотех, главная"><img src="/static/assets/sirius_logo.png" alt="Сириус.Биотех"></a><span id="read-only-indicator" class="hint" hidden>Только просмотр. Изменения и коды доступа недоступны.</span>
-    <span class="topbar-label">Кабинет организатора</span>
-    <button id="logout" class="quiet" hidden>Выйти</button>
+
+  <header id="topbar" class="topbar">
+    <div class="topbar-inner">
+      <a href="/admin" class="brand" aria-label="Сириус.Биотех, главная">
+        <img id="brand-logo" src="/static/assets/menu-logo-2027.png" alt="Сириус.Биотех 2027">
+      </a>
+      <span class="topbar-sep" aria-hidden="true"></span>
+      <span class="topbar-label">Кабинет организатора</span>
+      <span id="read-only-indicator" class="topbar-readonly" hidden>Только просмотр · изменения недоступны</span>
+      <div class="topbar-end">
+        <div id="user-pill" class="user-pill" hidden>
+          <span id="user-avatar" class="user-avatar" aria-hidden="true">О</span>
+          <span class="user-meta">
+            <strong id="user-name">Организатор</strong>
+            <small id="user-role">Доступ</small>
+          </span>
+        </div>
+        <button id="logout" class="quiet" type="button" hidden>Выйти</button>
+      </div>
+    </div>
+    <div class="topbar-shadow" aria-hidden="true"></div>
   </header>
+
   <main id="main">
     <section id="login" class="login-card" aria-labelledby="login-title">
-      <div class="login-intro"><img src="/static/assets/auth-welcome.svg" alt="" width="104" height="104"><p class="eyebrow">СИРИУС.БИОТЕХ</p><h1 id="login-title">Всё для вашего события</h1><p>Подготовьте программу, помогайте участникам и делитесь важным.</p></div>
-      <form id="login-form"><label for="code">Код организатора</label><input id="code" type="password" autocomplete="current-password" required maxlength="256" aria-describedby="login-help"><p id="login-help" class="hint">Используйте личный код с доступом организатора.</p><button class="primary" type="submit">Войти</button><p id="login-error" class="error" role="alert"></p></form>
+      <div class="login-intro">
+        <div class="login-brand-wrap">
+          <img id="login-brand-logo" src="/static/assets/menu-logo-2027.png" alt="Сириус.Биотех 2027">
+        </div>
+        <div class="login-art-badge">
+          <img src="/static/assets/auth-welcome.svg" alt="" width="72" height="72">
+        </div>
+        <p class="eyebrow">СИРИУС.БИОТЕХ 2027</p>
+        <h1 id="login-title">Всё для вашего события</h1>
+        <p class="login-sub">Управляйте программой, участниками, стендами, опросами и интерактивной картой 2-го этажа в реальном времени.</p>
+      </div>
+      <form id="login-form" class="login-form">
+        <h2 class="login-form-title">Вход в кабинет</h2>
+        <label for="code">Код организатора
+          <input id="code" type="password" autocomplete="current-password" required maxlength="256" placeholder="Введите личный код доступа" aria-describedby="login-help">
+        </label>
+        <p id="login-help" class="hint">Используйте личный код с доступом администратора, организатора или наблюдателя.</p>
+        <button class="primary login-submit" type="submit">Войти</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
     </section>
-    <section id="workspace" hidden>
-      <aside class="sidebar"><p class="nav-heading">Событие</p><nav aria-label="Разделы кабинета">
-        <button data-kind="sessions" aria-current="page" class="selected"><img src="/static/assets/schedule.svg" alt="">Программа</button>
-        <button data-kind="people"><img src="/static/assets/people.svg" alt="">Участники</button>
-        <button data-kind="posts"><img src="/static/assets/news.svg" alt="">Новости</button>
-        <button data-kind="partners"><img src="/static/assets/partners.svg" alt="">Партнёры</button>
-        <button data-kind="questions"><img src="/static/assets/inbox.svg" alt="">Вопросы</button>
-        <button data-kind="ratings"><img src="/static/assets/favorites.svg" alt="">Оценки</button>
-        <span class="nav-divider" aria-hidden="true"></span>
-        <button type="button" data-kind="polls"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-7M12 19V5M19 19v-4M3 19h18"/></svg>Опросы</button>
-        <button type="button" data-kind="exhibitors"><img src="/static/assets/partners.svg" alt="">Стенды 9–31</button>
-        <button type="button" data-kind="components"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>Компоненты саммита</button>
 
-      </nav></aside>
-      <div class="content">
-        <div class="toolbar section-heading"><div><h1 id="section-title">Программа</h1><p id="section-description"></p></div><button id="new" class="primary">Добавить сессию</button></div>
-        <nav id="participant-tabs" class="participant-tabs" aria-label="Участники" hidden><button type="button" data-participant-tab="people">Регистрация участников</button><button type="button" data-participant-tab="recovery">Помощь со входом</button></nav><p id="mail-readiness" class="hint" role="status" hidden></p>
-        <div class="list-tools"><label class="search-label" for="search">Поиск в разделе<input id="search" type="search" placeholder="Найти по названию или имени" autocomplete="off"></label><button id="refresh" class="quiet">Обновить</button></div>
-        <div id="feedback-filters" class="filters" hidden><label>Сессия<select id="feedback-session"><option value="">Все сессии</option></select></label><label id="question-status-label">Статус<select id="question-status"><option value="">Все</option><option value="pending">Ожидает ответа</option><option value="answered">Отвечен</option><option value="hidden">Скрыт</option></select></label></div>
-        <div id="exhibitor-filters" class="filters" hidden><label>Категория<select id="exhibitor-category"><option value="">Все категории</option><option value="pharma">Фармацевтика</option><option value="biotech">Биотех</option><option value="cro_cdmo">CRO / CDMO</option><option value="equipment">Оборудование</option><option value="reagents">Реагенты</option><option value="media">Медиа</option></select></label></div>
+    <section id="workspace" hidden>
+      <aside class="sidebar">
+        <div class="sidebar-card">
+          <p class="nav-heading">Событие</p>
+          <nav aria-label="Разделы кабинета">
+            <button type="button" data-kind="sessions" aria-current="page" class="selected">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18M8 14h4M8 17h8"/></svg></span>
+              <span class="nav-text">Программа</span>
+            </button>
+            <button type="button" data-kind="people">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 19.5c0-3 2.7-5 6-5s6 2 6 5"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16.5 14.5c2.2.3 4.5 1.8 4.5 4.5"/></svg></span>
+              <span class="nav-text">Участники</span>
+            </button>
+            <button type="button" data-kind="posts">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M5 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a1 1 0 0 1 1-1Z"/><path d="M8 9h6M8 13h6M8 17h4M18 8h1a2 2 0 0 1 2 2v7a3 3 0 0 1-3 3"/></svg></span>
+              <span class="nav-text">Новости</span>
+            </button>
+            <button type="button" data-kind="partners">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M3 20h18M5 20V7l7-3 7 3v13M9 11h2M13 11h2M9 15h2M13 15h2"/></svg></span>
+              <span class="nav-text">Партнёры</span>
+            </button>
+            <button type="button" data-kind="exhibitors">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg></span>
+              <span class="nav-text">Стенды 9–31</span>
+            </button>
+            <button type="button" data-kind="polls">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M5 19v-7M12 19V5M19 19v-4M3 19h18"/></svg></span>
+              <span class="nav-text">Опросы</span>
+            </button>
+            <button type="button" data-kind="map">
+              <span class="nav-badge nav-badge-map" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20V6.5Z"/><path d="M9 4v13.5M15 6.5V20"/></svg></span>
+              <span class="nav-text">Карта площадки</span>
+            </button>
+
+            <span class="nav-divider" aria-hidden="true"></span>
+            <p class="nav-heading nav-heading-sub">Отклики и модерация</p>
+
+            <button type="button" data-kind="questions">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8A2.5 2.5 0 0 1 17.5 17H9l-5 3.5V6.5Z"/><path d="M9 9.5h6M9 13h4"/></svg></span>
+              <span class="nav-text">Вопросы</span>
+            </button>
+            <button type="button" data-kind="ratings">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="m12 3.5 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.4l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.5Z"/></svg></span>
+              <span class="nav-text">Оценки</span>
+            </button>
+            <button type="button" data-kind="reports">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M5 4v16M5 5h11l-2 4.5L16 14H5"/></svg></span>
+              <span class="nav-text">Жалобы</span>
+            </button>
+
+            <span class="nav-divider" aria-hidden="true"></span>
+            <p class="nav-heading nav-heading-sub">Платформа</p>
+
+            <button type="button" data-kind="components">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></span>
+              <span class="nav-text">Компоненты саммита</span>
+            </button>
+            <button type="button" data-kind="audit">
+              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 12h6M9 16h4"/></svg></span>
+              <span class="nav-text">Журнал аудита</span>
+            </button>
+          </nav>
+        </div>
+      </aside>
+
+      <div id="content-area" class="content">
+        <div class="toolbar section-heading">
+          <div class="section-heading-copy">
+            <h1 id="section-title">Программа</h1>
+            <p id="section-description"></p>
+          </div>
+          <div class="section-heading-actions">
+            <button id="new" class="primary" type="button">Добавить сессию</button>
+          </div>
+        </div>
+
+        <nav id="participant-tabs" class="participant-tabs" aria-label="Участники" hidden>
+          <button type="button" data-participant-tab="people">Регистрация участников</button>
+          <button type="button" data-participant-tab="recovery">Помощь со входом</button>
+        </nav>
+
+        <p id="mail-readiness" class="hint" role="status" hidden></p>
+
+        <div id="list-tools" class="list-tools">
+          <label class="search-label" for="search">Поиск в разделе
+            <input id="search" type="search" placeholder="Найти по названию или имени" autocomplete="off">
+          </label>
+          <button id="refresh" class="quiet" type="button">Обновить</button>
+        </div>
+
+        <div id="feedback-filters" class="filters" hidden>
+          <label>Сессия
+            <select id="feedback-session"><option value="">Все сессии</option></select>
+          </label>
+          <label id="question-status-label">Статус
+            <select id="question-status">
+              <option value="">Все</option>
+              <option value="pending">Ожидает ответа</option>
+              <option value="answered">Отвечен</option>
+              <option value="hidden">Скрыт</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="exhibitor-filters" class="filters" hidden>
+          <label>Категория
+            <select id="exhibitor-category">
+              <option value="">Все категории</option>
+              <option value="pharma">Фармацевтика</option>
+              <option value="biotech">Биотех</option>
+              <option value="cro_cdmo">CRO / CDMO</option>
+              <option value="equipment">Оборудование</option>
+              <option value="reagents">Реагенты</option>
+              <option value="media">Медиа</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="audit-filters" class="filters" hidden>
+          <label for="audit-action">Действие
+            <select id="audit-action"><option value="">Все действия</option></select>
+          </label>
+        </div>
+
         <p id="privacy-note" class="hint" hidden></p>
-        <section id="secret-panel" class="secret-panel" hidden aria-labelledby="secret-title"><div class="toolbar"><h2 id="secret-title">Код доступа участника</h2><button id="hide-secret" class="quiet">Скрыть код</button></div><p id="secret" class="access-code"></p></section>
-        <p id="status" role="status" aria-live="polite"></p><p id="freshness" class="hint" role="status" aria-live="polite" hidden></p>
+
+        <section id="secret-panel" class="secret-panel" hidden aria-labelledby="secret-title">
+          <div class="toolbar">
+            <h2 id="secret-title">Код доступа участника</h2>
+            <button id="hide-secret" class="quiet" type="button">Скрыть код</button>
+          </div>
+          <p id="secret" class="access-code"></p>
+        </section>
+
+        <p id="status" role="status" aria-live="polite"></p>
+        <p id="freshness" class="hint" role="status" aria-live="polite" hidden></p>
+
         <section id="poll-create-panel" class="panel-card" hidden aria-labelledby="poll-create-title">
-          <div class="toolbar poll-create-head"><h2 id="poll-create-title">Создать новый опрос</h2><span class="hint">От 2 до 12 вариантов ответа</span></div>
+          <div class="toolbar poll-create-head">
+            <h2 id="poll-create-title">Создать новый опрос</h2>
+            <span class="hint">От 2 до 12 вариантов ответа</span>
+          </div>
           <form id="poll-create-form" class="poll-form" novalidate>
             <div class="poll-form-grid">
-              <label for="poll-question">Вопрос опроса<input id="poll-question" name="question" type="text" required minlength="3" maxlength="300" placeholder="Например: Какой формат партнёринга для вас приоритетнее?"></label>
-              <label for="poll-status">Статус<select id="poll-status" name="status"><option value="active">Активный</option><option value="closed">Закрыт</option></select></label>
+              <label for="poll-question">Вопрос опроса
+                <input id="poll-question" name="question" type="text" required minlength="3" maxlength="300" placeholder="Например: Какой формат партнёринга для вас приоритетнее?">
+              </label>
+              <label for="poll-status">Статус
+                <select id="poll-status" name="status">
+                  <option value="active">Активный</option>
+                  <option value="closed">Закрыт</option>
+                </select>
+              </label>
             </div>
-            <label for="poll-description">Пояснение (необязательно)<textarea id="poll-description" name="description" maxlength="1000" placeholder="Краткий контекст для участников саммита"></textarea></label>
+            <label for="poll-description">Пояснение (необязательно)
+              <textarea id="poll-description" name="description" maxlength="1000" placeholder="Краткий контекст для участников саммита"></textarea>
+            </label>
             <fieldset class="poll-options-fieldset">
               <legend>Варианты ответа</legend>
               <div id="poll-options-list" class="poll-options-editor"></div>
               <button type="button" id="poll-add-option" class="quiet">Добавить вариант</button>
             </fieldset>
             <p id="poll-form-error" class="error" role="alert"></p>
-            <div class="poll-form-actions"><button type="submit" id="poll-submit" class="primary">Опубликовать опрос</button></div>
+            <div class="poll-form-actions">
+              <button type="submit" id="poll-submit" class="primary">Опубликовать опрос</button>
+            </div>
           </form>
         </section>
+
         <div id="section-summary" class="summary-strip" hidden></div>
+
+        <!-- Flexible Interactive Floor-2 Map Editor -->
+        <section id="map-workspace" class="map-workspace" hidden aria-label="Редактор карты 2-го этажа">
+          <div id="map-readonly-banner" class="notice" hidden>
+            Режим только просмотра: вы можете осматривать перекрытия, точки и скрытые зоны на схеме 2-го этажа, но внесение изменений недоступно.
+          </div>
+
+          <div class="map-header-bar">
+            <div class="mss-segmented" role="tablist" aria-label="Режим редактирования карты">
+              <button type="button" role="tab" class="seg-btn selected" data-map-mode="closures" aria-selected="true">Перекрытия</button>
+              <button type="button" role="tab" class="seg-btn" data-map-mode="pois" aria-selected="false">Точки и стенды</button>
+              <button type="button" role="tab" class="seg-btn" data-map-mode="zones" aria-selected="false">Скрытые зоны</button>
+            </div>
+
+            <div class="map-toolbar-right">
+              <div class="map-search-wrap">
+                <input id="map-poi-search" type="search" placeholder="Поиск точки, стенда или зоны…" autocomplete="off" aria-label="Поиск на карте">
+              </div>
+              <button type="button" id="map-refresh" class="quiet map-tool-btn">Обновить</button>
+              <button type="button" id="map-reset-blueprint" class="quiet danger map-tool-btn" hidden>Сбросить к базовой схеме</button>
+            </div>
+          </div>
+
+          <div class="map-editor-grid">
+            <div class="map-stage-card">
+              <div class="map-stage-toolbar">
+                <div class="map-zoom-group" role="group" aria-label="Масштаб карты">
+                  <button type="button" id="map-zoom-in" class="map-icon-btn" title="Приблизить" aria-label="Приблизить">+</button>
+                  <button type="button" id="map-zoom-out" class="map-icon-btn" title="Отдалить" aria-label="Отдалить">−</button>
+                  <button type="button" id="map-zoom-reset" class="quiet map-reset-view-btn">Сброс вида</button>
+                </div>
+
+                <div class="map-layer-toggles" aria-label="Видимость слоёв">
+                  <label class="layer-chip">
+                    <input type="checkbox" id="map-layer-closures" checked>
+                    <span class="layer-dot layer-dot-closure"></span>Перекрытия
+                  </label>
+                  <label class="layer-chip">
+                    <input type="checkbox" id="map-layer-pois" checked>
+                    <span class="layer-dot layer-dot-poi"></span>Точки
+                  </label>
+                  <label class="layer-chip">
+                    <input type="checkbox" id="map-layer-zones" checked>
+                    <span class="layer-dot layer-dot-zone"></span>Скрытые зоны
+                  </label>
+                </div>
+
+                <div id="map-coords-readout" class="map-coords-pill" aria-live="off">X: — · Y: — м</div>
+              </div>
+
+              <div id="map-viewport" class="map-viewport">
+                <canvas id="map-canvas" class="map-canvas" tabindex="0" aria-label="Интерактивная схема 2-го этажа НТУ Сириус"></canvas>
+                <div id="map-canvas-hint" class="map-canvas-hint" hidden></div>
+                <div id="map-loading-overlay" class="map-loading-overlay" hidden>Загружаем схему 2-го этажа…</div>
+              </div>
+
+              <div class="map-legend-strip">
+                <span class="map-legend-item"><span class="swatch swatch-closure"></span>Активное перекрытие</span>
+                <span class="map-legend-item"><span class="swatch swatch-hall"></span>Зал</span>
+                <span class="map-legend-item"><span class="swatch swatch-booth"></span>Стенд 9–31</span>
+                <span class="map-legend-item"><span class="swatch swatch-service"></span>Сервис / Вход</span>
+                <span class="map-legend-item"><span class="swatch swatch-zone"></span>Скрытая зона</span>
+                <span class="map-legend-tip">Колесо — масштаб · Перетаскивание — панорама</span>
+              </div>
+            </div>
+
+            <aside class="map-inspector-col" aria-label="Панель редактирования карты">
+              <!-- Mode 1: Closures -->
+              <div id="map-panel-closures" class="map-panel">
+                <div class="panel-card map-form-card">
+                  <div class="map-panel-head">
+                    <h2 id="closure-form-heading">Новое перекрытие</h2>
+                    <button type="button" id="closure-new-btn" class="quiet map-sm-btn">Новое</button>
+                  </div>
+
+                  <div class="mss-segmented mss-segmented-sm" role="group" aria-label="Форма перекрытия">
+                    <button type="button" class="seg-btn selected" data-closure-kind="circle">Круг</button>
+                    <button type="button" class="seg-btn" data-closure-kind="polygon">Полигон</button>
+                  </div>
+
+                  <p id="closure-draw-guide" class="hint map-guide">Кликните по карте, чтобы выбрать центр перекрытия, затем настройте радиус и сохраните.</p>
+
+                  <form id="closure-form" class="map-form" novalidate>
+                    <label for="closure-title">Название перекрытия
+                      <input id="closure-title" type="text" maxlength="200" required placeholder="Например: Перекрыт проход к залу «Атом»">
+                    </label>
+
+                    <label for="closure-reason">Причина (отображается участникам)
+                      <input id="closure-reason" type="text" maxlength="1000" placeholder="Технический перерыв, VIP-проход…">
+                    </label>
+
+                    <div class="quick-chips" aria-label="Быстрые причины">
+                      <button type="button" class="quick-chip" data-closure-preset="Технический перерыв">Технический перерыв</button>
+                      <button type="button" class="quick-chip" data-closure-preset="VIP-проход">VIP-проход</button>
+                      <button type="button" class="quick-chip" data-closure-preset="Сервисные работы">Сервисные работы</button>
+                    </div>
+
+                    <div id="closure-circle-fields" class="map-geom-box">
+                      <div class="slider-head">
+                        <label for="closure-radius">Радиус перекрытия</label>
+                        <strong id="closure-radius-val" class="tnum">4.0 м</strong>
+                      </div>
+                      <input id="closure-radius" type="range" min="1.5" max="15" step="0.5" value="4.0">
+                      <div class="xy-row">
+                        <label for="closure-x">X (м)<input id="closure-x" type="number" step="0.1" min="-1000" max="1000" placeholder="Клик по карте"></label>
+                        <label for="closure-y">Y (м)<input id="closure-y" type="number" step="0.1" min="-1000" max="1000" placeholder="Клик по карте"></label>
+                      </div>
+                    </div>
+
+                    <div id="closure-polygon-fields" class="map-geom-box" hidden>
+                      <div class="poly-status-row">
+                        <span id="closure-poly-count" class="hint">Вершин: 0 (нужно минимум 3)</span>
+                        <div class="poly-actions">
+                          <button type="button" id="closure-poly-undo" class="quiet map-xs-btn">Шаг назад</button>
+                          <button type="button" id="closure-poly-clear" class="quiet map-xs-btn">Очистить</button>
+                        </div>
+                      </div>
+                      <button type="button" id="closure-poly-finish" class="quiet map-wide-btn">Замкнуть полигон</button>
+                    </div>
+
+                    <label class="checkbox-field map-check">
+                      <input id="closure-active" type="checkbox" checked>
+                      <span>Активно (блокирует маршруты участников)</span>
+                    </label>
+
+                    <p id="closure-form-error" class="error" role="alert"></p>
+
+                    <div class="map-form-actions">
+                      <button type="submit" id="closure-save" class="primary">Сохранить перекрытие</button>
+                      <button type="button" id="closure-delete" class="quiet danger" hidden>Удалить</button>
+                    </div>
+                  </form>
+                </div>
+
+                <div class="panel-card map-list-card">
+                  <div class="map-panel-head">
+                    <h2>Список перекрытий</h2>
+                    <span id="closure-list-count" class="badge">0</span>
+                  </div>
+                  <div id="closure-list" class="map-items-list"></div>
+                </div>
+              </div>
+
+              <!-- Mode 2: POIs & Booths -->
+              <div id="map-panel-pois" class="map-panel" hidden>
+                <div class="panel-card map-form-card">
+                  <div class="map-panel-head">
+                    <h2 id="poi-form-heading">Выберите точку на карте</h2>
+                    <button type="button" id="poi-add-btn" class="primary map-sm-btn">+ Добавить точку</button>
+                  </div>
+
+                  <p id="poi-draw-guide" class="hint map-guide">Кликните по любому маркеру для редактирования или перетащите маркер прямо на схеме, чтобы изменить координаты.</p>
+
+                  <form id="poi-form" class="map-form" hidden novalidate>
+                    <label for="poi-name">Название
+                      <input id="poi-name" type="text" maxlength="200" required placeholder="Например: Зал «Вектор» или Стенд 12">
+                    </label>
+
+                    <label for="poi-short-name">Короткое название на карте
+                      <input id="poi-short-name" type="text" maxlength="120" placeholder="Отображается на пине">
+                    </label>
+
+                    <div class="xy-row">
+                      <label for="poi-category">Категория
+                        <select id="poi-category">
+                          <option value="hall">Зал</option>
+                          <option value="booth">Стенд</option>
+                          <option value="entrance">Вход</option>
+                          <option value="escalator">Эскалатор</option>
+                          <option value="registration">Регистрация</option>
+                          <option value="service">Сервис</option>
+                          <option value="info">Инфопункт</option>
+                          <option value="photozone">Фотозона</option>
+                          <option value="wc">Туалеты</option>
+                          <option value="shelter">Укрытие</option>
+                        </select>
+                      </label>
+                      <label for="poi-hall-num">№ зала / стенда
+                        <input id="poi-hall-num" type="number" min="0" max="9999" step="1" placeholder="—">
+                      </label>
+                    </div>
+
+                    <label for="poi-partner-id">Привязка к партнёру (ID, необязательно)
+                      <input id="poi-partner-id" type="text" maxlength="120" placeholder="Например: partner-chimmed">
+                    </label>
+
+                    <label for="poi-description">Описание / подзаголовок
+                      <textarea id="poi-description" maxlength="2000" placeholder="Краткая справка для карточки точки"></textarea>
+                    </label>
+
+                    <div class="xy-row">
+                      <label for="poi-x">X (м)<input id="poi-x" type="number" step="0.1" min="-1000" max="1000" required></label>
+                      <label for="poi-y">Y (м)<input id="poi-y" type="number" step="0.1" min="-1000" max="1000" required></label>
+                    </div>
+
+                    <label class="checkbox-field map-check">
+                      <input id="poi-hidden" type="checkbox">
+                      <span>Скрыть на карте участников</span>
+                    </label>
+
+                    <p id="poi-form-error" class="error" role="alert"></p>
+
+                    <div class="map-form-actions">
+                      <button type="submit" id="poi-save" class="primary">Сохранить точку</button>
+                      <button type="button" id="poi-revert" class="quiet danger" hidden>Сбросить правку</button>
+                    </div>
+                  </form>
+                </div>
+
+                <div class="panel-card map-list-card">
+                  <div class="map-panel-head">
+                    <h2>Точки и стенды</h2>
+                    <span id="poi-list-count" class="badge">0</span>
+                  </div>
+                  <div class="quick-chips poi-cat-chips" aria-label="Фильтр категорий точек">
+                    <button type="button" class="quick-chip selected" data-poi-filter="">Все</button>
+                    <button type="button" class="quick-chip" data-poi-filter="hall">Залы</button>
+                    <button type="button" class="quick-chip" data-poi-filter="booth">Стенды</button>
+                    <button type="button" class="quick-chip" data-poi-filter="service">Сервисы</button>
+                    <button type="button" class="quick-chip" data-poi-filter="overridden">Изменённые</button>
+                    <button type="button" class="quick-chip" data-poi-filter="hidden">Скрытые</button>
+                  </div>
+                  <div id="poi-list" class="map-items-list"></div>
+                </div>
+              </div>
+
+              <!-- Mode 3: Masked Zones -->
+              <div id="map-panel-zones" class="map-panel" hidden>
+                <div class="panel-card map-form-card">
+                  <div class="map-panel-head">
+                    <h2 id="zone-form-heading">Новая скрытая зона</h2>
+                    <button type="button" id="zone-new-btn" class="quiet map-sm-btn">Новая</button>
+                  </div>
+
+                  <p id="zone-draw-guide" class="hint map-guide">Кликайте по карте, чтобы задать вершины многоугольника маски (минимум 3 точки). Двойной клик замкнёт контур.</p>
+
+                  <form id="zone-form" class="map-form" novalidate>
+                    <label for="zone-label">Название зоны
+                      <input id="zone-label" type="text" maxlength="200" required placeholder="Например: Служебное крыло / склад">
+                    </label>
+
+                    <div class="map-geom-box">
+                      <div class="poly-status-row">
+                        <span id="zone-poly-count" class="hint">Вершин: 0 (нужно минимум 3)</span>
+                        <div class="poly-actions">
+                          <button type="button" id="zone-poly-undo" class="quiet map-xs-btn">Шаг назад</button>
+                          <button type="button" id="zone-poly-clear" class="quiet map-xs-btn">Очистить</button>
+                        </div>
+                      </div>
+                      <button type="button" id="zone-poly-finish" class="quiet map-wide-btn">Замкнуть контур</button>
+                    </div>
+
+                    <label class="checkbox-field map-check">
+                      <input id="zone-active" type="checkbox" checked>
+                      <span>Активна (закрыта маской #daeeec на карте участников)</span>
+                    </label>
+
+                    <p id="zone-form-error" class="error" role="alert"></p>
+
+                    <div class="map-form-actions">
+                      <button type="submit" id="zone-save" class="primary">Сохранить зону</button>
+                      <button type="button" id="zone-delete" class="quiet danger" hidden>Удалить</button>
+                    </div>
+                  </form>
+                </div>
+
+                <div class="panel-card map-list-card">
+                  <div class="map-panel-head">
+                    <h2>Скрытые зоны</h2>
+                    <span id="zone-list-count" class="badge">0</span>
+                  </div>
+                  <div id="zone-list" class="map-items-list"></div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
         <div id="records" aria-live="polite" aria-busy="false"></div>
-        <div id="feedback-pages" class="pagination" hidden><button id="previous" class="quiet">Назад</button><span id="page-label"></span><button id="next" class="quiet">Далее</button></div>
+        <div id="feedback-pages" class="pagination" hidden>
+          <button id="previous" class="quiet" type="button">Назад</button>
+          <span id="page-label"></span>
+          <button id="next" class="quiet" type="button">Далее</button>
+        </div>
       </div>
     </section>
   </main>
-  <dialog id="editor" aria-labelledby="edit-title"><form id="edit-form"><div class="toolbar"><h2 id="edit-title">Новая запись</h2><button type="button" id="close" class="quiet">Закрыть</button></div><div id="fields"></div><p id="edit-error" class="error" role="alert"></p><div class="editor-bottom"><button id="save" class="primary" type="submit">Сохранить</button></div></form></dialog>
-  <footer>Сириус.Биотех <span>Рабочее пространство организаторов</span></footer>
+
+  <dialog id="editor" aria-labelledby="edit-title">
+    <form id="edit-form">
+      <div class="toolbar dialog-head">
+        <h2 id="edit-title">Новая запись</h2>
+        <button type="button" id="close" class="quiet">Закрыть</button>
+      </div>
+      <div id="fields"></div>
+      <p id="edit-error" class="error" role="alert"></p>
+      <div class="editor-bottom">
+        <button id="save" class="primary" type="submit">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <footer>
+    <span>Сириус.Биотех 2027</span>
+    <span>Кабинет организаторов · НТУ «Сириус»</span>
+  </footer>
 </body>
 </html>

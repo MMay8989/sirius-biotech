@@ -28,3 +28,23 @@ actual fun UniversityLogo(modifier: Modifier, width: Dp) {
         contentScale = ContentScale.Fit,
     )
 }
+
+@Composable
+actual fun MssMenuLogo(size: Dp, modifier: Modifier) {
+    Image(
+        painter = painterResource(R.drawable.menu_logo_2027),
+        contentDescription = "Сириус.БИОТЕХ 2027",
+        modifier = modifier.width(size).aspectRatio(1696f / 469f),
+        contentScale = ContentScale.Fit,
+    )
+}
+
+@Composable
+actual fun MssSplashArtwork(modifier: Modifier) {
+    Image(
+        painter = painterResource(R.drawable.splash_sbs_mss),
+        contentDescription = "Сириус.БИОТЕХ 2027",
+        modifier = modifier,
+        contentScale = ContentScale.Crop,
+    )
+}
