@@ -87,15 +87,11 @@ fun MapScreen(
     }
 
     val resolvedDestPoi = remember(autoRoutePoiId) {
-        autoRoutePoiId?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            MapVenueData.zoneById(raw)?.id ?: MapVenueData.resolvePoiForVenue(raw)
-        }
+        MapVenueData.resolvePoiForLaunch(autoRoutePoiId)
     }
     val resolvedFocusPoi = remember(initialPoiId, state.mapFocus?.zoneId, resolvedDestPoi) {
         if (resolvedDestPoi != null) null
-        else (initialPoiId ?: state.mapFocus?.zoneId)?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-            MapVenueData.zoneById(raw)?.id ?: MapVenueData.resolvePoiForVenue(raw)
-        }
+        else MapVenueData.resolvePoiForLaunch(initialPoiId ?: state.mapFocus?.zoneId)
     }
 
     var returnedFromMap by remember { mutableStateOf(false) }

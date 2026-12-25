@@ -151,216 +151,216 @@ data class BoothMeetingBookingRequest(
 
 /**
  * Canonical 23 Biotech exhibitors/booths matching Floor-2 stand polygons `stand-9`..`stand-31`
- * from `MapVenueData.kt`.
+ * from `MapVenueData.kt` and `SEED_PARTNERS` from `backend/partners_router.py`.
  */
 val SIRIUS_BIOTECH_2027_EXHIBITORS: List<PartnerBoothUi> = listOf(
     PartnerBoothUi(
-        id = "stand-9",
+        id = "partner-booth-9",
         boothNumber = 9,
         zoneId = "stand-9",
         name = "ТД ХИММЕД",
         category = "Оборудование и реагенты",
-        description = "Комплексные поставки лабораторного оборудования, реагентов и расходных материалов для биофармы и R&D.",
-        tags = listOf("Реактивы", "Лабораторное оборудование", "Биоаналитика"),
+        description = "Крупнейший поставщик химических реактивов, растворителей высокой чистоты, фармсубстанций и аналитического оборудования для R&D и фармацевтических лабораторий.",
+        tags = listOf("Реактивы", "Фармсубстанции", "Лабораторное оборудование"),
     ),
     PartnerBoothUi(
-        id = "stand-10",
+        id = "partner-booth-10",
         boothNumber = 10,
         zoneId = "stand-10",
-        name = "Епитопе",
-        category = "Биотех и R&D",
-        description = "Пептидный синтез, антигены, биотехнологические реагенты и решения для иммунодиагностики.",
-        tags = listOf("Пептиды", "Антитела", "R&D"),
+        name = "Eminence",
+        category = "Оборудование и реагенты",
+        description = "Технологические решения для биофармацевтических производств: биореакторы, одноразовые системы, хроматографические линии и инжиниринг чистых помещений.",
+        tags = listOf("Биореакторы", "Одноразовые системы", "Хроматография"),
     ),
     PartnerBoothUi(
-        id = "stand-11",
+        id = "partner-booth-11",
         boothNumber = 11,
         zoneId = "stand-11",
         name = "Компания Хеликон",
         category = "Оборудование и реагенты",
-        description = "Оснащение молекулярно-биологических и клеточных лабораторий, биореакторы, автоматизация и сервис.",
-        tags = listOf("Биореакторы", "Клеточные лаборатории", "ПЦР"),
+        description = "Комплексное оснащение молекулярно-биологических, генетических и клеточных лабораторий: реагенты, платформы секвенирования и ПЦР, пластик и сервис.",
+        tags = listOf("Секвенирование и ПЦР", "Клеточные лаборатории", "Реагенты"),
     ),
     PartnerBoothUi(
-        id = "stand-12",
+        id = "partner-booth-12",
         boothNumber = 12,
         zoneId = "stand-12",
         name = "ДИАЭМ",
         category = "Оборудование и реагенты",
-        description = "Оборудование и расходные материалы для геномики, протеомики, микробиологии и биотехнологических производств.",
-        tags = listOf("Геномика", "Протеомика", "Оборудование"),
+        description = "Поставщик научного, лабораторного и биотехнологического оборудования, реагентов и расходных материалов для биофармацевтики и лабораторий контроля качества.",
+        tags = listOf("Аналитическое оборудование", "Биореакторы", "Контроль качества"),
     ),
     PartnerBoothUi(
-        id = "stand-13",
+        id = "partner-booth-13",
         boothNumber = 13,
         zoneId = "stand-13",
         name = "BioEngine",
         category = "Биотех и R&D",
-        description = "Безсывороточные питательные среды и технологии культивирования клеток для биофармацевтического производства.",
-        tags = listOf("Питательные среды", "Культивирование", "Биопроцессы"),
+        description = "Разработчик химически определённых бессывороточных питательных сред, добавок и решений для культивирования клеточных линий и производства вирусных векторов.",
+        tags = listOf("Питательные среды", "Культивирование", "Вирусные векторы"),
     ),
     PartnerBoothUi(
-        id = "stand-14",
+        id = "partner-booth-14",
         boothNumber = 14,
         zoneId = "stand-14",
         name = "Озон фармацевтика / Мабскейл",
         category = "Фарма и производство",
-        description = "Разработка и фармпроизводство биотехнологических препаратов, моноклональных антител и биоаналогов.",
+        description = "Фармацевтическая группа полного цикла и биотехнологическая компания «Мабскейл»: R&D, доклиника, клинические исследования и фармпроизводство моноклональных антител и биосимиляров.",
         tags = listOf("Антитела", "Биосимиляры", "Фармпроизводство"),
     ),
     PartnerBoothUi(
-        id = "stand-15",
+        id = "partner-booth-15",
         boothNumber = 15,
         zoneId = "stand-15",
         name = "Физлабприбор",
         category = "Оборудование и реагенты",
-        description = "Аналитические приборы, системы контроля качества и валидационные решения для фармацевтических лабораторий.",
-        tags = listOf("Контроль качества", "Аналитика", "Приборы"),
+        description = "Поставщик систем стерилизующей фильтрации, хроматографии, тангенциальной фильтрации и микробиологического контроля для фармацевтических площадок.",
+        tags = listOf("Стерилизующая фильтрация", "Хроматография", "Контроль качества"),
     ),
     PartnerBoothUi(
-        id = "stand-16",
+        id = "partner-booth-16",
         boothNumber = 16,
         zoneId = "stand-16",
-        name = "Лакока",
-        category = "Биотех и R&D",
-        description = "Инновационные биотехнологические решения, специализированные компоненты и научная поддержка проектов.",
-        tags = listOf("Биотехнологии", "R&D", "Компоненты"),
+        name = "Лакопа",
+        category = "Оборудование и реагенты",
+        description = "Инженерные решения для стерильного розлива, первичной упаковки, укупорочных систем и квалификации фармацевтического оборудования.",
+        tags = listOf("Стерильный розлив", "Упаковка", "Квалификация оборудования"),
     ),
     PartnerBoothUi(
-        id = "stand-17",
+        id = "partner-booth-17",
         boothNumber = 17,
         zoneId = "stand-17",
         name = "Артбиолент",
         category = "Биотех и R&D",
-        description = "Разработка биотехнологических продуктов, клеточных и молекулярных решений для биомедицины.",
-        tags = listOf("Клеточные технологии", "Биомедицина", "R&D"),
+        description = "Биотехнологическая компания в области лентивирусных векторов, клеточной инженерии и платформенных инструментов для создания CAR-T и генной терапии.",
+        tags = listOf("Лентивирусные векторы", "CAR-T", "Генная терапия"),
     ),
     PartnerBoothUi(
-        id = "stand-18",
+        id = "partner-booth-18",
         boothNumber = 18,
         zoneId = "stand-18",
         name = "АстраЗенека",
         category = "Фарма и производство",
-        description = "Международная биофармацевтическая компания: онкология, биопрепараты, редкие заболевания и открытые инновации.",
+        description = "Глобальная научно-ориентированная биофармацевтическая компания с фокусом на онкологию, орфанные, кардиометаболические, респираторные и иммунологические заболевания.",
         tags = listOf("Онкология", "Лицензирование", "Биопрепараты"),
     ),
     PartnerBoothUi(
-        id = "stand-19",
+        id = "partner-booth-19",
         boothNumber = 19,
         zoneId = "stand-19",
         name = "Генериум",
         category = "Фарма и производство",
-        description = "Полный цикл разработки и промышленного выпуска оригинальных биотехнологических, клеточных и орфанных препаратов.",
-        tags = listOf("Орфанные", "Клеточная терапия", "Производство"),
+        description = "Лидер российской биофармацевтики: полный цикл разработки и фармпроизводства оригинальных биопрепаратов, средств для орфанных заболеваний, клеточной и генной терапии.",
+        tags = listOf("Орфанные", "Клеточная терапия", "Фармпроизводство"),
     ),
     PartnerBoothUi(
-        id = "stand-20",
+        id = "partner-booth-20",
         boothNumber = 20,
         zoneId = "stand-20",
-        name = "Биолаф",
+        name = "Биолайн",
         category = "Оборудование и реагенты",
-        description = "Лабораторные и биотехнологические комплексы, системы подготовки проб и чистых помещений.",
-        tags = listOf("Лаб-комплексы", "Чистые помещения", "Инжиниринг"),
+        description = "Поставщик аналитического, клеточного и диагностического оборудования: проточная цитометрия, секвенирование, автоматизация пробоподготовки и реагентика.",
+        tags = listOf("Проточная цитометрия", "Секвенирование", "Автоматизация"),
     ),
     PartnerBoothUi(
-        id = "stand-21",
+        id = "partner-booth-21",
         boothNumber = 21,
         zoneId = "stand-21",
         name = "НИИ ХимРар",
         category = "Исследования и наука",
-        description = "Контрактные доклинические исследования, медицинская химия, фармакокинетика и разработка инновационных лекарств.",
+        description = "Интегрированный исследовательский центр: контрактная медицинская химия, скрининг, фармакокинетика и токсикология, доклинические исследования и масштабирование технологий синтеза АФС.",
         tags = listOf("Доклиника", "Медхимия", "Контрактные исследования"),
     ),
     PartnerBoothUi(
-        id = "stand-22",
+        id = "partner-booth-22",
         boothNumber = 22,
         zoneId = "stand-22",
-        name = "Биомикрик",
+        name = "Биомирикс",
         category = "Биотех и R&D",
-        description = "Молекулярные платформы, биоаналитика и инструменты ускоренного скрининга кандидатов.",
-        tags = listOf("Скрининг", "Биоаналитика", "Молекулярные платформы"),
+        description = "Биотехнологический разработчик мультиомиксных платформ, биоинформатического поиска мишеней и AI-инженерии терапевтических белков и систем доставки.",
+        tags = listOf("Мультиомикс", "Биоинформатика", "Белковая инженерия"),
     ),
     PartnerBoothUi(
-        id = "stand-23",
+        id = "partner-booth-23",
         boothNumber = 23,
         zoneId = "stand-23",
         name = "Владисарт",
-        category = "Фарма и производство",
-        description = "Мембранная фильтрация, тангенциальная очистка и технологические узлы для процессов очистки и фильтрации.",
-        tags = listOf("Фильтрация", "Очистка и фильтрация", "Производство"),
+        category = "Оборудование и реагенты",
+        description = "Российский производитель мембранных фильтров, капсул и кассет тангенциальной фильтрации для биофармацевтики, вакцинного и LNP-производства.",
+        tags = listOf("Фильтрация", "Очистка и фильтрация", "Фармпроизводство"),
     ),
     PartnerBoothUi(
-        id = "stand-24",
+        id = "partner-booth-24",
         boothNumber = 24,
         zoneId = "stand-24",
         name = "Биолабмикс",
-        category = "Биотех и R&D",
-        description = "Ферменты, наборы для ПЦР, синтеза мРНК, выделения нуклеиновых кислот и молекулярной диагностики.",
+        category = "Оборудование и реагенты",
+        description = "Отечественный производитель ферментов, модифицированных нуклеотидов, кэп-аналогов для синтеза мРНК, наборов для ПЦР и секвенирования, а также реагентов для редактирования генома.",
         tags = listOf("мРНК", "Ферменты", "ПЦР и диагностика"),
     ),
     PartnerBoothUi(
-        id = "stand-25",
+        id = "partner-booth-25",
         boothNumber = 25,
         zoneId = "stand-25",
         name = "Компания Пущинские Лаборатории",
         category = "Исследования и наука",
-        description = "Научно-производственные лабораторные комплексы, аналитические сервисы и биореагенты.",
-        tags = listOf("R&D-сервис", "Аналитика", "Биореагенты"),
+        description = "Контрактные исследования и разработка биотехнологических продуктов: создание штаммов-продуцентов, биоаналитика, иммуногенность и доклинические модели.",
+        tags = listOf("Штаммы-продуценты", "Биоаналитика", "Доклинические модели"),
     ),
     PartnerBoothUi(
-        id = "stand-26",
+        id = "partner-booth-26",
         boothNumber = 26,
         zoneId = "stand-26",
-        name = "Алиантбио",
-        category = "Биотех и R&D",
-        description = "Биофармацевтические технологии, сырьё и партнёрские решения для разработки биологических препаратов.",
-        tags = listOf("Биопрепараты", "Сырьё", "Партнёрство"),
+        name = "АлианБио",
+        category = "Оборудование и реагенты",
+        description = "Специализированные реагенты, рекомбинантные цитокины, антитела для проточной цитометрии и питательные среды для клеточной терапии и иммунологии.",
+        tags = listOf("Цитокины", "Антитела", "Питательные среды"),
     ),
     PartnerBoothUi(
-        id = "stand-27",
+        id = "partner-booth-27",
         boothNumber = 27,
         zoneId = "stand-27",
-        name = "Гринвиск",
-        category = "Биотех и R&D",
-        description = "Биотехнологические субстанции, вспомогательные компоненты и аналитическое сопровождение.",
-        tags = listOf("Субстанции", "Формуляция", "R&D"),
+        name = "Гринвэн",
+        category = "Оборудование и реагенты",
+        description = "Лабораторное и хроматографическое оборудование, системы очистки воды, климатические камеры стабильности и комплектация аналитических лабораторий.",
+        tags = listOf("Хроматография", "Очистка воды", "Аналитика"),
     ),
     PartnerBoothUi(
-        id = "stand-28",
+        id = "partner-booth-28",
         boothNumber = 28,
         zoneId = "stand-28",
         name = "Техноинфо",
         category = "Оборудование и реагенты",
-        description = "Хроматография, масс-спектрометрия и аналитические комплексы для фармы и науки.",
-        tags = listOf("Хроматография", "Масс-спектрометрия", "Контроль качества"),
+        description = "Инженерный центр поставки, методической поддержки и сервиса масс-спектрометрического, ЯМР, хроматографического и биофизического оборудования.",
+        tags = listOf("Масс-спектрометрия", "Хроматография", "Контроль качества"),
     ),
     PartnerBoothUi(
-        id = "stand-29",
+        id = "partner-booth-29",
         boothNumber = 29,
         zoneId = "stand-29",
-        name = "Фармасирвис",
+        name = "Фармсервис",
         category = "Исследования и наука",
-        description = "Контрактный фарм-сервис, регуляторное сопровождение, регистрационные досье и управление клиническими проектами.",
-        tags = listOf("Регуляторика", "Регистрация препаратов", "Клинические исследования"),
+        description = "Регуляторное сопровождение, организация клинических исследований I–IV фаз, регистрация лекарственных средств в РФ и ЕАЭС, фармаконадзор и производственный аудит.",
+        tags = listOf("Регуляторика", "Клинические исследования", "Фармаконадзор"),
     ),
     PartnerBoothUi(
-        id = "stand-30",
+        id = "partner-booth-30",
         boothNumber = 30,
         zoneId = "stand-30",
         name = "БМК Групп",
-        category = "Оборудование и реагенты",
-        description = "Проектирование, оснащение и инженерная инфраструктура биомедицинских и чистых производств.",
-        tags = listOf("Инфраструктура", "Чистые производства", "Оснащение"),
+        category = "Исследования и наука",
+        description = "Контрактная разработка биомедицинских клеточных продуктов (БМКП), проектирование производственных участков, валидация чистых помещений и трансфер биотехнологий.",
+        tags = listOf("Клеточные продукты", "Чистые производства", "Трансфер технологий"),
     ),
     PartnerBoothUi(
-        id = "stand-31",
+        id = "partner-booth-31",
         boothNumber = 31,
         zoneId = "stand-31",
         name = "Информац. партнер",
         category = "Медиа",
-        description = "Отраслевые биотех-медиа, пресс-поддержка, аналитика рынка и информационное партнёрство Саммита.",
+        description = "Объединённый пресс-стенд официальных информационных партнёров саммита (GxP News, ПЦР.Новости, Биомолекула): интервью, репортажи и освещение сделок.",
         tags = listOf("Медиа", "Пресса", "Аналитика"),
-        specialties = listOf(BoothMeetingSpecialty.BD, BoothMeetingSpecialty.RD),
+        specialties = BoothMeetingSpecialty.entries,
     ),
 )
 
@@ -412,11 +412,15 @@ fun PartnersCatalogScreen(
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var onlyBookmarked by remember { mutableStateOf(false) }
-    var bookmarkedIds by remember(initialBookmarkedIds) { mutableStateOf(initialBookmarkedIds) }
     var expandedIds by remember { mutableStateOf(setOf<String>()) }
     var bookingTarget by remember { mutableStateOf<PartnerBoothUi?>(null) }
     var bookedSlotByPartnerId by remember { mutableStateOf(mapOf<String, String>()) }
     var lastConfirmationText by remember { mutableStateOf<String?>(null) }
+
+    // Authoritative bookmark count computed strictly against visible exhibitors (fixes P2-37 dual IDs)
+    val activeBookmarkedCount = remember(exhibitors, initialBookmarkedIds) {
+        exhibitors.count { it.id in initialBookmarkedIds }
+    }
 
     val categories = remember(exhibitors) {
         (PARTNER_CATEGORIES + exhibitors.mapNotNull { it.category.trim().takeIf { c -> c.isNotEmpty() } }).distinct()
@@ -434,10 +438,10 @@ fun PartnersCatalogScreen(
         query = ""
     }
 
-    val browseFiltered = remember(exhibitors, selectedCategory, onlyBookmarked, bookmarkedIds) {
+    val browseFiltered = remember(exhibitors, selectedCategory, onlyBookmarked, initialBookmarkedIds) {
         exhibitors.filter { item ->
             val categoryOk = selectedCategory == null || item.category == selectedCategory
-            val bookmarkOk = !onlyBookmarked || item.id in bookmarkedIds
+            val bookmarkOk = !onlyBookmarked || item.id in initialBookmarkedIds
             categoryOk && bookmarkOk
         }
     }
@@ -451,9 +455,9 @@ fun PartnersCatalogScreen(
         }
     }
 
+    // Delegate bookmark changes directly to AppState so guest guards and server rollbacks are authoritative
     fun togglePartnerBookmark(partner: PartnerBoothUi) {
-        val next = partner.id !in bookmarkedIds
-        bookmarkedIds = if (next) bookmarkedIds + partner.id else bookmarkedIds - partner.id
+        val next = partner.id !in initialBookmarkedIds
         onToggleBookmark(partner.id, next)
     }
 
@@ -521,7 +525,7 @@ fun PartnersCatalogScreen(
                         MssFilterChip(
                             text = "Избранные",
                             leadingIcon = WireIcons.StarFilled,
-                            count = bookmarkedIds.size.takeIf { it > 0 },
+                            count = activeBookmarkedCount.takeIf { it > 0 },
                             selected = onlyBookmarked,
                             onClick = { onlyBookmarked = !onlyBookmarked },
                             modifier = Modifier.mssSpringFromRight(index = 1, enabled = animateChips),
@@ -629,7 +633,7 @@ fun PartnersCatalogScreen(
                                             }
                                             PartnerCatalogItemRow(
                                                 partner = partner,
-                                                bookmarked = partner.id in bookmarkedIds,
+                                                bookmarked = partner.id in initialBookmarkedIds,
                                                 expanded = partner.id in expandedIds,
                                                 bookedSlotLabel = bookedSlotByPartnerId[partner.id],
                                                 onToggleExpand = { togglePartnerExpanded(partner.id) },
@@ -752,7 +756,7 @@ fun PartnersCatalogScreen(
                                             key("search-${partner.id}") {
                                                 PartnerSearchResultRow(
                                                     partner = partner,
-                                                    bookmarked = partner.id in bookmarkedIds,
+                                                    bookmarked = partner.id in initialBookmarkedIds,
                                                     expanded = partner.id in expandedIds,
                                                     bookedSlotLabel = bookedSlotByPartnerId[partner.id],
                                                     onToggleExpand = { togglePartnerExpanded(partner.id) },

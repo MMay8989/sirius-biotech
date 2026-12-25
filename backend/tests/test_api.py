@@ -101,8 +101,10 @@ def test_chat_ownership_and_pagination(client):
     assert client.post(url,headers=h1,json={'text':'   '}).status_code==422
     assert client.post(url,headers=h1,json={'text':'First'}).status_code==201
     assert client.post(url,headers=h2,json={'text':'Second'}).status_code==201
-    assert client.get(url+'?limit=1&offset=1',headers=h1).json()[0]['text']=='Second'
-    assert client.get(url+'?limit=101',headers=h1).status_code==422
+    assert client.get(url+'?limit=1&offset=0',headers=h1).json()[0]['text']=='Second'
+    assert client.get(url+'?limit=1&offset=1',headers=h1).json()[0]['text']=='First'
+    assert client.get(url+'?limit=1&offset=1&order=asc',headers=h1).json()[0]['text']=='Second'
+    assert client.get(url+'?limit=201',headers=h1).status_code==422
 
 
 def test_meetings_favorites_questions_rating(client):

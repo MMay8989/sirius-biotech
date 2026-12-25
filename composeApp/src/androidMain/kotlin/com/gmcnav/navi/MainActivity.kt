@@ -52,6 +52,7 @@ import android.widget.Toast
 import com.gmcnav.navi.core.Building
 import com.gmcnav.navi.core.Categories
 import com.gmcnav.navi.core.Closure
+import com.gmcnav.navi.core.ClosureSpec
 import com.gmcnav.navi.core.Fix
 import com.gmcnav.navi.core.GridPt
 import com.gmcnav.navi.core.Guidance
@@ -164,6 +165,13 @@ class MainActivity : Activity() {
         val kind: String,
     )
 
+    private data class PendingRemotePoiTarget(
+        val rawPoiId: String,
+        val fromQuery: String? = null,
+        val autoGo: Boolean = false,
+        val isRoute: Boolean = true,
+    )
+
     companion object {
         private const val TAG = "GmcNavi"
         const val EXTRA_DEST_POI = "extra_dest_poi"
@@ -209,6 +217,7 @@ class MainActivity : Activity() {
     private var appliedClosureSignature: String? = null
     private var lastSyncStartedAtMs: Long = 0L
     @Volatile private var syncInFlight: Boolean = false
+    @Volatile private var serverConfigSyncedOnce: Boolean = false
     private val syncGen = AtomicInteger(0)
     @Volatile private var lastConfigEtag: String? = null
     @Volatile private var lastConfigBaseUrl: String? = null
@@ -219,6 +228,8 @@ class MainActivity : Activity() {
     private val poiOverridesByCanonicalId = HashMap<String, ServerPoiOverride>()
     private var serverCenterX: Double = MapVenueData.CENTER_X
     private var serverCenterY: Double = MapVenueData.CENTER_Y
+    private var pendingRemotePoiTarget: PendingRemotePoiTarget? = null
+    private var phrasesRecChecker: ((String) -> Boolean)? = null
 
     private var mode = Mode.BROWSE
     private var floor = FLOOR_2
@@ -234,7 +245,7 @@ class MainActivity : Activity() {
     private var rerouting = false
     private var noRouteToastT = 0L
 
-    private val planGate = PlanGate { if (Core.ready) Core.router.gen++ }
+    private val planGate = PlanGate { if (Core.ready) Core.router.bumpGen() }
     private var guideSeq = 0
     private var pendingGo = false
     private var arrivedShown = false
@@ -324,10 +335,13 @@ class MainActivity : Activity() {
 
         voice = VoicePlayer(applicationContext)
         voice.muted = vplan.mode == VoiceMode.OFF
+        val appAssets = applicationContext.assets
         val recCache = HashMap<String, Boolean>()
-        Phrases.hasRec = { k ->
-            recCache.getOrPut(k) { runCatching { assets.openFd("sounds/ru_alice/$k/0.mp3").close(); true }.getOrDefault(false) }
+        val recChecker: (String) -> Boolean = { k ->
+            recCache.getOrPut(k) { runCatching { appAssets.openFd("sounds/ru_alice/$k/0.mp3").close(); true }.getOrDefault(false) }
         }
+        phrasesRecChecker = recChecker
+        Phrases.hasRec = recChecker
         pos = Positioning(this) { onFix(it) }
         loader = Core.load(this, loadListener)
         loadingTitle.text = Core.site.short
@@ -399,6 +413,10 @@ class MainActivity : Activity() {
         loader?.unlisten(loadListener)
         main.removeCallbacksAndMessages(null)
         if (::hud.isInitialized && root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(preDraw)
+        if (Phrases.hasRec === phrasesRecChecker) {
+            Phrases.hasRec = { true }
+        }
+        phrasesRecChecker = null
         pos.quit(); voice.release()
         super.onDestroy()
     }
@@ -604,7 +622,7 @@ class MainActivity : Activity() {
         serverCenterY = data?.cy ?: Core.b.cy
         ensurePristineSnapshots()
         // Clear any stale local user closures; closures are managed strictly via admin server config.
-        Core.router.gen++
+        Core.router.bumpGen()
         Core.planner.clearClosures()
         closureDetails.clear()
         activeAdminClosureCount = 0
@@ -778,7 +796,11 @@ class MainActivity : Activity() {
                 Log.w(TAG, "Map config sync failed (${e.javaClass.simpleName}: ${e.message})")
             } finally {
                 runCatching { connection?.disconnect() }
-                if (syncGen.get() == gen) syncInFlight = false
+                if (syncGen.get() == gen) {
+                    syncInFlight = false
+                    serverConfigSyncedOnce = true
+                    main.post { flushPendingRemotePoiTarget(syncCompleted = true) }
+                }
             }
         }
     }
@@ -921,12 +943,12 @@ class MainActivity : Activity() {
         val closuresChanged = (prevClosureSig != null && prevClosureSig != newClosureSig) ||
             (prevClosureSig == null && (activeClosures.isNotEmpty() || activeMasked.isNotEmpty()))
 
-        // Cancel any in-flight A* search before replacing blocked grid cells.
-        Core.router.gen++
-        Core.planner.clearClosures()
+        // Cancel any in-flight A* search and swap closures + exact polygons atomically (zero race with Planner.plan()).
+        Core.router.bumpGen()
         closureDetails.clear()
 
-        val polygonsToBlock = ArrayList<Pair<Int, List<Pair<Double, Double>>>>()
+        val specs = ArrayList<ClosureSpec>(activeClosures.size)
+        val infos = ArrayList<AdminClosureInfo>(activeClosures.size)
         for (sc in activeClosures) {
             val title = sc.title.ifBlank { "Перекрытие организатора" }
             val info = AdminClosureInfo(
@@ -938,32 +960,51 @@ class MainActivity : Activity() {
             )
             if (sc.kind == "polygon" && sc.polygon.size >= 3) {
                 val absPoly = sc.polygon.map { (lx, ly) -> (lx + cx) to (ly + cy) }
-                val markers = polygonClosureMarkers(absPoly)
-                for ((mx, my, mr) in markers) {
-                    val added = Core.planner.addClosure(sc.floor, mx, my, mr, 0, title)
-                    closureDetails[added.id] = info
-                }
-                polygonsToBlock.add(sc.floor to absPoly)
+                val badgePts = polygonClosureMarkers(absPoly).map { it.first to it.second }
+                val anchor = badgePts.firstOrNull() ?: polygonCentroid(absPoly)
+                specs.add(
+                    ClosureSpec(
+                        floor = sc.floor,
+                        x = anchor.first,
+                        y = anchor.second,
+                        radius = 0.0,
+                        connId = 0,
+                        title = title,
+                        polygon = absPoly,
+                        badgePoints = badgePts,
+                    ),
+                )
+                infos.add(info)
             } else if (sc.x != null && sc.y != null && sc.x.isFinite() && sc.y.isFinite()) {
                 val ax = sc.x + cx
                 val ay = sc.y + cy
-                val added = Core.planner.addClosure(sc.floor, ax, ay, sc.radiusM.coerceIn(0.5, 60.0), 0, title)
-                closureDetails[added.id] = info
+                specs.add(
+                    ClosureSpec(
+                        floor = sc.floor,
+                        x = ax,
+                        y = ay,
+                        radius = sc.radiusM.coerceIn(0.5, 60.0),
+                        connId = 0,
+                        title = title,
+                    ),
+                )
+                infos.add(info)
             }
         }
 
-        // Rasterize exact polygon interiors & edges directly into Core.router AFTER Planner.addClosure calls
-        // (Planner.addClosure resets router.blocked via applyClosures()).
-        for ((fl, absPoly) in polygonsToBlock) {
-            blockPolygonInRouter(fl, absPoly)
-        }
         val maskedOverlays = ArrayList<MaskedZoneOverlay>(activeMasked.size)
         val maskedPolys = ArrayList<List<Pair<Double, Double>>>(activeMasked.size)
+        val maskedForRouter = ArrayList<Pair<Int, List<Pair<Double, Double>>>>(activeMasked.size)
         for (mz in activeMasked) {
             val absPoly = mz.polygon.map { (lx, ly) -> (lx + cx) to (ly + cy) }
-            blockPolygonInRouter(mz.floor, absPoly)
             maskedOverlays.add(MaskedZoneOverlay(id = mz.id, floor = mz.floor, polygon = absPoly))
             maskedPolys.add(absPoly)
+            maskedForRouter.add(mz.floor to absPoly)
+        }
+
+        val appliedClosures = Core.planner.replaceClosures(specs, maskedForRouter)
+        for (i in appliedClosures.indices) {
+            closureDetails[appliedClosures[i].id] = infos[i]
         }
 
         formatIfNoneMatchHeader(cfg.revision)?.let { revTag ->
@@ -976,12 +1017,13 @@ class MainActivity : Activity() {
         activeAdminClosureCount = activeClosures.size
         appliedClosureSignature = newClosureSig
         activeMaskedPolygons = maskedPolys
-        map.closures = Core.planner.closures.toList()
+        map.closures = appliedClosures
         map.maskedZones = maskedOverlays
 
         // Merge POI overrides (renamed / moved / added / hidden POIs) into active search & map labels.
         applyPoiOverridesToSearchAndLabels(cfg.poisOverride, cx, cy)
         map.invalidate()
+        flushPendingRemotePoiTarget(syncCompleted = !syncInFlight)
 
         if (closuresChanged) {
             when (mode) {
@@ -1075,8 +1117,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Converts a polygon closure into 1..5 clean, well-spaced circular visual/planner markers
-     * sized safely inside the polygon footprint so `map.closures` renders crisply without clutter.
+     * Converts a polygon closure into 1..5 clean, well-spaced interior badge anchor points for
+     * read-only "no entry" icons (never used as circular blocking discs in the router).
      */
     private fun polygonClosureMarkers(poly: List<Pair<Double, Double>>): List<Triple<Double, Double, Double>> {
         val minX = poly.minOf { it.first }; val maxX = poly.maxOf { it.first }
@@ -1093,7 +1135,8 @@ class MainActivity : Activity() {
         for (s in 0 until slices) {
             val s0 = (if (horiz) minX else minY) + major * (s.toDouble() / slices)
             val s1 = (if (horiz) minX else minY) + major * ((s + 1).toDouble() / slices)
-            var sumX = 0.0; var sumY = 0.0; var cnt = 0
+            var sumX = 0.0; var sumY = 0.0
+            val insidePts = ArrayList<Pair<Double, Double>>()
             val gridN = 7
             for (a in 0 until gridN) {
                 val u = s0 + (s1 - s0) * ((a + 0.5) / gridN)
@@ -1102,12 +1145,20 @@ class MainActivity : Activity() {
                     val px = if (horiz) u else v
                     val py = if (horiz) v else u
                     if (pointInPolygon(px, py, poly)) {
-                        sumX += px; sumY += py; cnt++
+                        sumX += px; sumY += py
+                        insidePts.add(px to py)
                     }
                 }
             }
-            if (cnt > 0) {
-                markers.add(Triple(sumX / cnt, sumY / cnt, markerRadius))
+            if (insidePts.isNotEmpty()) {
+                val avgX = sumX / insidePts.size
+                val avgY = sumY / insidePts.size
+                val chosen = if (pointInPolygon(avgX, avgY, poly)) {
+                    avgX to avgY
+                } else {
+                    insidePts.minByOrNull { (ix, iy) -> hypot(ix - avgX, iy - avgY) } ?: insidePts.first()
+                }
+                markers.add(Triple(chosen.first, chosen.second, markerRadius))
             }
         }
         if (markers.isEmpty()) {
@@ -1115,48 +1166,6 @@ class MainActivity : Activity() {
             markers.add(Triple(centX, centY, markerRadius))
         }
         return markers
-    }
-
-    /** Rasterizes every interior cell & boundary segment of [poly] into [Core.router] so A* routes cleanly around it. */
-    private fun blockPolygonInRouter(floorNum: Int, poly: List<Pair<Double, Double>>) {
-        if (poly.size < 3) return
-        val b = Core.b
-        val fi = b.fi(floorNum)
-        if (fi < 0) return
-        val router = Core.router
-        val gridMaxX = b.x0 + b.cols * b.res
-        val gridMinY = b.y1 - b.rows * b.res
-        val minX = max(b.x0, poly.minOf { it.first })
-        val maxX = min(gridMaxX, poly.maxOf { it.first })
-        val minY = max(gridMinY, poly.minOf { it.second })
-        val maxY = min(b.y1, poly.maxOf { it.second })
-        if (minX <= maxX && minY <= maxY) {
-            val span = max(maxX - minX, maxY - minY)
-            val step = max(0.6, span / 60.0).coerceIn(0.6, 2.0)
-            val cellRad = step * 0.78
-            var y = minY + step * 0.5
-            while (y <= maxY) {
-                var x = minX + step * 0.5
-                while (x <= maxX) {
-                    if (pointInPolygon(x, y, poly)) {
-                        router.block(fi, x, y, cellRad)
-                    }
-                    x += step
-                }
-                y += step
-            }
-        }
-        // Seal polygon boundary segments so even narrow strips cannot leak diagonal A* steps.
-        for (i in poly.indices) {
-            val (x0, y0) = poly[i]
-            val (x1, y1) = poly[(i + 1) % poly.size]
-            val len = hypot(x1 - x0, y1 - y0)
-            val steps = max(1, ceil(len / 0.5).toInt()).coerceAtMost(400)
-            for (k in 0..steps) {
-                val t = k.toDouble() / steps
-                router.block(fi, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 0.45)
-            }
-        }
     }
 
     private fun normSearchText(s: String): String = s
@@ -1175,6 +1184,7 @@ class MainActivity : Activity() {
         "escalator" -> "escalator"
         "lift" -> "lift"
         "stair" -> "stair"
+        "stand", "booth" -> "stand"
         else -> Categories.of(ov.name).ifEmpty { "home" }
     }
 
@@ -1227,12 +1237,23 @@ class MainActivity : Activity() {
                 }
             }
 
+            val suppressedIds = suppressedBaseMetas.map { it.id }.toSet()
+            val otherBaseTitleNorms = HashSet<String>()
+            for (meta in MapVenueData.allPoiMeta) {
+                if (meta.id in suppressedIds) continue
+                otherBaseTitleNorms.add(normSearchText(meta.shortName))
+                MapVenueData.zoneById(meta.id)?.let { z ->
+                    otherBaseTitleNorms.add(normSearchText(z.name))
+                }
+            }
+
             val rebuilt = ArrayList<SearchItem>(pristineSearchItems.size + serverPoiOverrides.size)
             for (item in pristineSearchItems) {
                 val itemNorm = normSearchText(item.title)
+                val isOtherKnownPoi = itemNorm in otherBaseTitleNorms
                 val replaced = item.rank > 0 && (
                     itemNorm in suppressedTitleNorms ||
-                        suppressedBaseMetas.any { m -> hypot(item.x - m.absX, item.y - m.absY) < 2.2 }
+                        (!isOtherKnownPoi && suppressedBaseMetas.any { m -> hypot(item.x - m.absX, item.y - m.absY) < 2.2 })
                     )
                 if (!replaced) rebuilt.add(item)
             }
@@ -1418,6 +1439,8 @@ class MainActivity : Activity() {
                     focusOn(FLOOR_2, place.x, place.y, 7.5f)
                     showPlaceCard(place)
                 }
+            } else if (syncInFlight || !serverConfigSyncedOnce) {
+                pendingRemotePoiTarget = PendingRemotePoiTarget(rawPoiId = focusPoi, isRoute = false)
             }
         }
     }
@@ -1486,14 +1509,42 @@ class MainActivity : Activity() {
     }
 
     private fun defaultEntranceFor(dest: Place): Place? {
-        val isEntrance1 = dest.title.contains("Вход № 1", ignoreCase = true) || dest.title.contains("Вход 1", ignoreCase = true)
-        val id = if (isEntrance1) MapVenueData.ENTRANCE_2_ID else MapVenueData.ENTRANCE_1_ID
-        val fallbackId = if (isEntrance1) MapVenueData.ENTRANCE_1_ID else MapVenueData.ENTRANCE_2_ID
+        val ent1Meta = MapVenueData.poiMetaById(MapVenueData.ENTRANCE_1_ID)
+        val nearEntrance1 = ent1Meta != null && hypot(dest.x - ent1Meta.absX, dest.y - ent1Meta.absY) < 8.5
+        val isEntrance1 = dest.title.startsWith("Вход № 1", ignoreCase = true) ||
+            dest.title.startsWith("Вход 1", ignoreCase = true)
+        val isRegistration = dest.title.contains("Регистрация", ignoreCase = true) ||
+            dest.title.contains("КПП", ignoreCase = true)
+        val useEntrance2 = isEntrance1 || isRegistration || nearEntrance1
+        val id = if (useEntrance2) MapVenueData.ENTRANCE_2_ID else MapVenueData.ENTRANCE_1_ID
+        val fallbackId = if (useEntrance2) MapVenueData.ENTRANCE_1_ID else MapVenueData.ENTRANCE_2_ID
         placeForPoiId(id)?.let { return ensurePlaceGoals(it) }
         if (!Core.ready) return null
         val b = Core.b
         val fi = b.fi(FLOOR_2).takeIf { it >= 0 } ?: 0
         return snapMetaFallback(b, fi, id) ?: snapMetaFallback(b, fi, fallbackId)
+    }
+
+    private fun flushPendingRemotePoiTarget(syncCompleted: Boolean) {
+        val pending = pendingRemotePoiTarget ?: return
+        if (isDestroyed || !Core.ready || !mapShown) return
+        val resolved = placeForPoiId(pending.rawPoiId)
+        if (resolved != null) {
+            pendingRemotePoiTarget = null
+            if (pending.isRoute) {
+                routeToPoi(pending.rawPoiId, fromQuery = pending.fromQuery, autoGo = pending.autoGo)
+            } else {
+                root.afterLayout {
+                    focusOn(FLOOR_2, resolved.x, resolved.y, 7.5f)
+                    showPlaceCard(resolved)
+                }
+            }
+        } else if (syncCompleted) {
+            pendingRemotePoiTarget = null
+            if (pending.isRoute) {
+                toast("Точка «${pending.rawPoiId}» не найдена на 2 этаже")
+            }
+        }
     }
 
     private fun routeToPoi(rawPoiId: String, fromQuery: String? = null, autoGo: Boolean = false) {
@@ -1502,9 +1553,14 @@ class MainActivity : Activity() {
             return
         }
         val rawDest = placeForPoiId(rawPoiId) ?: run {
-            toast("Точка «$rawPoiId» не найдена на 2 этаже")
+            if (syncInFlight || !serverConfigSyncedOnce) {
+                pendingRemotePoiTarget = PendingRemotePoiTarget(rawPoiId, fromQuery, autoGo, isRoute = true)
+            } else {
+                toast("Точка «$rawPoiId» не найдена на 2 этаже")
+            }
             return
         }
+        pendingRemotePoiTarget = null
         val dest = ensurePlaceGoals(rawDest)
         val resolvedFrom = if (!fromQuery.isNullOrBlank()) {
             placeForPoiId(fromQuery) ?: if (lastFix == null) defaultEntranceFor(dest) else null
@@ -1531,6 +1587,14 @@ class MainActivity : Activity() {
         if (directOverride != null) {
             return if (directOverride.hidden) null else placeFromOverride(b, fi, directOverride)
         }
+        val ciOverride = serverPoiOverrides.firstOrNull { ov ->
+            ov.poiId.equals(clean, ignoreCase = true) ||
+                ov.name.equals(clean, ignoreCase = true) ||
+                (ov.shortName.isNotBlank() && ov.shortName.equals(clean, ignoreCase = true))
+        }
+        if (ciOverride != null) {
+            return if (ciOverride.hidden) null else placeFromOverride(b, fi, ciOverride)
+        }
         val directMeta = MapVenueData.poiMetaById(canonical)
             ?: MapVenueData.zoneById(clean)?.let { MapVenueData.poiMetaById(it.id) }
         if (directMeta != null) {
@@ -1538,8 +1602,8 @@ class MainActivity : Activity() {
         }
         // Check Core.search (which includes merged admin POI overrides) before fallback resolver
         Core.search.query(clean).firstOrNull()?.let { return it.mk() }
-        // Fallback deterministic venue resolver
-        val resolvedId = MapVenueData.resolvePoiForVenue(clean)
+        // Deterministic venue resolver (never forces unknown custom server POI IDs into "plenary")
+        val resolvedId = MapVenueData.resolvePoiIdOrNull(clean) ?: return null
         return placeFromMeta(b, fi, resolvedId)
     }
 
@@ -1994,22 +2058,25 @@ class MainActivity : Activity() {
         val id = b.roomIdAt(fi, x, y)
         val q = b.rooms[id]
 
-        // Find nearest non-hidden POI (respecting live admin POI overrides & custom POIs)
+        // Find nearest non-hidden POI (respecting live admin POI overrides & custom POIs; strict `<` + priority tie-break)
         var nearestDist = 7.5
+        var nearestPriority = Int.MIN_VALUE
         var nearestPlace: Place? = null
         for (ov in serverPoiOverrides) {
             if (ov.hidden) continue
             val d = hypot(ov.x + serverCenterX - x, ov.y + serverCenterY - y)
-            if (d <= nearestDist) {
+            if (d < nearestDist || (abs(d - nearestDist) < 1e-6 && 5 > nearestPriority)) {
                 nearestDist = d
+                nearestPriority = 5
                 nearestPlace = placeFromOverride(b, fi, ov)
             }
         }
         for (meta in MapVenueData.allPoiMeta) {
             if (poiOverridesByCanonicalId[meta.id] != null) continue
             val d = hypot(meta.absX - x, meta.absY - y)
-            if (d <= nearestDist) {
+            if (d < nearestDist || (abs(d - nearestDist) < 1e-6 && meta.priority > nearestPriority)) {
                 nearestDist = d
+                nearestPriority = meta.priority
                 nearestPlace = placeFromMeta(b, fi, meta.id)
             }
         }
@@ -2598,7 +2665,12 @@ class MainActivity : Activity() {
                 if (!matches) continue
                 val meta = MapVenueData.poiMetaById(z.id) ?: continue
                 val title = if (z.category == "stand" && z.number != null) "Стенд ${z.number} · ${meta.shortName}" else meta.shortName
-                if (title.lowercase() in seen) continue
+                val dupInBase = base.any { bItem ->
+                    bItem.floor == FLOOR_2 &&
+                        hypot(bItem.x - meta.absX, bItem.y - meta.absY) < 1.5 &&
+                        (bItem.title.contains(z.name, ignoreCase = true) || bItem.title.contains(meta.shortName, ignoreCase = true))
+                }
+                if (title.lowercase() in seen || dupInBase) continue
                 seen.add(title.lowercase())
                 val sub = Building.floorName(FLOOR_2) + if (meta.subtitle.isNotBlank()) " · ${meta.subtitle}" else ""
                 extra.add(

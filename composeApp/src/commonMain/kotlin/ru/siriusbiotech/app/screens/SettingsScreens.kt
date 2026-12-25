@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -49,7 +50,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.currentMoscowMillis
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAvatar
 import ru.siriusbiotech.app.design.MssBottomSheetScrimAndPanel
@@ -105,7 +108,7 @@ fun SettingsScreen(state: AppState) {
                 // 1. Notifications (`notifications_settings_title`)
                 MssSettingsRow(
                     title = if (ru) "Уведомления" else "Notifications",
-                    onClick = { state.openNotificationSettings() },
+                    onClick = { if (state.currentRoute != Route.NotificationSettings) state.openNotificationSettings() },
                 )
 
                 // 2. Language (`settings_language` -> opens exact `languages_sheet.xml`)
@@ -126,11 +129,11 @@ fun SettingsScreen(state: AppState) {
                     MssDivider(modifier = Modifier.padding(vertical = 6.dp))
                     MssSettingsRow(
                         title = if (ru) "Видимость контактов" else "Contact visibility",
-                        onClick = { state.openContactVisibility() },
+                        onClick = { if (state.currentRoute != Route.ContactVisibility) state.openContactVisibility() },
                     )
                     MssSettingsRow(
                         title = if (ru) "Заблокированные пользователи" else "Blocked users",
-                        onClick = { state.openBlockedUsers() },
+                        onClick = { if (state.currentRoute != Route.BlockedUsers) state.openBlockedUsers() },
                     )
                     MssSettingsRow(
                         title = if (ru) "Пароль" else "Password",
@@ -139,11 +142,11 @@ fun SettingsScreen(state: AppState) {
                         } else {
                             if (ru) "Не задан" else "Not set"
                         },
-                        onClick = { state.openPasswordSetup() },
+                        onClick = { if (state.currentRoute != Route.PasswordSetup) state.openPasswordSetup() },
                     )
                     MssSettingsRow(
                         title = if (ru) "Скрытые рекомендации" else "Hidden recommendations",
-                        onClick = { state.openHiddenRecommendations() },
+                        onClick = { if (state.currentRoute != Route.HiddenRecommendations) state.openHiddenRecommendations() },
                     )
                 }
 
@@ -156,31 +159,31 @@ fun SettingsScreen(state: AppState) {
                     } else {
                         "Terms & Conditions and Privacy Policy"
                     },
-                    onClick = { state.openPrivacyPolicy() },
+                    onClick = { if (state.currentRoute != Route.PrivacyPolicy) state.openPrivacyPolicy() },
                 )
 
                 // 5. Support (`about_support`)
                 MssSettingsRow(
                     title = if (ru) "Поддержка" else "Support",
-                    onClick = { state.openSupport() },
+                    onClick = { if (state.currentRoute != Route.Support) state.openSupport() },
                 )
 
                 // 6. About (`about_title`)
                 MssSettingsRow(
                     title = if (ru) "О приложении" else "About",
                     value = state.appVersionName(),
-                    onClick = { state.openAboutApp() },
+                    onClick = { if (state.currentRoute != Route.AboutApp) state.openAboutApp() },
                 )
 
                 if (!state.isGuest) {
                     MssDivider(modifier = Modifier.padding(vertical = 6.dp))
                     MssSettingsRow(
                         title = if (ru) "Сеансы" else "Sessions",
-                        onClick = { state.openSessions() },
+                        onClick = { if (state.currentRoute != Route.Sessions) state.openSessions() },
                     )
                     MssSettingsRow(
                         title = if (ru) "Удалить аккаунт" else "Delete account",
-                        onClick = { state.openDeleteAccount() },
+                        onClick = { if (state.currentRoute != Route.DeleteAccount) state.openDeleteAccount() },
                         destructive = true,
                     )
                 }
@@ -1027,14 +1030,14 @@ fun AboutAppScreen(state: AppState) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     MssAvatar(
-                        name = "Сириус Биотех",
+                        name = if (ru) "Сириус Биотех" else "Sirius Biotech",
                         avatarUrl = null,
                         size = 52.dp,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         WireText(
-                            text = "Сириус.Биотех 2027",
+                            text = if (ru) "Сириус.Биотех 2027" else "Sirius.Biotech 2027",
                             size = 18.sp,
                             lineHeight = 24.sp,
                             weight = FontWeight.Medium,
@@ -1296,15 +1299,40 @@ fun DeleteAccountScreen(state: AppState) {
     val scrollState = rememberScrollState()
     var code by rememberSaveable { mutableStateOf("") }
     var shakeKey by remember { mutableIntStateOf(0) }
+    // P2-30: Success-gated persistent 60s resend cooldown for account deletion OTP
+    var cooldownUntilMs by rememberSaveable { mutableStateOf(0L) }
+    var secondsLeft by remember {
+        mutableIntStateOf(((cooldownUntilMs - currentMoscowMillis() + 999L) / 1000L).toInt().coerceAtLeast(0))
+    }
+    var sendPending by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.deleteError) {
         if (!state.deleteError.isNullOrBlank()) shakeKey += 1
     }
 
+    LaunchedEffect(state.deleteBusy, sendPending) {
+        if (sendPending && !state.deleteBusy) {
+            sendPending = false
+            if (state.deleteError.isNullOrBlank() && state.deleteChallenge != null) {
+                cooldownUntilMs = currentMoscowMillis() + 60_000L
+            }
+        }
+    }
+
+    LaunchedEffect(cooldownUntilMs) {
+        while (true) {
+            val rem = ((cooldownUntilMs - currentMoscowMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+            secondsLeft = rem
+            if (rem <= 0) break
+            delay(500L)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .background(SiriusColors.Background)
+            .imePadding(),
     ) {
         MssTopBar(
             title = if (ru) "Удаление аккаунта" else "Delete account",
@@ -1414,17 +1442,25 @@ fun DeleteAccountScreen(state: AppState) {
                         )
                     }
                     Spacer(Modifier.height(8.dp))
+                    val resendEnabled = !state.deleteBusy && secondsLeft == 0
                     WireText(
-                        text = if (ru) "Отправить код повторно" else "Resend code",
+                        text = if (secondsLeft > 0) {
+                            if (ru) "Отправить повторно через $secondsLeft с" else "Resend in ${secondsLeft}s"
+                        } else {
+                            if (ru) "Отправить код повторно" else "Resend code"
+                        },
                         size = 14.sp,
                         lineHeight = 20.sp,
                         weight = FontWeight.Medium,
-                        color = SiriusColors.Accent,
+                        color = if (resendEnabled) SiriusColors.Accent else SiriusColors.Muted,
                         letterSpacing = 0.sp,
                         modifier = Modifier
                             .clip(MssShapes.Badge)
-                            .mssMenuViewPress(enabled = !state.deleteBusy)
-                            .clickable(enabled = !state.deleteBusy) { state.requestDeleteAccountCode() }
+                            .mssMenuViewPress(enabled = resendEnabled)
+                            .clickable(enabled = resendEnabled) {
+                                sendPending = true
+                                state.requestDeleteAccountCode()
+                            }
                             .padding(horizontal = 4.dp, vertical = 6.dp),
                     )
                 }
@@ -1453,7 +1489,10 @@ fun DeleteAccountScreen(state: AppState) {
                 if (challenge == null) {
                     SiriusButton(
                         text = if (ru) "Получить код" else "Send code",
-                        onClick = { state.requestDeleteAccountCode() },
+                        onClick = {
+                            sendPending = true
+                            state.requestDeleteAccountCode()
+                        },
                         kind = SiriusButtonKind.Danger,
                         enabled = !state.deleteBusy,
                         loading = state.deleteBusy,
@@ -1496,16 +1535,28 @@ fun PasswordSetupScreen(state: AppState) {
     val hasPassword = state.profile?.passwordSet == true
     val challenge = state.passwordChangeChallenge
     val codeSent = hasPassword && challenge != null
-    var secondsLeft by rememberSaveable { mutableIntStateOf(0) }
-    var resendNonce by rememberSaveable { mutableIntStateOf(0) }
+    // P2-30: Persist wall-clock deadline and start 60s lockout ONLY when code request succeeds
+    var cooldownUntilMs by rememberSaveable { mutableStateOf(0L) }
+    var secondsLeft by remember {
+        mutableIntStateOf(((cooldownUntilMs - currentMoscowMillis() + 999L) / 1000L).toInt().coerceAtLeast(0))
+    }
+    var sendPending by remember { mutableStateOf(false) }
 
-    LaunchedEffect(challenge, resendNonce) {
-        if (challenge != null) {
-            secondsLeft = 60
-            while (secondsLeft > 0) {
-                delay(1000L)
-                secondsLeft -= 1
+    LaunchedEffect(state.passwordSetupBusy, sendPending) {
+        if (sendPending && !state.passwordSetupBusy) {
+            sendPending = false
+            if (state.passwordSetupError.isNullOrBlank() && state.passwordChangeChallenge != null) {
+                cooldownUntilMs = currentMoscowMillis() + 60_000L
             }
+        }
+    }
+
+    LaunchedEffect(cooldownUntilMs) {
+        while (true) {
+            val rem = ((cooldownUntilMs - currentMoscowMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+            secondsLeft = rem
+            if (rem <= 0) break
+            delay(500L)
         }
     }
 
@@ -1516,7 +1567,8 @@ fun PasswordSetupScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .background(SiriusColors.Background)
+            .imePadding(),
     ) {
         MssTopBar(
             title = if (ru) "Пароль" else "Password",
@@ -1627,7 +1679,7 @@ fun PasswordSetupScreen(state: AppState) {
                                         .mssMenuViewPress(enabled = resendAllowed)
                                         .clickable(enabled = resendAllowed) {
                                             localError = null
-                                            resendNonce += 1
+                                            sendPending = true
                                             state.requestPasswordChangeCode()
                                         }
                                         .padding(horizontal = 12.dp),
@@ -1637,7 +1689,7 @@ fun PasswordSetupScreen(state: AppState) {
                                         text = when {
                                             state.passwordSetupBusy -> if (ru) "Отправка…" else "Sending…"
                                             !codeSent -> if (ru) "Получить код" else "Send code"
-                                            secondsLeft > 0 -> "${secondsLeft}с"
+                                            secondsLeft > 0 -> if (ru) "${secondsLeft} с" else "${secondsLeft}s"
                                             else -> if (ru) "Повторить" else "Resend"
                                         },
                                         size = 13.sp,
@@ -1696,7 +1748,9 @@ fun PasswordSetupScreen(state: AppState) {
                         localError = when {
                             hasPassword && code.length != 6 ->
                                 if (ru) "Введите 6-значный код из письма" else "Enter the 6-digit code"
-                            password.length < 12 ->
+                            password.isBlank() ->
+                                if (ru) "Пароль не может состоять только из пробелов" else "Password cannot be only spaces"
+                            password.length !in 12..128 ->
                                 if (ru) "Пароль должен содержать 12–128 символов" else "Password must be 12–128 characters"
                             password != repeatPassword ->
                                 if (ru) "Пароли не совпадают" else "Passwords do not match"

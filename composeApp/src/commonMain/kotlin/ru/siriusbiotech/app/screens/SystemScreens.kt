@@ -53,7 +53,10 @@ import ru.siriusbiotech.app.design.mssMenuViewPress
 // =============================================================================
 
 @Composable
-fun MaintenanceScreen(onRetry: () -> Unit) {
+fun MaintenanceScreen(
+    onRetry: () -> Unit,
+    ru: Boolean = true,
+) {
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -100,7 +103,7 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
             Spacer(Modifier.height(16.dp))
 
             WireText(
-                text = "Сервис временно недоступен",
+                text = if (ru) "Сервис временно недоступен" else "Service temporarily unavailable",
                 size = 20.sp,
                 lineHeight = 26.sp,
                 weight = FontWeight.Medium,
@@ -110,7 +113,11 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
             WireText(
-                text = "Мы уже восстанавливаем работу приложения.",
+                text = if (ru) {
+                    "Мы уже восстанавливаем работу приложения."
+                } else {
+                    "We are already restoring the app."
+                },
                 size = 14.sp,
                 lineHeight = 20.sp,
                 weight = FontWeight.Normal,
@@ -142,7 +149,7 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     WireText(
-                        text = "Поддержка",
+                        text = if (ru) "Поддержка" else "Support",
                         size = 12.sp,
                         lineHeight = 16.sp,
                         weight = FontWeight.Medium,
@@ -169,7 +176,7 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
             Spacer(Modifier.weight(1f))
 
             SiriusButton(
-                text = "Обновить",
+                text = if (ru) "Обновить" else "Refresh",
                 onClick = onRetry,
                 kind = SiriusButtonKind.Primary,
                 modifier = Modifier.fillMaxWidth(),
@@ -187,13 +194,16 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
 
 @Composable
 fun MssErrorLayout(
-    message: String = "Не удалось загрузить данные",
+    message: String? = null,
     onRefresh: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    refreshLabel: String = "Обновить",
+    refreshLabel: String? = null,
     isNetworkError: Boolean = false,
     icon: ImageVector? = null,
+    ru: Boolean = true,
 ) {
+    val resolvedMessage = message ?: if (ru) "Не удалось загрузить данные" else "Failed to load data"
+    val resolvedRefreshLabel = refreshLabel ?: if (ru) "Обновить" else "Refresh"
     val resolvedIcon = icon ?: if (isNetworkError) WireIcons.NoConnection else WireIcons.Attention
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -230,9 +240,9 @@ fun MssErrorLayout(
                 .padding(top = centerY + 12.dp, start = 32.dp, end = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (message.isNotBlank()) {
+            if (resolvedMessage.isNotBlank()) {
                 WireText(
-                    text = message,
+                    text = resolvedMessage,
                     size = 14.sp,
                     lineHeight = 20.sp,
                     weight = FontWeight.Normal,
@@ -244,7 +254,7 @@ fun MssErrorLayout(
             if (onRefresh != null) {
                 Spacer(Modifier.height(4.dp))
                 MssSystemBorderlessButton(
-                    text = refreshLabel,
+                    text = resolvedRefreshLabel,
                     onClick = onRefresh,
                 )
             }
@@ -260,12 +270,15 @@ fun MssErrorLayout(
 
 @Composable
 fun MssEmptyLayout(
-    message: String = "Данные отсутствуют",
+    message: String? = null,
     modifier: Modifier = Modifier,
     icon: ImageVector? = WireIcons.EmptyContent,
-    refreshLabel: String = "Обновить",
+    refreshLabel: String? = null,
     onRefresh: (() -> Unit)? = null,
+    ru: Boolean = true,
 ) {
+    val resolvedMessage = message ?: if (ru) "Данные отсутствуют" else "No data available"
+    val resolvedRefreshLabel = refreshLabel ?: if (ru) "Обновить" else "Refresh"
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -286,7 +299,7 @@ fun MssEmptyLayout(
                 Spacer(Modifier.height(12.dp))
             }
             WireText(
-                text = message,
+                text = resolvedMessage,
                 size = 14.sp,
                 lineHeight = 20.sp,
                 weight = FontWeight.Normal,
@@ -298,7 +311,7 @@ fun MssEmptyLayout(
             if (onRefresh != null) {
                 Spacer(Modifier.height(4.dp))
                 MssSystemBorderlessButton(
-                    text = refreshLabel,
+                    text = resolvedRefreshLabel,
                     onClick = onRefresh,
                 )
             }
@@ -316,9 +329,12 @@ fun MssEmptyLayout(
 fun MssUnauthorizedLayout(
     onLogin: () -> Unit,
     modifier: Modifier = Modifier,
-    message: String = "Войдите, чтобы открыть раздел",
-    loginLabel: String = "Войти",
+    message: String? = null,
+    loginLabel: String? = null,
+    ru: Boolean = true,
 ) {
+    val resolvedMessage = message ?: if (ru) "Войдите, чтобы открыть раздел" else "Sign in to open this section"
+    val resolvedLoginLabel = loginLabel ?: if (ru) "Войти" else "Sign in"
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
@@ -343,7 +359,7 @@ fun MssUnauthorizedLayout(
             }
             Spacer(Modifier.height(12.dp))
             WireText(
-                text = message,
+                text = resolvedMessage,
                 size = 14.sp,
                 lineHeight = 20.sp,
                 weight = FontWeight.Normal,
@@ -354,7 +370,7 @@ fun MssUnauthorizedLayout(
             )
             Spacer(Modifier.height(4.dp))
             MssSystemBorderlessButton(
-                text = loginLabel,
+                text = resolvedLoginLabel,
                 onClick = onLogin,
             )
         }
@@ -368,9 +384,11 @@ fun MssUnauthorizedLayout(
 
 @Composable
 fun MssUnavailableDataLayout(
-    message: String = "Этот раздел пока недоступен",
+    message: String? = null,
     modifier: Modifier = Modifier,
+    ru: Boolean = true,
 ) {
+    val resolvedMessage = message ?: if (ru) "Этот раздел пока недоступен" else "This section is currently unavailable"
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -387,7 +405,7 @@ fun MssUnavailableDataLayout(
             )
             Spacer(Modifier.height(16.dp))
             WireText(
-                text = message,
+                text = resolvedMessage,
                 size = 14.sp,
                 lineHeight = 20.sp,
                 weight = FontWeight.Normal,

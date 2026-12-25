@@ -18,9 +18,13 @@ def test_email_code_login_and_password_metadata(client, monkeypatch):
     found = client.post('/api/v1/auth/search-email', json={'email': ' EMAIL.LOGIN@example.org '})
     assert found.status_code == 200, found.text
     items = found.json()['items']
-    assert len(items) == 1 and items[0]['contact'] == '***@example.org'
-    assert 'email.login@example.org' not in found.text
-    assert client.post('/api/v1/auth/search-email', json={'email': 'nobody@example.org'}).json() == {'items': []}
+    assert len(items) == 1 and items[0]['contact'] == '***@***' and items[0]['name'] == ''
+    assert 'email.login@example.org' not in found.text and 'example.org' not in found.text
+    unknown = client.post('/api/v1/auth/search-email', json={'email': 'nobody@example.org'}).json()['items']
+    assert len(unknown) == 1 and unknown[0]['contact'] == '***@***' and unknown[0]['name'] == ''
+    decoy_pin = client.post('/api/v1/auth/send-pin', json={'selection_id': unknown[0]['selection_id']})
+    assert decoy_pin.status_code == 200 and 'demo_code' not in decoy_pin.json()
+    assert client.post('/api/v1/auth/verify-pin', json={'challenge_id': decoy_pin.json()['challenge_id'], 'code': '123456'}).status_code == 401
     pin = client.post('/api/v1/auth/send-pin', json={'selection_id': items[0]['selection_id']})
     assert pin.status_code == 200, pin.text
     verified = client.post('/api/v1/auth/verify-pin', json={

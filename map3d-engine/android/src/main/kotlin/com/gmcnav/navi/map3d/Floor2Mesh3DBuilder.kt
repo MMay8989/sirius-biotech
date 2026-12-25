@@ -911,7 +911,26 @@ object Floor2Mesh3DBuilder {
             if (y > bbox[3]) bbox[3] = y
         }
 
-        // 2. Layer 0: Outer Building Plinth (z = -0.35..-0.02 m, NEVER burying corridors!)
+        // Resolve the 3 twin-bank escalator specs up-front so their recessed shafts cut cleanly
+        // through BOTH outerPlinth (z = -0.02 m) and corridorSlab (z = 0.00 m) in the depth buffer!
+        val escSpecs = resolveEscalatorSpecs(raw.stairXY, places.conns)
+        val escCutouts = escSpecs.map { e ->
+            val halfRun = e.runLen * 0.5f
+            val halfW = min(2.4f, e.totalWidth * 0.38f)
+            val uRamp1 = halfRun - 1.4f
+            val uMid = 0.5f * (-halfRun + uRamp1)
+            val halfU = 0.5f * (uRamp1 + halfRun)
+            CutoutObb(
+                cx = e.centerX + uMid * e.ux,
+                cy = e.centerY + uMid * e.uy,
+                halfU = halfU,
+                halfV = halfW,
+                ux = e.ux,
+                uy = e.uy,
+            )
+        }
+
+        // 2. Layer 0: Outer Building Plinth (z = -0.35..-0.02 m, NEVER burying corridors or escalator shafts!)
         val outerBuilder = MeshAcc()
         var outerTriCount = 0
         for (c in outerComps) {
@@ -919,18 +938,18 @@ object Floor2Mesh3DBuilder {
             extrudeRoomComponent(
                 raw, c, Z_OUTER_PLINTH_MIN, Z_OUTER_PLINTH_MAX,
                 pal.plinthTop, pal.plinthSide, alpha = 1f, aoBottom = 0.86f, aoTop = 1.0f,
-                emitTop = true, emitSides = true, out = outerBuilder,
+                emitTop = true, emitSides = true, out = outerBuilder, cutouts = escCutouts,
             )
         }
         val outerPlinth = outerBuilder.build("outer_plinth", Z_OUTER_PLINTH_MAX, rgbHex(pal.islandRim))
 
-        // 3. Layer 1a: Walkable Floor-2 Corridor Slab (z = -0.30..0.00 m)
+        // 3. Layer 1a: Walkable Floor-2 Corridor Slab (z = -0.30..0.00 m, with exact OBB cutouts for the 3 escalator shafts!)
         val slabBuilder = MeshAcc()
         for (c in corridorComps) {
             extrudeRoomComponent(
                 raw, c, Z_SLAB_MIN, Z_SLAB_MAX,
                 pal.slabTop, pal.slabSide, alpha = 1f, aoBottom = 0.88f, aoTop = 1.0f,
-                emitTop = true, emitSides = true, out = slabBuilder,
+                emitTop = true, emitSides = true, out = slabBuilder, cutouts = escCutouts,
             )
         }
         val corridorSlab = slabBuilder.build("floor_tiles", Z_SLAB_MAX, rgbHex(pal.slabSide))
@@ -1123,7 +1142,7 @@ object Floor2Mesh3DBuilder {
         val booths2DFootprint = booth2DBuilder.build("booths_2d", 0.03f, rgbHex(pal.boothFascia), suppressKey = "booths")
 
         // 12. Layer 6: Public Escalators (3 Twin-Bank Sloped 3D Assemblies from stair_xy + places.json conns)
-        val escRes = buildSlopedEscalators(raw.stairXY, places.conns, pal)
+        val escRes = buildSlopedEscalators(escSpecs, pal)
 
         // 13. Floating 3D Billboard POI Badges (Halls, Booths 9–31, Escalators, WCs, Services)
         val badges = buildPoiBadges(places, pal)
@@ -2041,15 +2060,19 @@ object Floor2Mesh3DBuilder {
         val runLen: Float, val totalWidth: Float,
     )
 
-    private fun buildSlopedEscalators(
+    private data class CutoutObb(
+        val cx: Float,
+        val cy: Float,
+        val halfU: Float,
+        val halfV: Float,
+        val ux: Float,
+        val uy: Float,
+    )
+
+    private fun resolveEscalatorSpecs(
         stairXY: FloatArray,
         conns: List<EscalatorConn>,
-        pal: Map3DPalette,
-    ): EscalatorBuildResult {
-        val solidAcc = MeshAcc()
-        val glassAcc = MeshAcc()
-        val beltAcc = RibbonAcc()
-
+    ): List<EscalatorSpec> {
         // Cluster stair_xy segments to their nearest EscalatorConn (or fallback to verified 3 specs)
         val specs = ArrayList<EscalatorSpec>()
         val nSegs = stairXY.size / 4
@@ -2110,6 +2133,16 @@ object Floor2Mesh3DBuilder {
             specs.add(EscalatorSpec(67.92f, 28.25f, 0.5212f, 0.8534f, 11.34f, 6.93f))
             specs.add(EscalatorSpec(-69.36f, 121.83f, -1.0f, 0.0052f, 12.32f, 5.56f))
         }
+        return specs
+    }
+
+    private fun buildSlopedEscalators(
+        specs: List<EscalatorSpec>,
+        pal: Map3DPalette,
+    ): EscalatorBuildResult {
+        val solidAcc = MeshAcc()
+        val glassAcc = MeshAcc()
+        val beltAcc = RibbonAcc()
 
         for (e in specs) {
             val vx = -e.uy; val vy = e.ux
@@ -2117,6 +2150,8 @@ object Floor2Mesh3DBuilder {
             val halfW = min(2.4f, e.totalWidth * 0.38f)
             val zBot = Z_ESCALATOR_MIN
             val zTop = 0.0f
+            val uRamp0 = -halfRun + 1.2f
+            val uRamp1 = halfRun - 1.4f
 
             fun worldPt(u: Float, v: Float, z: Float) = floatArrayOf(
                 e.centerX + u * e.ux + v * vx,
@@ -2124,20 +2159,20 @@ object Floor2Mesh3DBuilder {
                 z,
             )
 
-            // 1. Recessed floor-well shaft bottom & sidewalls (z = -2.80..0.00 m)
-            val wb0 = worldPt(-halfRun, -halfW, zBot); val wb1 = worldPt(halfRun, -halfW, zBot)
-            val wb2 = worldPt(halfRun, halfW, zBot); val wb3 = worldPt(-halfRun, halfW, zBot)
+            // 1. Recessed floor-well shaft bottom & inward-facing sidewalls (z = -2.80..0.00 m)
+            val wb0 = worldPt(-halfRun, -halfW, zBot); val wb1 = worldPt(uRamp1, -halfW, zBot)
+            val wb2 = worldPt(uRamp1, halfW, zBot); val wb3 = worldPt(-halfRun, halfW, zBot)
             emitQuad(solidAcc, wb0, wb1, wb2, wb3, 0f, 0f, 1f, pal.escWell, 1f, 0.8f)
-            addVerticalWallQuad(solidAcc, wb0[0], wb0[1], wb1[0], wb1[1], zBot, zTop, pal.escWell, 1f, 0.72f, 0.92f)
-            addVerticalWallQuad(solidAcc, wb2[0], wb2[1], wb3[0], wb3[1], zBot, zTop, pal.escWell, 1f, 0.72f, 0.92f)
-            addVerticalWallQuad(solidAcc, wb3[0], wb3[1], wb0[0], wb0[1], zBot, zTop, pal.escWell, 1f, 0.72f, 0.92f)
+            // Inward-facing pit walls framing the exact slab cutout opening
+            addVerticalWallQuad(solidAcc, wb1[0], wb1[1], wb0[0], wb0[1], zBot, zTop, pal.escWell, 1f, 0.72f, 0.92f)
+            addVerticalWallQuad(solidAcc, wb3[0], wb3[1], wb2[0], wb2[1], zBot, zTop, pal.escWell, 1f, 0.72f, 0.92f)
+            addVerticalWallQuad(solidAcc, wb0[0], wb0[1], wb3[0], wb3[1], zBot, zTop, pal.escWell, 1f, 0.72f, 0.92f)
+            addVerticalWallQuad(solidAcc, wb2[0], wb2[1], wb1[0], wb1[1], zBot, zTop, pal.escWell, 1f, 0.72f, 0.92f)
 
             // 2. Twin parallel sloped decks (Right lane UP +1, Left lane DOWN -1)
             val laneOffsets = floatArrayOf(-halfW * 0.48f, halfW * 0.48f)
             val laneDirs = floatArrayOf(-1f, 1f)
             val laneHalfW = 0.60f
-            val uRamp0 = -halfRun + 1.2f
-            val uRamp1 = halfRun - 1.4f
             val slopeLen = max(2f, uRamp1 - uRamp0)
             val slopeHyp = hypot(slopeLen.toDouble(), (zTop - zBot).toDouble()).toFloat()
             val nz = slopeLen / slopeHyp
@@ -2147,18 +2182,18 @@ object Floor2Mesh3DBuilder {
             for (li in 0..1) {
                 val vc = laneOffsets[li]
                 val dir = laneDirs[li]
-                // Sloped metallic tread deck + animated chevron overlay (+0.02 m)
+                // Sloped metallic tread deck + animated chevron overlay (+0.03 m)
                 val p0 = worldPt(uRamp0, vc - laneHalfW, zBot)
                 val p1 = worldPt(uRamp1, vc - laneHalfW, zTop)
                 val p2 = worldPt(uRamp1, vc + laneHalfW, zTop)
                 val p3 = worldPt(uRamp0, vc + laneHalfW, zBot)
                 emitQuad(solidAcc, p0, p1, p2, p3, snx, sny, nz, pal.escStep, 1f, 0.95f)
 
-                // Top comb landing at z = 0.00 m
-                val t0 = worldPt(uRamp1, vc - laneHalfW, zTop)
-                val t1 = worldPt(halfRun, vc - laneHalfW, zTop)
-                val t2 = worldPt(halfRun, vc + laneHalfW, zTop)
-                val t3 = worldPt(uRamp1, vc + laneHalfW, zTop)
+                // Top comb landing sitting cleanly above intact corridorSlab (z = +0.01 m)
+                val t0 = worldPt(uRamp1, vc - laneHalfW, zTop + 0.01f)
+                val t1 = worldPt(halfRun, vc - laneHalfW, zTop + 0.01f)
+                val t2 = worldPt(halfRun, vc + laneHalfW, zTop + 0.01f)
+                val t3 = worldPt(uRamp1, vc + laneHalfW, zTop + 0.01f)
                 emitQuad(solidAcc, t0, t1, t2, t3, 0f, 0f, 1f, pal.escStep, 1f, 1f)
 
                 // Ribbed step cleats along inclined ramp
@@ -2380,14 +2415,140 @@ object Floor2Mesh3DBuilder {
         emitTop: Boolean,
         emitSides: Boolean,
         out: MeshAcc,
+        cutouts: List<CutoutObb> = emptyList(),
     ) {
         if (emitTop) {
-            emitFlatComponent(raw, comp, zMax, topHex, alpha, out)
+            if (cutouts.isEmpty()) {
+                emitFlatComponent(raw, comp, zMax, topHex, alpha, out)
+            } else {
+                emitFlatComponentWithCutouts(raw, comp, zMax, topHex, alpha, cutouts, out)
+            }
         }
         if (emitSides) {
             val bnd = extractComponentBoundaryEdges(raw, comp)
             for (e in bnd) {
                 addVerticalWallQuad(out, e.x0, e.y0, e.x1, e.y1, zMin, zMax, sideHex, alpha, aoBottom, aoTop)
+            }
+        }
+    }
+
+    private fun clipPolyHalfPlane(poly: List<FloatArray>, axis: Int, value: Float, keepLe: Boolean): List<FloatArray> {
+        if (poly.size < 3) return emptyList()
+        val out = ArrayList<FloatArray>(poly.size + 1)
+        var s = poly.last()
+        var sIn = if (keepLe) s[axis] <= value + 1e-5f else s[axis] >= value - 1e-5f
+        for (e in poly) {
+            val eIn = if (keepLe) e[axis] <= value + 1e-5f else e[axis] >= value - 1e-5f
+            if (eIn != sIn) {
+                val denom = e[axis] - s[axis]
+                val t = if (abs(denom) > 1e-8f) ((value - s[axis]) / denom).coerceIn(0f, 1f) else 0.5f
+                val inter = floatArrayOf(s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1]))
+                out.add(inter)
+                if (eIn) out.add(e)
+            } else if (eIn) {
+                out.add(e)
+            }
+            s = e
+            sIn = eIn
+        }
+        return if (out.size >= 3) out else emptyList()
+    }
+
+    private fun polygonArea2(poly: List<FloatArray>): Double {
+        var area2 = 0.0
+        for (i in poly.indices) {
+            val a = poly[i]; val b = poly[(i + 1) % poly.size]
+            area2 += a[0].toDouble() * b[1] - b[0].toDouble() * a[1]
+        }
+        return area2
+    }
+
+    /**
+     * Subtracts oriented 2D rectangles (escalator floor-well cutouts) from a room component's
+     * triangles via exact Sutherland-Hodgman half-plane splitting (1:1 parity with Python GLB & iOS).
+     */
+    private fun emitFlatComponentWithCutouts(
+        raw: Floor2BinRaw,
+        comp: RoomComponent,
+        z: Float,
+        colorHex: Int,
+        alpha: Float,
+        cutouts: List<CutoutObb>,
+        out: MeshAcc,
+    ) {
+        var polys = ArrayList<List<FloatArray>>(comp.tris.size)
+        for (t in comp.tris) {
+            val a = raw.roomIdx[t * 3]; val b = raw.roomIdx[t * 3 + 1]; val c = raw.roomIdx[t * 3 + 2]
+            val tri = listOf(
+                floatArrayOf(raw.roomXY[a * 2], raw.roomXY[a * 2 + 1]),
+                floatArrayOf(raw.roomXY[b * 2], raw.roomXY[b * 2 + 1]),
+                floatArrayOf(raw.roomXY[c * 2], raw.roomXY[c * 2 + 1]),
+            )
+            polys.add(ensureCcw(tri))
+        }
+
+        for (obb in cutouts) {
+            val vx = -obb.uy; val vy = obb.ux
+            val nextPolys = ArrayList<List<FloatArray>>(polys.size + 16)
+            for (poly in polys) {
+                var minU = Float.POSITIVE_INFINITY; var maxU = Float.NEGATIVE_INFINITY
+                var minV = Float.POSITIVE_INFINITY; var maxV = Float.NEGATIVE_INFINITY
+                val uv = ArrayList<FloatArray>(poly.size)
+                for (pt in poly) {
+                    val dx = pt[0] - obb.cx; val dy = pt[1] - obb.cy
+                    val u = dx * obb.ux + dy * obb.uy
+                    val v = dx * vx + dy * vy
+                    if (u < minU) minU = u; if (u > maxU) maxU = u
+                    if (v < minV) minV = v; if (v > maxV) maxV = v
+                    uv.add(floatArrayOf(u, v))
+                }
+                if (maxU <= -obb.halfU + 1e-5f || minU >= obb.halfU - 1e-5f ||
+                    maxV <= -obb.halfV + 1e-5f || minV >= obb.halfV - 1e-5f
+                ) {
+                    nextPolys.add(poly)
+                    continue
+                }
+                var rem: List<FloatArray> = uv
+                val pieces = ArrayList<List<FloatArray>>(4)
+                val pLeft = clipPolyHalfPlane(rem, 0, -obb.halfU, keepLe = true)
+                if (pLeft.isNotEmpty()) pieces.add(pLeft)
+                rem = clipPolyHalfPlane(rem, 0, -obb.halfU, keepLe = false)
+
+                val pRight = clipPolyHalfPlane(rem, 0, obb.halfU, keepLe = false)
+                if (pRight.isNotEmpty()) pieces.add(pRight)
+                rem = clipPolyHalfPlane(rem, 0, obb.halfU, keepLe = true)
+
+                val pBot = clipPolyHalfPlane(rem, 1, -obb.halfV, keepLe = true)
+                if (pBot.isNotEmpty()) pieces.add(pBot)
+                rem = clipPolyHalfPlane(rem, 1, -obb.halfV, keepLe = false)
+
+                val pTop = clipPolyHalfPlane(rem, 1, obb.halfV, keepLe = false)
+                if (pTop.isNotEmpty()) pieces.add(pTop)
+
+                for (pieceUv in pieces) {
+                    val world = pieceUv.map { p ->
+                        floatArrayOf(
+                            obb.cx + p[0] * obb.ux + p[1] * vx,
+                            obb.cy + p[0] * obb.uy + p[1] * vy,
+                        )
+                    }
+                    if (abs(polygonArea2(world)) > 2e-5) {
+                        nextPolys.add(ensureCcw(world))
+                    }
+                }
+            }
+            polys = nextPolys
+        }
+
+        // Every clipped piece of a triangle is strictly convex -> exact CCW fan triangulation
+        for (poly in polys) {
+            if (poly.size < 3) continue
+            val v0 = out.vertHex(poly[0][0], poly[0][1], z, 0f, 0f, 1f, colorHex, alpha, 1f)
+            var vPrev = out.vertHex(poly[1][0], poly[1][1], z, 0f, 0f, 1f, colorHex, alpha, 1f)
+            for (k in 2 until poly.size) {
+                val vCur = out.vertHex(poly[k][0], poly[k][1], z, 0f, 0f, 1f, colorHex, alpha, 1f)
+                out.tri(v0, vPrev, vCur)
+                vPrev = vCur
             }
         }
     }

@@ -84,11 +84,26 @@ class GeomagneticFieldMap(
 
     /** O(1) bilinear lookup in absolute plan metres; returns `null` if out-of-bounds or unmapped. */
     fun sample(xAbs: Double, yAbs: Double): MagneticFieldSample? {
+        val buf = DoubleArray(3)
+        if (!sampleInto(xAbs, yAbs, buf)) return null
+        return MagneticFieldSample(
+            bvUt = buf[0],
+            bhUt = buf[1],
+            normUt = buf[2],
+            isTwoChannel = channels == 2,
+        )
+    }
+
+    /**
+     * Zero-allocation O(1) bilinear lookup writing `[bvUt, bhUt, normUt]` into [out] (length >= 3).
+     * Returns `false` if out-of-bounds or unmapped.
+     */
+    fun sampleInto(xAbs: Double, yAbs: Double, out: DoubleArray): Boolean {
         val fx = (xAbs - x0) * invRes - 0.5
         val fy = (y1 - yAbs) * invRes - 0.5
         val c0 = floor(fx).toInt()
         val r0 = floor(fy).toInt()
-        if (c0 < 0 || r0 < 0 || c0 >= cols - 1 || r0 >= rows - 1) return null
+        if (c0 < 0 || r0 < 0 || c0 >= cols - 1 || r0 >= rows - 1) return false
 
         val tx = (fx - c0).coerceIn(0.0, 1.0)
         val ty = (fy - r0).coerceIn(0.0, 1.0)
@@ -106,20 +121,25 @@ class GeomagneticFieldMap(
         val v10 = data[i10].toDouble()
         val v01 = data[i01].toDouble()
         val v11 = data[i11].toDouble()
-        if (!v00.isFinite() || !v10.isFinite() || !v01.isFinite() || !v11.isFinite()) return null
+        if (!v00.isFinite() || !v10.isFinite() || !v01.isFinite() || !v11.isFinite()) return false
         val ch0 = w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11
 
-        return if (channels == 2) {
+        if (channels == 2) {
             val h00 = data[i00 + 1].toDouble()
             val h10 = data[i10 + 1].toDouble()
             val h01 = data[i01 + 1].toDouble()
             val h11 = data[i11 + 1].toDouble()
-            if (!h00.isFinite() || !h10.isFinite() || !h01.isFinite() || !h11.isFinite()) return null
+            if (!h00.isFinite() || !h10.isFinite() || !h01.isFinite() || !h11.isFinite()) return false
             val ch1 = w00 * h00 + w10 * h10 + w01 * h01 + w11 * h11
-            MagneticFieldSample(bvUt = ch0, bhUt = ch1, normUt = hypot(ch0, ch1), isTwoChannel = true)
+            out[0] = ch0
+            out[1] = ch1
+            out[2] = hypot(ch0, ch1)
         } else {
-            MagneticFieldSample(bvUt = ch0, bhUt = Double.NaN, normUt = ch0, isTwoChannel = false)
+            out[0] = ch0
+            out[1] = Double.NaN
+            out[2] = ch0
         }
+        return true
     }
 
     /** Encodes this map to compact `MAG2` binary format (float32 or float16). */
@@ -645,8 +665,11 @@ class MapConstrainedRBPF(
     private var hasSpareGauss: Boolean = false
     private var spareGauss: Double = 0.0
 
-    // Reusable KLD occupied-bin set
+    // Reusable KLD occupied-bin set and zero-allocation sensor scratch buffers
     private val kldBins = HashSet<Long>(512)
+    private val magUpScratch = DoubleArray(3)
+    private val magSampleScratch = DoubleArray(3)
+    private val corrScratch = DoubleArray(2)
 
     /** Total Wi-Fi fixes accepted through the Mahalanobis gate (or in DEV_WIFI_ONLY). */
     val wifiGateAcceptedCount: Int get() = wifiAcceptedCount
@@ -842,6 +865,27 @@ class MapConstrainedRBPF(
     }
 
     /**
+     * Zero-allocation primitive IMU ingestion path for 100–400 Hz Android/iOS sensor callbacks.
+     */
+    fun updateImuRaw(
+        timestampNs: Long,
+        ax: Double,
+        ay: Double,
+        az: Double,
+        wx: Double,
+        wy: Double,
+        wz: Double,
+        qw: Double,
+        qx: Double,
+        qy: Double,
+        qz: Double,
+    ): Nav30Estimate? {
+        if (mode == PositioningMode.DEV_WIFI_ONLY || !initialized) return null
+        val delta = odometryBackend.pushImuRaw(timestampNs, ax, ay, az, wx, wy, wz, qw, qx, qy, qz) ?: return null
+        return stepWithOdometry(delta)
+    }
+
+    /**
      * Executes one full Rao-Blackwellized Map-Constrained Particle Filter step given a
      * gravity-aligned [InertialOdometryOutput] epoch (`0.5–1.0 s`).
      *
@@ -991,10 +1035,9 @@ class MapConstrainedRBPF(
 
                 // Step 1d: Corridor-axis soft alignment + 47-doorway passage likelihood (only while moving)
                 if (!delta.isStationary && rawMotionNorm > 0.12) {
-                    val corr = map.corridorFieldAt(newX, newY)
-                    if (corr.coherence > 0.05) {
-                        val dAlpha = abs(wrapHalfPiRad(newTheta - corr.tangentRad))
-                        cloud.logW[i] += kCorr * corr.coherence * cos(2.0 * dAlpha)
+                    if (map.corridorFieldInto(newX, newY, corrScratch) && corrScratch[1] > 0.05) {
+                        val dAlpha = abs(wrapHalfPiRad(newTheta - corrScratch[0]))
+                        cloud.logW[i] += kCorr * corrScratch[1] * cos(2.0 * dAlpha)
                     }
 
                     val newRoom = map.roomIdAt(newX, newY)
@@ -1065,6 +1108,17 @@ class MapConstrainedRBPF(
         return est
     }
 
+    private fun canProcessMagnetometer(timestampNs: Long): Boolean {
+        if (mode == PositioningMode.DEV_WIFI_ONLY || !initialized) return false
+        if (magneticMap == null) return false
+        if (lastMagUpdateNs > 0L &&
+            (timestampNs - lastMagUpdateNs) < (config.magUpdateMinIntervalSec * 1e9).toLong()
+        ) {
+            return false
+        }
+        return true
+    }
+
     /**
      * Gravity-invariant Geomagnetic Field Likelihood (`1 Hz`), reading from [magneticMap]
      * (`magnetic_field_map.bin` / `mag2.bin` — 100% available on iOS with ZERO permissions!).
@@ -1080,13 +1134,8 @@ class MapConstrainedRBPF(
         bzBodyUt: Double,
         upVectorInBody: DoubleArray,
     ): Boolean {
-        if (mode == PositioningMode.DEV_WIFI_ONLY || !initialized) return false
+        if (!canProcessMagnetometer(timestampNs)) return false
         val magMap = magneticMap ?: return false
-        if (lastMagUpdateNs > 0L &&
-            (timestampNs - lastMagUpdateNs) < (config.magUpdateMinIntervalSec * 1e9).toLong()
-        ) {
-            return false
-        }
 
         val ux = upVectorInBody[0]
         val uy = upVectorInBody[1]
@@ -1105,17 +1154,20 @@ class MapConstrainedRBPF(
         val gamma = config.magTempering
         val huberK = config.magHuberThreshold
         val maxBias = config.maxMagBiasUt
+        val isTwoChannel = magMap.channels == 2
 
         var mappedCount = 0
         for (i in 0 until n) {
-            val ref = magMap.sample(cloud.x[i], cloud.y[i]) ?: continue
+            if (!magMap.sampleInto(cloud.x[i], cloud.y[i], magSampleScratch)) continue
             mappedCount++
 
-            if (ref.isTwoChannel) {
+            if (isTwoChannel) {
+                val refBv = magSampleScratch[0]
+                val refBh = magSampleScratch[1]
                 val sV = cloud.pBmv[i] + sigma2
                 val sH = cloud.pBmh[i] + sigma2
-                val innovV = bvObs - ref.bvUt - cloud.magBiasV[i]
-                val innovH = bhObs - ref.bhUt - cloud.magBiasH[i]
+                val innovV = bvObs - refBv - cloud.magBiasV[i]
+                val innovH = bhObs - refBh - cloud.magBiasH[i]
                 val uV = innovV / sqrt(sV)
                 val uH = innovH / sqrt(sH)
 
@@ -1133,8 +1185,9 @@ class MapConstrainedRBPF(
                     cloud.pBmh[i] = max(0.25, (1.0 - kH) * cloud.pBmh[i])
                 }
             } else {
+                val refNorm = magSampleScratch[2]
                 val sV = cloud.pBmv[i] + sigma2
-                val innov = normObs - ref.normUt - cloud.magBiasV[i]
+                val innov = normObs - refNorm - cloud.magBiasV[i]
                 val u = innov / sqrt(sV)
                 cloud.logW[i] -= 0.5 * gamma * (huberSq(u, huberK) + ln(sV))
                 if (abs(u) <= huberK) {
@@ -1158,7 +1211,49 @@ class MapConstrainedRBPF(
     }
 
     /**
+     * Zero-allocation primitive overload accepting body magnetometer `(bx, by, bz)` and
+     * gravity-up unit vector `(upBodyX, upBodyY, upBodyZ)` (ideal for iOS CoreMotion bridge).
+     * Checks `0.90 s` throttle BEFORE any computation or allocation.
+     */
+    fun updateMagnetometer(
+        timestampNs: Long,
+        bxBodyUt: Double,
+        byBodyUt: Double,
+        bzBodyUt: Double,
+        upBodyX: Double,
+        upBodyY: Double,
+        upBodyZ: Double,
+    ): Boolean {
+        if (!canProcessMagnetometer(timestampNs)) return false
+        magUpScratch[0] = upBodyX
+        magUpScratch[1] = upBodyY
+        magUpScratch[2] = upBodyZ
+        return updateMagnetometer(timestampNs, bxBodyUt, byBodyUt, bzBodyUt, magUpScratch)
+    }
+
+    /**
+     * Zero-allocation primitive overload accepting body magnetometer `(bx, by, bz)` and raw
+     * 6-axis quaternion `(qw, qx, qy, qz)` (ideal for Android 50 Hz sensor callbacks).
+     * Checks `0.90 s` throttle BEFORE normalizing or computing `upVectorInBody`.
+     */
+    fun updateMagnetometer(
+        timestampNs: Long,
+        bxBodyUt: Double,
+        byBodyUt: Double,
+        bzBodyUt: Double,
+        qw: Double,
+        qx: Double,
+        qy: Double,
+        qz: Double,
+    ): Boolean {
+        if (!canProcessMagnetometer(timestampNs)) return false
+        upVectorFromQuatInto(qw, qx, qy, qz, magUpScratch)
+        return updateMagnetometer(timestampNs, bxBodyUt, byBodyUt, bzBodyUt, magUpScratch)
+    }
+
+    /**
      * Convenience overload accepting body magnetometer `(bx, by, bz)` and 6-axis [Quaternion] attitude.
+     * Checks `0.90 s` throttle BEFORE any computation and reuses internal scratch buffers.
      */
     fun updateMagnetometer(
         timestampNs: Long,
@@ -1167,9 +1262,16 @@ class MapConstrainedRBPF(
         bzBodyUt: Double,
         attitude: Quaternion,
     ): Boolean {
-        val up = DoubleArray(3)
-        attitude.normalized().upVectorInBodyInto(up)
-        return updateMagnetometer(timestampNs, bxBodyUt, byBodyUt, bzBodyUt, up)
+        return updateMagnetometer(
+            timestampNs = timestampNs,
+            bxBodyUt = bxBodyUt,
+            byBodyUt = byBodyUt,
+            bzBodyUt = bzBodyUt,
+            qw = attitude.w,
+            qx = attitude.x,
+            qy = attitude.y,
+            qz = attitude.z,
+        )
     }
 
     /**
@@ -1480,12 +1582,6 @@ class MapConstrainedRBPF(
      */
     private fun attemptWallSlideEscape(dFwdRaw: Double, dRightRaw: Double, rawYawDelta: Double, dt: Double) {
         val n = cloud.activeN
-        val slideAngles = doubleArrayOf(
-            15.0 * PI / 180.0,
-            -15.0 * PI / 180.0,
-            32.0 * PI / 180.0,
-            -32.0 * PI / 180.0,
-        )
         for (i in 0 until n) {
             val prevX = cloud.x[i]
             val prevY = cloud.y[i]
@@ -1493,7 +1589,7 @@ class MapConstrainedRBPF(
             val sk = cloud.strideScale[i]
             val dF = sk * dFwdRaw
             val dR = sk * dRightRaw
-            for (ang in slideAngles) {
+            for (ang in SLIDE_ANGLES) {
                 val tryTheta = wrapAngleRad(baseTheta + ang)
                 val sinT = sin(tryTheta)
                 val cosT = cos(tryTheta)
@@ -1830,9 +1926,6 @@ class MapConstrainedRBPF(
                     // Fallback orthogonal & angled slides if goal is outside bounded local BFS box
                     val baseAngle = atan2(modeX - dispX, modeY - dispY)
                     val stepDist = min(gap, maxMove)
-                    val glideOffsets = doubleArrayOf(
-                        0.35, -0.35, 0.70, -0.70, 1.05, -1.05, 1.40, -1.40,
-                    )
                     var bestGx = dispX
                     var bestGy = dispY
                     var bestRem = gap
@@ -1852,7 +1945,7 @@ class MapConstrainedRBPF(
                             bestRem = rem; bestGx = dispX; bestGy = dispY + stepY; glided = true
                         }
                     }
-                    for (angOff in glideOffsets) {
+                    for (angOff in GLIDE_OFFSETS) {
                         val a = baseAngle + angOff
                         val gx = dispX + stepDist * sin(a)
                         val gy = dispY + stepDist * cos(a)
@@ -1971,6 +2064,15 @@ class MapConstrainedRBPF(
     companion object {
         const val EARTH_FIELD_NOMINAL_UT = 49.0
         const val DEG_PER_MIN_TO_RAD_PER_SEC = PI / 180.0 / 60.0
+        private val SLIDE_ANGLES = doubleArrayOf(
+            15.0 * PI / 180.0,
+            -15.0 * PI / 180.0,
+            32.0 * PI / 180.0,
+            -32.0 * PI / 180.0,
+        )
+        private val GLIDE_OFFSETS = doubleArrayOf(
+            0.35, -0.35, 0.70, -0.70, 1.05, -1.05, 1.40, -1.40,
+        )
     }
 }
 

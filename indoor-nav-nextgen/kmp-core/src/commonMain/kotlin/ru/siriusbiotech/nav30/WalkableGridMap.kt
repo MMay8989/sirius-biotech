@@ -446,6 +446,25 @@ class WalkableGridMap private constructor(
     }
 
     /**
+     * Zero-allocation O(1) corridor dominant-axis lookup writing `[tangentRad, coherence]`
+     * into [out] (length >= 2). Returns `false` if out-of-bounds.
+     */
+    fun corridorFieldInto(xAbs: Double, yAbs: Double, out: DoubleArray): Boolean {
+        val c = absXToRoiCol(xAbs)
+        val r = absYToRoiRow(yAbs)
+        if (r < 0 || r >= roiRows || c < 0 || c >= roiCols) {
+            out[0] = 0.0
+            out[1] = 0.0
+            return false
+        }
+        val st = dynamicState
+        val idx = r * roiCols + c
+        out[0] = st.corridorTangentRad[idx].toDouble()
+        out[1] = st.corridorCoherence[idx].toDouble()
+        return true
+    }
+
+    /**
      * Exact 4-connected supercover Amanatides-Woo / Bresenham DDA line-of-sight predicate.
      *
      * Returns `true` if and only if the segment `(x0, y0) -> (x1, y1)` stays 100% inside

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,8 +49,9 @@ import androidx.compose.ui.window.DialogProperties
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
-import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.data.OwnProfilePatch
+import ru.siriusbiotech.app.data.normalizeInterestTag
+import ru.siriusbiotech.app.data.normalizeInterestTags
 import ru.siriusbiotech.app.data.normalizeProfileCategory
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssBottomSheet
@@ -103,34 +105,49 @@ fun EditProfileScreen(state: AppState) {
     val scrollState = rememberScrollState()
     val scrolled = scrollState.value > 0
 
-    var surname by rememberSaveable(profile.id, profile.surname) {
-        mutableStateOf(profile.surname.ifBlank { profile.name.split(" ").drop(1).joinToString(" ") })
+    val initialGiven = remember(profile.id, profile.givenName, profile.surname, profile.name) {
+        if (profile.givenName.isNotBlank() || profile.surname.isNotBlank()) {
+            profile.givenName
+        } else {
+            profile.name.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+        }
     }
-    var givenName by rememberSaveable(profile.id, profile.givenName) {
-        mutableStateOf(profile.givenName.ifBlank { profile.name.split(" ").firstOrNull().orEmpty() })
+    val initialSurname = remember(profile.id, profile.givenName, profile.surname, profile.name) {
+        if (profile.givenName.isNotBlank() || profile.surname.isNotBlank()) {
+            profile.surname
+        } else {
+            profile.name.trim().split(Regex("\\s+")).drop(1).joinToString(" ")
+        }
     }
+
+    var surname by rememberSaveable(profile.id, initialSurname) { mutableStateOf(initialSurname) }
+    var givenName by rememberSaveable(profile.id, initialGiven) { mutableStateOf(initialGiven) }
     var patronymic by rememberSaveable(profile.id, profile.patronymic) { mutableStateOf(profile.patronymic) }
     var category by rememberSaveable(profile.id, profile.category) { mutableStateOf(normalizeProfileCategory(profile.category)) }
     var company by rememberSaveable(profile.id, profile.company) { mutableStateOf(profile.company) }
     var position by rememberSaveable(profile.id, profile.position) { mutableStateOf(profile.position) }
-    var phone by rememberSaveable(profile.id, profile.phone) { mutableStateOf(profile.phone) }
+    var phone by rememberSaveable(profile.id, profile.phone) { mutableStateOf(profile.phone.take(40)) }
     var bio by rememberSaveable(profile.id, profile.bio) { mutableStateOf(profile.bio) }
-    var interests by rememberSaveable(profile.id, profile.interests) { mutableStateOf(profile.interests) }
+    var interests by rememberSaveable(profile.id, profile.interests, ru) {
+        mutableStateOf(normalizeInterestTags(profile.interests, ru = ru))
+    }
 
     var categorySheet by remember { mutableStateOf(false) }
     var tagsSelectionOpen by remember { mutableStateOf(false) }
     var zoomAvatarUrl by remember { mutableStateOf<String?>(null) }
 
+    // P2-31: Ignore null picker result on cancel instead of showing false error toast
     val pickPhoto = rememberPhotoPicker { picked ->
-        if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
+        if (picked != null) state.uploadAvatar(picked)
     }
 
     val displayName = listOf(givenName, surname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { profile.name }
     val effectiveInterests = remember(interests, state.interestProfile) {
         collectEffectiveUserInterests(interests, state.interestProfile)
     }
+    // P1-41: Pass state.interestProfile + rawProfileInterests so EditProfileScreen % matches ProfileScreen 1:1
     val completionPercent = calculateProfileCompletionPercent(
-        name = listOf(givenName, surname).filter { it.isNotBlank() }.joinToString(" "),
+        name = displayName,
         avatarUrl = profile.avatarUrl,
         company = company,
         position = position,
@@ -138,12 +155,15 @@ fun EditProfileScreen(state: AppState) {
         phone = phone,
         email = profile.email,
         interests = effectiveInterests,
+        interestProfile = state.interestProfile,
+        rawProfileInterests = interests,
     )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ProfileMssColors.Canvas),
+            .background(ProfileMssColors.Canvas)
+            .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             ProfileMssTopBar(
@@ -361,13 +381,29 @@ internal fun MssTagsSelectionOverlay(
     onConfirm: (List<String>) -> Unit,
     maxTags: Int = 20,
 ) {
-    var draft by remember(selectedTags) { mutableStateOf(selectedTags) }
-    var customTopic by remember { mutableStateOf("") }
-    var customAdded by remember(selectedTags) {
-        mutableStateOf(selectedTags.filter { it !in BIOPHARMA_INTERESTS })
+    // P1-46: Normalize both catalog and selected tags to eliminate raw English RecSys slugs and duplicates
+    val baseCatalog = remember(ru) { normalizeInterestTags(BIOPHARMA_INTERESTS, ru = ru) }
+    val baseCatalogKeys = remember(baseCatalog) {
+        baseCatalog.map { it.lowercase().replace('ё', 'е') }.toSet()
     }
-    val allTags = remember(customAdded) {
-        (customAdded + BIOPHARMA_INTERESTS).distinct()
+    val normalizedInitial = remember(selectedTags, ru) {
+        normalizeInterestTags(selectedTags, ru = ru)
+    }
+    var draft by remember(normalizedInitial) { mutableStateOf(normalizedInitial) }
+    var customTopic by remember { mutableStateOf("") }
+    var customAdded by remember(normalizedInitial, baseCatalogKeys) {
+        mutableStateOf(
+            normalizedInitial.filter { it.lowercase().replace('ё', 'е') !in baseCatalogKeys },
+        )
+    }
+    val allTags = remember(customAdded, baseCatalog) {
+        val seen = LinkedHashSet<String>()
+        buildList {
+            for (tag in customAdded + baseCatalog) {
+                val key = tag.lowercase().replace('ё', 'е')
+                if (seen.add(key)) add(tag)
+            }
+        }
     }
     val listScroll = rememberScrollState()
     val scrolled = listScroll.value > 0
@@ -379,7 +415,8 @@ internal fun MssTagsSelectionOverlay(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ProfileMssColors.Canvas),
+                .background(ProfileMssColors.Canvas)
+                .imePadding(),
         ) {
             // Top bar matching tags_selection_view.xml (56dp + Back ← + right actionView)
             MssTopBar(
@@ -458,12 +495,15 @@ internal fun MssTagsSelectionOverlay(
                                 .background(if (canAdd) ProfileMssColors.Blue else ProfileMssColors.FieldBg)
                                 .mssMenuViewPress(enabled = canAdd)
                                 .clickable(enabled = canAdd) {
-                                    val clean = customTopic.trim()
+                                    val clean = normalizeInterestTag(customTopic.trim(), ru = ru)
+                                    val cleanKey = clean.lowercase().replace('ё', 'е')
                                     if (clean.isNotEmpty()) {
-                                        if (clean !in customAdded && clean !in BIOPHARMA_INTERESTS) {
+                                        val inCustom = customAdded.any { it.lowercase().replace('ё', 'е') == cleanKey }
+                                        if (!inCustom && cleanKey !in baseCatalogKeys) {
                                             customAdded = listOf(clean) + customAdded
                                         }
-                                        if (clean !in draft && draft.size < maxTags) {
+                                        val inDraft = draft.any { it.lowercase().replace('ё', 'е') == cleanKey }
+                                        if (!inDraft && draft.size < maxTags) {
                                             draft = listOf(clean) + draft
                                         }
                                     }
@@ -484,15 +524,16 @@ internal fun MssTagsSelectionOverlay(
 
                     // Exact tag_selection_item_view.xml checklist rows
                     allTags.forEachIndexed { index, tag ->
-                        val isSelected = tag in draft
+                        val tagKey = tag.lowercase().replace('ё', 'е')
+                        val isSelected = draft.any { it.lowercase().replace('ё', 'е') == tagKey }
                         MssTagSelectionRow(
-                            title = tag,
+                            title = normalizeInterestTag(tag, ru = ru),
                             dotColor = mssTagDotColor(tag),
                             selected = isSelected,
                             showDivider = index < allTags.lastIndex,
                             onClick = {
                                 draft = when {
-                                    isSelected -> draft - tag
+                                    isSelected -> draft.filterNot { it.lowercase().replace('ё', 'е') == tagKey }
                                     draft.size >= maxTags -> draft
                                     else -> draft + tag
                                 }
@@ -690,7 +731,7 @@ private fun EditInterestTags(
                         )
                         Spacer(Modifier.width(6.dp))
                         WireText(
-                            text = localizeTaxonomyTag(interest, ru),
+                            text = normalizeInterestTag(interest, ru = ru),
                             size = 13.sp,
                             lineHeight = 16.sp,
                             weight = FontWeight.Medium,
@@ -763,7 +804,8 @@ fun ContactVisibilityScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ProfileMssColors.Canvas),
+            .background(ProfileMssColors.Canvas)
+            .imePadding(),
     ) {
         ProfileMssTopBar(
             title = if (ru) "Видимость контактов" else "Contact visibility",

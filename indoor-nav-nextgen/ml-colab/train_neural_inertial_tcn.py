@@ -13,7 +13,9 @@ Input:
 
 Outputs:
   `displacement`: float32 tensor of shape (B, 2)
-    - 2D horizontal displacement (dx, dy) in meters over the window / stride in heading-free frame
+    - 2D horizontal displacement (dx_right, dy_forward) in meters over the full 2.0 s window in
+      heading-free frame (+x = right, +y = window-start forward, +z = up); runtime running at
+      0.5 s stride scales displacement and covariance by dtSec / 2.0
   `log_covariance`: float32 tensor of shape (B, 3)
     - Aleatoric uncertainty parameters (log_var_x, log_var_y, rho)
     - Full 2x2 SPD covariance:
@@ -22,7 +24,7 @@ Outputs:
     - Trained with exact TLIO 2D Multivariate Gaussian Negative Log-Likelihood (NLL) + MSE loss.
 
 Supported Training / Fine-Tuning Sources (Zero Manual Labeling):
-  1. S24 Ultra Scanner Sessions (`floor2_align.json` ARCore 6DoF poses + `imu_mag_baro.jsonl` 200 Hz IMU)
+  1. S24 Ultra Scanner Sessions (`transforms.json` frames[].transform_matrix + optional `floor2_align.json` Sim(3) + `imu_mag_baro.jsonl` 200 Hz IMU)
   2. Public RoNIN HDF5 datasets (`data.hdf5` + `info.json`)
   3. Public TLIO datasets (`imu0_resampled.npy` / `data.hdf5`)
   4. Physics-coupled synthetic pedestrian walk generator (for `--dry-run-self-test` & warmup)
@@ -95,6 +97,10 @@ GRAVITY_MPS2: float = 9.80665
 LOG_VAR_MIN: float = -8.0          # sigma_min ~= 0.018 m
 LOG_VAR_MAX: float = 4.0           # sigma_max ~= 7.39 m
 RHO_MAX: float = 0.95              # strictly guarantees det(Sigma) > 0
+
+INPUT_TENSOR_NAME: str = "imu_window"
+OUTPUT_DISPLACEMENT_NAME: str = "displacement"
+OUTPUT_LOG_COVARIANCE_NAME: str = "log_covariance"
 
 INPUT_CHANNELS: Tuple[str, ...] = ("ax", "ay", "az", "gx", "gy", "gz")
 OUTPUT_DISP_NAMES: Tuple[str, ...] = ("dx", "dy")
@@ -349,15 +355,21 @@ def complementary_filter_quaternions(
 
 def extract_yaw_from_rotmat(R: np.ndarray) -> float:
     """
-    Extract horizontal heading yaw (rotation about world +z) from body->world rotation matrix R.
-    Handles portrait/horizontal/tilted carry poses gracefully without gimbal collapse.
+    Extract clockwise horizontal heading yaw (radians from world +Y toward +X) from
+    body->world rotation matrix R. Handles portrait/horizontal/tilted carry poses
+    gracefully without gimbal collapse.
+
+    With psi_cw = atan2(fwd_w[0], fwd_w[1]):
+      rot_z_3d(+psi_cw) @ fwd_w   == [0, +1, 0] (+Y forward)
+      rot_z_3d(+psi_cw) @ right_w == [+1, 0, 0] (+X right)
+    Matches KMP NeuralInertialOdometry.kt and MapConstrainedRBPF.kt (+Y forward, +X right, +Z up).
     """
     # Forward device axis (+y) projected to world XY; if nearly vertical, fall back to -z
     fwd_w = R[:, 1]
     horiz_norm = math.hypot(fwd_w[0], fwd_w[1])
     if horiz_norm < 0.25:
         fwd_w = -R[:, 2]
-    return math.atan2(fwd_w[1], fwd_w[0])
+    return math.atan2(fwd_w[0], fwd_w[1])
 
 
 def rot_z_2d(angle_rad: float) -> np.ndarray:
@@ -382,13 +394,13 @@ def build_gravity_aligned_windows(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Slice synchronized 100 Hz trajectories into (N, 6, 200) heading-free world-gravity IMU windows
-    and (N, 2) target displacements (dx, dy) in the window-start horizontal frame.
+    and (N, 2) target displacements (dx_right, dy_forward) in the window-start horizontal frame.
 
-    At window start t0 with attitude R(t0) having world yaw psi0:
-      R_grav_rel(t) = Rz(-psi0) @ R(t)
-      a_grav(t) = R_grav_rel(t) @ a_body(t)
-      g_grav(t) = R_grav_rel(t) @ g_body(t)
-      target_dxy = Rz_2d(-psi0) @ (pos_xy(t_end) - pos_xy(t0))
+    At window start t0 with attitude R(t0) having clockwise yaw psi_cw0 = atan2(fwd_w[0], fwd_w[1]):
+      R_grav_rel(t) = Rz(+psi_cw0) @ R(t)   -> maps device forward onto +Y, right onto +X, up onto +Z
+      a_grav(t)     = R_grav_rel(t) @ a_body(t)
+      g_grav(t)     = R_grav_rel(t) @ g_body(t)
+      target_dxy    = Rz_2d(+psi_cw0) @ (pos_xy(t_end) - pos_xy(t0))
     """
     n_total = len(t_100hz)
     if n_total < window_samples:
@@ -414,10 +426,10 @@ def build_gravity_aligned_windows(
         if not np.isfinite(dist) or dist > max_speed_mps * WINDOW_DURATION_S:
             continue
 
-        # Remove absolute world heading at window start -> heading-free horizontal frame
-        psi0 = extract_yaw_from_rotmat(R_all[start])
-        Rz3 = rot_z_3d(-psi0)
-        Rz2 = rot_z_2d(-psi0)
+        # Remove absolute world heading at window start -> heading-free horizontal frame (+Y forward, +X right)
+        psi_cw0 = extract_yaw_from_rotmat(R_all[start])
+        Rz3 = rot_z_3d(psi_cw0)
+        Rz2 = rot_z_2d(psi_cw0)
 
         a_loc = a_world[start:end] @ Rz3.T
         g_loc = g_world[start:end] @ Rz3.T
@@ -425,7 +437,7 @@ def build_gravity_aligned_windows(
             continue
 
         win = np.concatenate([a_loc, g_loc], axis=-1).T.astype(np.float32)  # (6, 200)
-        dxy_loc = (Rz2 @ dxy_world).astype(np.float32)                       # (2,)
+        dxy_loc = (Rz2 @ dxy_world).astype(np.float32)                       # (2,) [dx_right, dy_forward]
         windows.append(win)
         targets.append(dxy_loc)
 
@@ -504,7 +516,7 @@ def _extract_time_and_unit(rec: Dict[str, Any]) -> Tuple[Optional[float], Option
 
 def _parse_pose_record(rec: Dict[str, Any]) -> Optional[Tuple[float, Optional[str], np.ndarray, Optional[np.ndarray]]]:
     """
-    Flexibly parse a single 6DoF ARCore pose entry from `floor2_align.json`.
+    Flexibly parse a single 6DoF ARCore/Floor-2 pose entry from `transforms.json` or `floor2_align.json`.
     Returns (timestamp_raw, unit_hint, pos_xyz[3], quat_xyzw[4] or None).
     """
     state = str(rec.get("tracking_state", rec.get("trackingState", "TRACKING"))).upper()
@@ -518,21 +530,32 @@ def _parse_pose_record(rec: Dict[str, Any]) -> Optional[Tuple[float, Optional[st
     pos: Optional[np.ndarray] = None
     quat: Optional[np.ndarray] = None
 
-    # Option A: 4x4 homogeneous pose matrix
-    for mk in ("pose_matrix", "T_floor2_device", "T_wc", "matrix", "pose"):
+    # Option A: 4x4 homogeneous pose matrix (ColmapSessionExporter writes `transform_matrix`)
+    for mk in ("transform_matrix", "pose_matrix", "T_floor2_device", "T_wc", "matrix", "pose"):
         if mk in rec and isinstance(rec[mk], (list, tuple)) and len(rec[mk]) in (4, 16):
             M = np.asarray(rec[mk], dtype=np.float64).reshape(4, 4)
             pos = M[:3, 3].copy()
-            quat = rotmat_to_quat(M[:3, :3])
+            R_mat = M[:3, :3].copy()
+            det_r = float(np.linalg.det(R_mat))
+            if det_r > 1e-9:
+                s_est = det_r ** (1.0 / 3.0)
+                if abs(s_est - 1.0) > 1e-3:
+                    R_mat = R_mat / s_est
+            quat = rotmat_to_quat(R_mat)
             break
 
-    # Option B: explicit position vector / fields
+    # Option B: explicit position vector / fields (including ColmapSessionExporter `arcore_pose`)
     if pos is None:
         for pk in ("floor2_xyz", "pos_floor2", "pos", "position", "translation", "t_xyz"):
             if pk in rec and isinstance(rec[pk], (list, tuple)) and len(rec[pk]) >= 2:
                 arr = list(rec[pk])
                 pos = np.array([arr[0], arr[1], arr[2] if len(arr) >= 3 else 0.0], dtype=np.float64)
                 break
+        if pos is None and "arcore_pose" in rec and isinstance(rec["arcore_pose"], (list, tuple)) and len(rec["arcore_pose"]) >= 3:
+            ap = rec["arcore_pose"]
+            pos = np.array([float(ap[0]), float(ap[1]), float(ap[2])], dtype=np.float64)
+            if quat is None and len(ap) >= 7:
+                quat = quat_normalize(np.array([float(ap[3]), float(ap[4]), float(ap[5]), float(ap[6])], dtype=np.float64))
         if pos is None and "floor2_xy" in rec and len(rec["floor2_xy"]) >= 2:
             xy = rec["floor2_xy"]
             pos = np.array([xy[0], xy[1], float(rec.get("z", 0.0))], dtype=np.float64)
@@ -566,60 +589,105 @@ def load_s24_scanner_session(
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
     """
     Load a Samsung Galaxy S24 Ultra Scanner session with ZERO manual labeling:
-      - `floor2_align.json` : ARCore 6DoF poses aligned to Floor-2 metric coordinates (or with Sim(3) transform)
-      - `imu_mag_baro.jsonl`: 200 Hz LSM6DSV Accel/Gyro + QTI Game Rotation Vector (+ AK09918 Mag + LPS22DF Baro)
+      - `transforms.json`    : ColmapSessionExporter 6DoF keyframe poses (`frames[].transform_matrix`)
+      - `floor2_align.json`  : Optional Sim(3)/SE(2) alignment (`matrix_4x4_row_major`) or legacy pose list fallback
+      - `imu_mag_baro.jsonl` : 200 Hz LSM6DSV Accel/Gyro + QTI Game Rotation Vector (`s: "game_rotvec"`)
 
     Synchronizes CLOCK_BOOTTIME timestamps, applies anti-aliased linear interpolation (accel/gyro/pos)
     and exact SLERP (quaternions) to 100 Hz, and builds heading-free gravity-aligned (6, 200) windows.
     """
+    transforms_path = session_dir / "transforms.json"
     align_path = session_dir / "floor2_align.json"
     imu_path = session_dir / "imu_mag_baro.jsonl"
-    if not align_path.exists() or not imu_path.exists():
+    if not imu_path.exists() or (not transforms_path.exists() and not align_path.exists()):
         raise FileNotFoundError(
-            f"S24 session directory {session_dir} must contain both floor2_align.json and imu_mag_baro.jsonl"
+            f"S24 session directory {session_dir} must contain imu_mag_baro.jsonl and "
+            "transforms.json (or legacy floor2_align.json with poses)"
         )
 
-    # --- 1. Parse ARCore 6DoF ground-truth poses from floor2_align.json ---
-    with align_path.open("r", encoding="utf-8") as f:
-        align_data = json.load(f)
+    # --- 1. Parse 6DoF ground-truth poses: prefer transforms.json, fallback to floor2_align.json ---
+    transforms_data: Optional[Any] = None
+    align_data: Optional[Any] = None
+    if transforms_path.exists():
+        with transforms_path.open("r", encoding="utf-8") as f:
+            transforms_data = json.load(f)
+    if align_path.exists():
+        with align_path.open("r", encoding="utf-8") as f:
+            align_data = json.load(f)
 
-    # Optional global Sim(3)/SE(3) alignment transform (applied if poses are in raw ARCore coordinates)
+    # Optional global Sim(3)/SE(3) alignment transform (applied when poses are still in ARCore Y-up frame)
     sim3_R = np.eye(3, dtype=np.float64)
     sim3_t = np.zeros(3, dtype=np.float64)
     sim3_s = 1.0
     poses_already_aligned = True
+    pose_list: Optional[List[Any]] = None
+    pose_source = ""
+    pose_file_ref = transforms_path if transforms_path.exists() else align_path
 
-    if isinstance(align_data, dict):
-        if align_data.get("poses_in_arcore_frame", False) or "T_floor2_arcore" in align_data or "sim3" in align_data:
-            if "T_floor2_arcore" in align_data:
-                M = np.asarray(align_data["T_floor2_arcore"], dtype=np.float64).reshape(4, 4)
+    if isinstance(transforms_data, dict):
+        for key in ("frames", "poses", "aligned_poses", "keyframes", "trajectory"):
+            if key in transforms_data and isinstance(transforms_data[key], list) and len(transforms_data[key]) > 0:
+                pose_list = transforms_data[key]
+                pose_source = "transforms.json"
+                pose_file_ref = transforms_path
+                break
+        if pose_list is not None:
+            coord_frame = str(transforms_data.get("coordinate_frame", "")).lower()
+            aligned_flag = transforms_data.get("aligned_to_floor2")
+            if aligned_flag is True or "z_up" in coord_frame or "floor2" in coord_frame:
+                poses_already_aligned = True
+            elif aligned_flag is False or "y_up" in coord_frame or "arcore" in coord_frame:
+                # Apply Floor2Aligner Sim(3)/SE(2) matrix if available and aligned, else Y-up -> Z-up swap
+                if isinstance(align_data, dict) and align_data.get("aligned") and "matrix_4x4_row_major" in align_data:
+                    M = np.asarray(align_data["matrix_4x4_row_major"], dtype=np.float64).reshape(4, 4)
+                    sim3_R = M[:3, :3]
+                    sim3_t = M[:3, 3]
+                    sim3_s = 1.0
+                else:
+                    # Pure right-handed ARCore Y-up -> Z-up: (ax, ay, az) -> (ax, -az, ay)
+                    sim3_R = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+                    sim3_t = np.zeros(3, dtype=np.float64)
+                    sim3_s = 1.0
+                poses_already_aligned = False
+
+    if pose_list is None and align_data is not None:
+        pose_file_ref = align_path
+        pose_source = "floor2_align.json"
+        if isinstance(align_data, dict):
+            if align_data.get("poses_in_arcore_frame", False) or "T_floor2_arcore" in align_data or "sim3" in align_data:
+                if "T_floor2_arcore" in align_data:
+                    M = np.asarray(align_data["T_floor2_arcore"], dtype=np.float64).reshape(4, 4)
+                    sim3_R = M[:3, :3]
+                    sim3_t = M[:3, 3]
+                    sim3_s = 1.0
+                    poses_already_aligned = not align_data.get("poses_in_arcore_frame", True)
+                elif "sim3" in align_data and isinstance(align_data["sim3"], dict):
+                    s_obj = align_data["sim3"]
+                    sim3_s = float(s_obj.get("scale", 1.0))
+                    if "rotation" in s_obj:
+                        sim3_R = np.asarray(s_obj["rotation"], dtype=np.float64).reshape(3, 3)
+                    elif "yaw_rad" in s_obj:
+                        sim3_R = rot_z_3d(float(s_obj["yaw_rad"]))
+                    if "translation" in s_obj:
+                        t_arr = s_obj["translation"]
+                        sim3_t = np.array([t_arr[0], t_arr[1], t_arr[2] if len(t_arr) > 2 else 0.0], dtype=np.float64)
+                    poses_already_aligned = not align_data.get("poses_in_arcore_frame", True)
+            elif align_data.get("poses_in_arcore_frame", False) and "matrix_4x4_row_major" in align_data:
+                M = np.asarray(align_data["matrix_4x4_row_major"], dtype=np.float64).reshape(4, 4)
                 sim3_R = M[:3, :3]
                 sim3_t = M[:3, 3]
                 sim3_s = 1.0
-                poses_already_aligned = not align_data.get("poses_in_arcore_frame", True)
-            elif "sim3" in align_data and isinstance(align_data["sim3"], dict):
-                s_obj = align_data["sim3"]
-                sim3_s = float(s_obj.get("scale", 1.0))
-                if "rotation" in s_obj:
-                    sim3_R = np.asarray(s_obj["rotation"], dtype=np.float64).reshape(3, 3)
-                elif "yaw_rad" in s_obj:
-                    sim3_R = rot_z_3d(float(s_obj["yaw_rad"]))
-                if "translation" in s_obj:
-                    t_arr = s_obj["translation"]
-                    sim3_t = np.array([t_arr[0], t_arr[1], t_arr[2] if len(t_arr) > 2 else 0.0], dtype=np.float64)
-                poses_already_aligned = not align_data.get("poses_in_arcore_frame", True)
+                poses_already_aligned = False
 
-        pose_list = None
-        for key in ("poses", "aligned_poses", "frames", "keyframes", "trajectory"):
-            if key in align_data and isinstance(align_data[key], list):
-                pose_list = align_data[key]
-                break
-        if pose_list is None:
-            raise ValueError(f"Could not locate pose list in {align_path}")
-    elif isinstance(align_data, list):
-        pose_list = align_data
-    else:
-        raise ValueError(f"Unexpected JSON structure in {align_path}")
+            for key in ("poses", "aligned_poses", "frames", "keyframes", "trajectory"):
+                if key in align_data and isinstance(align_data[key], list):
+                    pose_list = align_data[key]
+                    break
+        elif isinstance(align_data, list):
+            pose_list = align_data
+
+    if pose_list is None:
+        raise ValueError(f"Could not locate pose list in transforms.json or {align_path}")
 
     pose_ts_raw: List[float] = []
     pose_t_unit: Optional[str] = None
@@ -638,14 +706,15 @@ def load_s24_scanner_session(
             p = sim3_s * (sim3_R @ p) + sim3_t
             if q is not None:
                 # Normalize scale out of sim3_R if non-unit
-                R_orth = sim3_R / max(1e-9, np.linalg.det(sim3_R) ** (1.0 / 3.0)) if np.linalg.det(sim3_R) > 0 else np.eye(3)
+                det_s = float(np.linalg.det(sim3_R))
+                R_orth = sim3_R / max(1e-9, det_s ** (1.0 / 3.0)) if det_s > 0.0 else np.eye(3)
                 q = rotmat_to_quat(R_orth @ quat_to_rotmat(q))
         pose_ts_raw.append(t_val)
         pose_xyz.append(p)
         pose_q.append(q)
 
     if len(pose_ts_raw) < 10:
-        raise ValueError(f"Too few valid ARCore poses ({len(pose_ts_raw)}) in {align_path}")
+        raise ValueError(f"Too few valid ARCore poses ({len(pose_ts_raw)}) in {pose_file_ref}")
 
     pose_t = _auto_time_seconds(np.array(pose_ts_raw, dtype=np.float64), unit_hint=pose_t_unit)
     order = np.argsort(pose_t)
@@ -698,8 +767,10 @@ def load_s24_scanner_session(
                     grv_q.append([float(ev["qx"]), float(ev["qy"]), float(ev["qz"]), float(ev["qw"])])
                 continue
 
-            # Format B: Event-typed SensorEvent JSONL rows (Android SensorManager)
-            stype = str(ev.get("type", ev.get("sensor", ev.get("sensor_type", "")))).lower()
+            # Format B: Event-typed SensorEvent JSONL rows (SensorWifiCoLogger writes `"s"` + `"v"`)
+            stype = str(
+                ev.get("s") or ev.get("type") or ev.get("sensor") or ev.get("sensor_type") or ""
+            ).lower()
             vals = ev.get("values", ev.get("v"))
             if vals is None and all(k in ev for k in ("x", "y", "z")):
                 vals = [ev["x"], ev["y"], ev["z"]]
@@ -729,7 +800,7 @@ def load_s24_scanner_session(
             elif stype in ("gyro", "gyroscope", "gyr", "4"):
                 gyr_cal_t.append(t_val)
                 gyr_cal_v.append([float(vals[0]), float(vals[1]), float(vals[2])])
-            elif stype in ("game_rot", "game_rotation_vector", "game_rv", "grv", "15"):
+            elif stype in ("game_rotvec", "game_rot", "game_rotation_vector", "game_rv", "grv", "15"):
                 if len(vals) >= 4:
                     q_row = [float(vals[0]), float(vals[1]), float(vals[2]), float(vals[3])]
                 else:
@@ -770,7 +841,7 @@ def load_s24_scanner_session(
 
     if t_end - t_start < WINDOW_DURATION_S:
         raise ValueError(
-            f"Overlapping time span too short ({t_end - t_start:.2f}s) between {align_path} and {imu_path}"
+            f"Overlapping time span too short ({t_end - t_start:.2f}s) between {pose_file_ref} and {imu_path}"
         )
 
     n_100 = int(math.floor((t_end - t_start) * SAMPLE_RATE_HZ)) + 1
@@ -802,6 +873,7 @@ def load_s24_scanner_session(
     )
     meta = {
         "session": str(session_dir),
+        "pose_source": pose_source,
         "duration_s": round(float(t_end - t_start), 2),
         "attitude_source": attitude_source,
         "num_windows": int(len(windows)),
@@ -1023,9 +1095,11 @@ def generate_synthetic_pedestrian_windows(
 
 def write_mock_s24_session(out_dir: Path, duration_s: float = 12.0, seed: int = 123) -> Path:
     """
-    Create a realistic synthetic Samsung Galaxy S24 Ultra Scanner session on disk:
-      - `floor2_align.json` (30 Hz ARCore 6DoF poses in Floor-2 metric frame)
-      - `imu_mag_baro.jsonl` (200 Hz LSM6DSV accel_uncal/gyro_uncal + 100 Hz game_rot + 50 Hz mag + 25 Hz baro)
+    Create a realistic synthetic Samsung Galaxy S24 Ultra Scanner session on disk matching the exact
+    `s24-scanner-app` production schema:
+      - `transforms.json`    : ColmapSessionExporter 6DoF keyframe poses (`frames[].transform_matrix`)
+      - `floor2_align.json`  : Floor2Aligner `sirius_biotech_floor2_align_v1` Sim(3) & anchors (no poses)
+      - `imu_mag_baro.jsonl` : SensorWifiCoLogger (`t_ns`, `s`: `acc_uncal`/`gyro_uncal`/`game_rotvec`/`mag_uncal`/`baro`, `acc`, `v`)
     Used to end-to-end verify the S24 loader during `--dry-run-self-test`.
     """
     rng = np.random.default_rng(seed)
@@ -1042,37 +1116,85 @@ def write_mock_s24_session(out_dir: Path, duration_s: float = 12.0, seed: int = 
     y = 203.25 + np.cumsum(speed * np.sin(theta)) / 200.0
     z = np.full(n_imu, 1.35, dtype=np.float64)
 
-    # Device held tilted in hand (pitch ~25 deg, roll ~8 deg)
+    # Device held tilted in hand (pitch ~25 deg, roll ~8 deg) with device +Y facing along walking direction:
+    # Rz(yaw_z) maps body +Y -> (-sin(yaw_z), cos(yaw_z)) = (cos(theta), sin(theta)) when yaw_z = theta - pi/2.
     pitch = math.radians(25.0)
     roll = math.radians(8.0)
 
-    # Write 30 Hz ARCore poses -> floor2_align.json
-    poses = []
-    for k in range(0, n_imu, 7):  # ~28.6 Hz
-        q = quat_from_euler_zyx(float(theta[k]), pitch, roll)
-        poses.append({
+    # Write 30 Hz ARCore/Floor-2 keyframes -> transforms.json (ColmapSessionExporter schema)
+    frames = []
+    for idx, k in enumerate(range(0, n_imu, 7)):  # ~28.6 Hz
+        q = quat_from_euler_zyx(float(theta[k] - 0.5 * math.pi), pitch, roll)
+        R_wb = quat_to_rotmat(q)
+        mat4 = [
+            [round(float(R_wb[0, 0]), 6), round(float(R_wb[0, 1]), 6), round(float(R_wb[0, 2]), 6), round(float(x[k]), 5)],
+            [round(float(R_wb[1, 0]), 6), round(float(R_wb[1, 1]), 6), round(float(R_wb[1, 2]), 6), round(float(y[k]), 5)],
+            [round(float(R_wb[2, 0]), 6), round(float(R_wb[2, 1]), 6), round(float(R_wb[2, 2]), 6), round(float(z[k]), 5)],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+        frames.append({
+            "file_path": f"images/frame_{idx:05d}.jpg",
             "timestamp_ns": int(t0_ns + round(t_imu[k] * 1e9)),
-            "tracking_state": "TRACKING",
-            "floor2_xyz": [round(float(x[k]), 5), round(float(y[k]), 5), round(float(z[k]), 5)],
-            "quat_xyzw": [round(float(v), 6) for v in q],
+            "transform_matrix": mat4,
+            "arcore_pose": [
+                round(float(x[k]), 5), round(float(z[k]), 5), round(float(-y[k]), 5),
+                round(float(q[0]), 6), round(float(q[1]), 6), round(float(q[2]), 6), round(float(q[3]), 6),
+            ],
         })
 
+    transforms_doc = {
+        "camera_model": "OPENCV",
+        "coordinate_frame": "floor2_local_metric_z_up",
+        "aligned_to_floor2": True,
+        "alignment_rms_cm": 1.2,
+        "applied_scale": 1.0,
+        "frames": frames,
+    }
+    (out_dir / "transforms.json").write_text(json.dumps(transforms_doc, indent=2), encoding="utf-8")
+
+    # Write Floor2Aligner schema -> floor2_align.json (Sim(3) + anchors only, matching Floor2Aligner.kt)
     align_doc = {
-        "schema": "s24_scanner_floor2_align_v1",
-        "device_model": "SM-S928B",
-        "floor_id": 2,
-        "poses_in_arcore_frame": False,
-        "poses": poses,
+        "schema": "sirius_biotech_floor2_align_v1",
+        "mode": "SE2_RIGID",
+        "aligned": True,
+        "anchor_count": 2,
+        "scale": 1.0,
+        "yaw_rad": 0.0,
+        "yaw_deg": 0.0,
+        "translation_m": [0.0, 0.0, 0.0],
+        "rms_error_cm": 1.2,
+        "max_error_cm": 1.8,
+        "scale_warning": None,
+        "floor2_center_plan_m": [200.0, 110.0],
+        "floor2_elevation_m": 5.25,
+        "arcore_frame": "right_handed_y_up",
+        "floor2_frame": "right_handed_z_up_local_metric",
+        "matrix_4x4_row_major": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        "anchors": [
+            {
+                "id": "corr_1_mock",
+                "label": "Вход № 1",
+                "timestamp_ns": int(t0_ns),
+                "arcore_xyz": [float(x[0]), float(z[0]), float(-y[0])],
+                "floor2_local_xyz": [float(x[0]), float(y[0]), float(z[0])],
+                "residual_cm": 1.0,
+            }
+        ],
     }
     (out_dir / "floor2_align.json").write_text(json.dumps(align_doc, indent=2), encoding="utf-8")
 
-    # Write 200 Hz IMU + 100 Hz game_rot + 50 Hz mag + 25 Hz baro -> imu_mag_baro.jsonl
+    # Write 200 Hz IMU + 100 Hz game_rotvec + 50 Hz mag + 25 Hz baro -> imu_mag_baro.jsonl (SensorWifiCoLogger schema)
     acc_bias = np.array([0.04, -0.03, 0.05])
     gyr_bias = np.array([0.002, -0.001, 0.0015])
     with (out_dir / "imu_mag_baro.jsonl").open("w", encoding="utf-8") as f:
         for k in range(n_imu):
             ts_ns = int(t0_ns + round(t_imu[k] * 1e9))
-            q = quat_from_euler_zyx(float(theta[k]), pitch, roll)
+            q = quat_from_euler_zyx(float(theta[k] - 0.5 * math.pi), pitch, roll)
             R_wb = quat_to_rotmat(q)  # body -> world
 
             # World-frame specific force (gravity + step bounce) and angular velocity
@@ -1087,34 +1209,39 @@ def write_mock_s24_session(out_dir: Path, duration_s: float = 12.0, seed: int = 
             g_body = R_wb.T @ g_world + gyr_bias + rng.normal(0.0, 0.005, size=3)
 
             f.write(json.dumps({
-                "type": "accel_uncal",
                 "t_ns": ts_ns,
-                "values": [float(a_body[0]), float(a_body[1]), float(a_body[2]),
-                           float(acc_bias[0]), float(acc_bias[1]), float(acc_bias[2])],
+                "s": "acc_uncal",
+                "acc": 3,
+                "v": [float(a_body[0]), float(a_body[1]), float(a_body[2]),
+                      float(acc_bias[0]), float(acc_bias[1]), float(acc_bias[2])],
             }) + "\n")
             f.write(json.dumps({
-                "type": "gyro_uncal",
                 "t_ns": ts_ns,
-                "values": [float(g_body[0]), float(g_body[1]), float(g_body[2]),
-                           float(gyr_bias[0]), float(gyr_bias[1]), float(gyr_bias[2])],
+                "s": "gyro_uncal",
+                "acc": 3,
+                "v": [float(g_body[0]), float(g_body[1]), float(g_body[2]),
+                      float(gyr_bias[0]), float(gyr_bias[1]), float(gyr_bias[2])],
             }) + "\n")
             if k % 2 == 0:  # 100 Hz game_rotation_vector
                 f.write(json.dumps({
-                    "type": "game_rot",
                     "t_ns": ts_ns,
-                    "values": [float(q[0]), float(q[1]), float(q[2]), float(q[3])],
+                    "s": "game_rotvec",
+                    "acc": 3,
+                    "v": [float(q[0]), float(q[1]), float(q[2]), float(q[3])],
                 }) + "\n")
             if k % 4 == 0:  # 50 Hz AK09918 mag
                 f.write(json.dumps({
-                    "type": "mag_uncal",
                     "t_ns": ts_ns,
-                    "values": [23.4, 2.1, -43.1, 0.0, 0.0, 0.0],
+                    "s": "mag_uncal",
+                    "acc": 3,
+                    "v": [23.4, 2.1, -43.1, 0.0, 0.0, 0.0],
                 }) + "\n")
             if k % 8 == 0:  # 25 Hz LPS22DF baro
                 f.write(json.dumps({
-                    "type": "baro",
                     "t_ns": ts_ns,
-                    "values": [1012.35],
+                    "s": "baro",
+                    "acc": 3,
+                    "v": [1012.35],
                 }) + "\n")
     return out_dir
 
@@ -1205,9 +1332,12 @@ def discover_and_load_datasets(
     all_y: List[np.ndarray] = []
     manifests: List[Dict[str, Any]] = []
 
-    # 1. S24 Ultra Scanner sessions (floor2_align.json + imu_mag_baro.jsonl)
+    # 1. S24 Ultra Scanner sessions (transforms.json or floor2_align.json + imu_mag_baro.jsonl)
     if s24_dir is not None and s24_dir.exists():
-        candidate_dirs = sorted({p.parent for p in s24_dir.rglob("floor2_align.json")})
+        candidate_dirs = sorted({
+            p.parent
+            for p in list(s24_dir.rglob("transforms.json")) + list(s24_dir.rglob("floor2_align.json"))
+        })
         for sess_dir in candidate_dirs:
             if (sess_dir / "imu_mag_baro.jsonl").exists():
                 wx, wy, meta = load_s24_scanner_session(sess_dir, window_samples, stride_samples)
@@ -1866,12 +1996,12 @@ def export_onnx_fp32_and_int8(
 
     export_kwargs = dict(
         opset_version=opset_version,
-        input_names=["imu_window"],
-        output_names=["displacement", "log_covariance"],
+        input_names=[INPUT_TENSOR_NAME],
+        output_names=[OUTPUT_DISPLACEMENT_NAME, OUTPUT_LOG_COVARIANCE_NAME],
         dynamic_axes={
-            "imu_window": {0: "batch"},
-            "displacement": {0: "batch"},
-            "log_covariance": {0: "batch"},
+            INPUT_TENSOR_NAME: {0: "batch"},
+            OUTPUT_DISPLACEMENT_NAME: {0: "batch"},
+            OUTPUT_LOG_COVARIANCE_NAME: {0: "batch"},
         },
     )
 
@@ -1898,7 +2028,7 @@ def export_onnx_fp32_and_int8(
                 # Smoke-test that ORT executes the dynamically quantized graph cleanly
                 import onnxruntime as ort
                 _s = ort.InferenceSession(str(int8_path), providers=["CPUExecutionProvider"])
-                _s.run(None, {"imu_window": dummy[:1].numpy()})
+                _s.run(None, {INPUT_TENSOR_NAME: dummy[:1].numpy()})
             except Exception as exc:
                 print(f"[ONNX] quantize_dynamic fallback triggered ({exc}); exporting per-channel INT8 weights.")
                 quant_method = "per_channel_int8_weights"
@@ -1968,10 +2098,10 @@ def export_coreml_mlpackage(
         minimum_deployment_target=ct.target.iOS16,
         compute_precision=ct.precision.FLOAT16,
         compute_units=ct.ComputeUnit.ALL,
-        inputs=[ct.TensorType(name="imu_window", shape=(1, 6, WINDOW_SAMPLES), dtype=np.float32)],
+        inputs=[ct.TensorType(name=INPUT_TENSOR_NAME, shape=(1, 6, WINDOW_SAMPLES), dtype=np.float32)],
         outputs=[
-            ct.TensorType(name="displacement", dtype=np.float32),
-            ct.TensorType(name="log_covariance", dtype=np.float32),
+            ct.TensorType(name=OUTPUT_DISPLACEMENT_NAME, dtype=np.float32),
+            ct.TensorType(name=OUTPUT_LOG_COVARIANCE_NAME, dtype=np.float32),
         ],
     )
 
@@ -2007,17 +2137,17 @@ def export_coreml_mlpackage(
     # On macOS, directly verify CoreML predictions & latency on local Apple Silicon / CPU
     if sys.platform == "darwin":
         try:
-            pred = mlmodel.predict({"imu_window": example_x.numpy()})
-            c_disp = np.asarray(pred["displacement"])
-            c_cov = np.asarray(pred["log_covariance"])
+            pred = mlmodel.predict({INPUT_TENSOR_NAME: example_x.numpy()})
+            c_disp = np.asarray(pred[OUTPUT_DISPLACEMENT_NAME])
+            c_cov = np.asarray(pred[OUTPUT_LOG_COVARIANCE_NAME])
             res["max_abs_diff_disp"] = float(np.max(np.abs(c_disp - ref_disp.numpy())))
             res["max_abs_diff_cov"] = float(np.max(np.abs(c_cov - ref_cov.numpy())))
             for _ in range(15):
-                mlmodel.predict({"imu_window": example_x.numpy()})
+                mlmodel.predict({INPUT_TENSOR_NAME: example_x.numpy()})
             lats = []
             for _ in range(60):
                 t0 = time.perf_counter()
-                mlmodel.predict({"imu_window": example_x.numpy()})
+                mlmodel.predict({INPUT_TENSOR_NAME: example_x.numpy()})
                 lats.append((time.perf_counter() - t0) * 1000.0)
             res["latency_p50_ms"] = round(float(np.percentile(lats, 50)), 4)
             res["latency_p95_ms"] = round(float(np.percentile(lats, 95)), 4)
@@ -2051,17 +2181,26 @@ def write_runtime_manifest(
             "sample_rate_hz": SAMPLE_RATE_HZ,
             "window_samples": WINDOW_SAMPLES,
             "window_duration_s": WINDOW_DURATION_S,
+            "prediction_horizon_s": WINDOW_DURATION_S,
             "default_stride_samples": DEFAULT_STRIDE_SAMPLES,
-            "input_name": "imu_window",
+            "default_stride_duration_s": DEFAULT_STRIDE_SAMPLES / SAMPLE_RATE_HZ,
+            "input_name": INPUT_TENSOR_NAME,
             "input_shape": [1, 6, WINDOW_SAMPLES],
             "input_channels": list(INPUT_CHANNELS),
-            "coordinate_frame": "heading-free world-gravity (+z = -g_hat, +y = window-start heading, R_rel(t) = Rz(-psi0) @ R(q_grav(t)))",
+            "axes": {"x": "right", "y": "forward", "z": "up"},
+            "coordinate_frame": "heading-free world-gravity (+z = -g_hat, +y = window-start forward, +x = right, R_rel(t) = Rz(+psi_cw0) @ R(q_grav(t)))",
             "outputs": {
-                "displacement": {"shape": [1, 2], "fields": list(OUTPUT_DISP_NAMES), "units": "meters"},
-                "log_covariance": {
+                OUTPUT_DISPLACEMENT_NAME: {
+                    "shape": [1, 2],
+                    "fields": list(OUTPUT_DISP_NAMES),
+                    "units": "meters",
+                    "horizon_s": WINDOW_DURATION_S,
+                },
+                OUTPUT_LOG_COVARIANCE_NAME: {
                     "shape": [1, 3],
                     "fields": list(OUTPUT_COV_NAMES),
                     "bounds": {"log_var": [LOG_VAR_MIN, LOG_VAR_MAX], "rho": [-RHO_MAX, RHO_MAX]},
+                    "decode_formula": "covXX=exp(clamp(u0,-8,4)); covYY=exp(clamp(u1,-8,4)); covXY=clamp(u2,-0.95,0.95)*sqrt(covXX*covYY)",
                 },
             },
         },
@@ -2138,13 +2277,23 @@ def run_dry_run_self_test(
         mock_s24_dir = work_dir / "mock_s24_session"
         write_mock_s24_session(mock_s24_dir, duration_s=12.0, seed=seed + 7)
         s24_x, s24_y, s24_meta = load_s24_scanner_session(mock_s24_dir)
+        assert s24_meta["pose_source"] == "transforms.json", f"Expected transforms.json, got {s24_meta['pose_source']}"
+        assert s24_meta["attitude_source"] == "game_rotation_vector_slerp", (
+            f"Expected game_rotation_vector_slerp, got {s24_meta['attitude_source']}"
+        )
         assert s24_x.ndim == 3 and s24_x.shape[1:] == (6, WINDOW_SAMPLES), f"Bad S24 window shape: {s24_x.shape}"
         assert s24_y.ndim == 2 and s24_y.shape[1] == 2 and len(s24_x) >= 15, f"Too few S24 windows: {len(s24_x)}"
         mean_disp_m = float(np.linalg.norm(s24_y, axis=-1).mean())
+        mean_dx = float(s24_y[:, 0].mean())
+        mean_dy = float(s24_y[:, 1].mean())
         assert 1.5 < mean_disp_m < 3.5, f"Unexpected 2.0s walk displacement {mean_disp_m:.2f} m (expected ~2.5 m)"
+        assert mean_dy > 1.5 and abs(mean_dx) < 0.8, (
+            f"Forward motion must map to +Y (got mean dx={mean_dx:.2f} m, dy={mean_dy:.2f} m)"
+        )
         print(
             f"[3/6] S24 Scanner loader OK: {len(s24_x)} windows ({s24_meta['duration_s']}s, "
-            f"attitude={s24_meta['attitude_source']}, mean_2s_disp={mean_disp_m:.2f} m)"
+            f"poses={s24_meta['pose_source']}, attitude={s24_meta['attitude_source']}, "
+            f"mean_2s_disp={mean_disp_m:.2f} m, dx={mean_dx:+.2f}, dy={mean_dy:+.2f})"
         )
 
         # --- CHECK 4: TLIO NLL + MSE Convergence on Physics-Coupled Synthetic Walks ---

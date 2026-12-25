@@ -499,6 +499,8 @@ private data class IosSearchItem(
     val y: Double,
     val cat: String,
     val service: Boolean = false,
+    val roomId: Int = 0,
+    val poiId: String? = null,
     val mk: () -> IosPlace,
 )
 
@@ -948,12 +950,14 @@ private object IosCategories {
     )
     private val WC = Regex("сан\\.?\\s*уз(ел|лы)|санузел|уборн|туалет|${B}с/у")
     private val PRIVATE_WC = Regex("^(сан\\.?\\s*узел|санузел)\\s*\\d{3}[а-я]?$")
+    private val STAND = Regex("${B}(стенд|stand|booth)$E")
+    private val ESCALATOR = Regex("${B}эскалатор")
     private val FOOD = Regex("обеденн|ресторан|кафе|буфет|${B}столовая$E|кофейн|кофе-брейк|фудкорт|${B}бар$E|${B}питани")
     private val HALL = Regex("${B}зал(а|ы)?$E|конференц|коференц|аудитори|амфитеатр|лекционн|пленарн|учебный класс|библиотек|комната спикер")
-    private val NOT_HALL = Regex("^(зона|холл|коридор|рекреац|помещение|склад|офис)")
+    private val NOT_HALL = Regex("^(зона|холл|коридор|рекреац|помещение|склад|офис|фойе|входное фойе|западное фойе|проход)")
     private val MEET = Regex("переговорн|партнеринг|партнерств|консультац|постерн")
     private val ENTRANCE = Regex("^вход\\b|кпп|регистрац")
-    private val SERVICE_AREA = Regex("гардероб|инфо|фотозон|укрыт")
+    private val SERVICE_AREA = Regex("гардероб|${B}инфо|фотозон|укрыт")
     private val KITCHEN = Regex("${B}кухн")
 
     fun isTechnical(name: String): Boolean {
@@ -968,11 +972,13 @@ private object IosCategories {
         if (s.isEmpty() || isService(s)) return ""
         return when {
             WC.containsMatchIn(s) -> if (PRIVATE_WC.matches(s)) "" else "wc"
+            STAND.containsMatchIn(s) -> "stand"
             ENTRANCE.containsMatchIn(s) -> "entrance"
+            ESCALATOR.containsMatchIn(s) -> "escalator"
             FOOD.containsMatchIn(s) -> "food"
+            SERVICE_AREA.containsMatchIn(s) -> "home"
             MEET.containsMatchIn(s) -> "meet"
             HALL.containsMatchIn(s) && !NOT_HALL.containsMatchIn(s) -> "hall"
-            SERVICE_AREA.containsMatchIn(s) -> "home"
             else -> ""
         }
     }
@@ -1411,6 +1417,7 @@ private object IosFloor2SiteCache {
                             y = p[1],
                             cat = IosCategories.of(lbl),
                             service = IosCategories.isService(lbl),
+                            roomId = q.id,
                         ) { site.placeFromRoomNum(q, i) },
                     )
                 }
@@ -1433,12 +1440,17 @@ private object IosFloor2SiteCache {
                         y = q.poleY,
                         cat = IosCategories.of(what),
                         service = IosCategories.isService(what),
+                        roomId = q.id,
                     ) { site.placeFromRoom(q) },
                 )
             }
         }
         for (c in site.conns) {
             val p = c.pos[FLOOR_2] ?: continue
+            val alreadyInSameCategory = items.any {
+                !it.service && it.cat == c.kind && hypot(it.x - p[0], it.y - p[1]) < 1.0
+            }
+            if (alreadyInSameCategory) continue
             items.add(
                 IosSearchItem(
                     title = c.shortName,
@@ -1454,9 +1466,8 @@ private object IosFloor2SiteCache {
             )
         }
 
-        // Also seed all canonical Biotech Floor-2 POIs (halls, booths 9..31, entrances, services) so category chips
-        // ("Залы", "Партнеринг", "Входы", "Кофе", "Туалеты", "Сервисы") match Android 1:1 immediately!
-        val seenTitles = HashSet<String>(items.map { normSearch(it.title) })
+        // Seed canonical Biotech Floor-2 POIs while deduplicating against places.json rooms by roomId / <1.0 m coords
+        // so halls (e.g. "4. Зал «Геном» · конференц-зал" vs "Зал «Геном»") and services never appear twice.
         for (meta in MapVenueData.allPoiMeta) {
             val z = MapVenueData.zoneById(meta.id) ?: continue
             val title = if (z.category == "stand" && z.number != null) {
@@ -1464,8 +1475,64 @@ private object IosFloor2SiteCache {
             } else {
                 meta.shortName
             }
-            if (normSearch(title) in seenTitles) continue
-            seenTitles.add(normSearch(title))
+            val normTitle = normSearch(title)
+            val metaTokens = buildList {
+                add(normTitle)
+                add(normSearch(meta.shortName))
+                add(normSearch(z.name))
+                z.aliases.forEach { add(normSearch(it)) }
+            }.filter { it.isNotEmpty() }.distinct()
+            val extraKey = normSearch(
+                buildList {
+                    add(title)
+                    add(z.name)
+                    addAll(z.aliases)
+                    add(meta.subtitle)
+                    z.number?.let { add(it.toString()) }
+                }.joinToString(" "),
+            )
+
+            // 1. Dedicated single-POI room match (excluding merged open hall 1108 and shared room 1579)
+            var matchIdx = if (meta.roomId != 0 && meta.roomId != 1108 && meta.roomId != 1579) {
+                items.indexOfFirst { !it.service && it.rank in 1..2 && it.roomId == meta.roomId && (it.poiId == null || it.poiId == meta.id) }
+            } else {
+                -1
+            }
+
+            // 2. Coordinate proximity match (< 1.0 m), disambiguating colocated POIs (e.g. entrance-1 vs registration) by title/alias
+            if (matchIdx < 0) {
+                val nearbyIndices = items.indices.filter { idx ->
+                    val it = items[idx]
+                    !it.service && it.rank in 1..2 && (it.poiId == null || it.poiId == meta.id) &&
+                        hypot(it.x - meta.absX, it.y - meta.absY) < 1.0
+                }
+                matchIdx = when {
+                    nearbyIndices.isEmpty() -> -1
+                    nearbyIndices.size == 1 -> nearbyIndices.first()
+                    else -> nearbyIndices.firstOrNull { idx ->
+                        val itemNorm = normSearch(items[idx].title)
+                        metaTokens.any { tok -> itemNorm == tok || itemNorm.startsWith("$tok ") || itemNorm.contains(tok) }
+                    } ?: -1
+                }
+            }
+
+            // 3. Exact normalized title match fallback
+            if (matchIdx < 0) {
+                matchIdx = items.indexOfFirst {
+                    !it.service && it.rank in 1..2 && (it.poiId == null || it.poiId == meta.id) &&
+                        normSearch(it.title) == normTitle
+                }
+            }
+
+            if (matchIdx >= 0) {
+                val existing = items[matchIdx]
+                items[matchIdx] = existing.copy(
+                    key = (existing.key + " " + extraKey).trim(),
+                    poiId = meta.id,
+                )
+                continue
+            }
+
             val sub = "2 этаж" + if (meta.subtitle.isNotBlank()) " · ${meta.subtitle}" else ""
             val cat = when {
                 z.category == "hall" -> "hall"
@@ -1477,26 +1544,19 @@ private object IosFloor2SiteCache {
                 z.category == "stand" -> "stand"
                 else -> IosCategories.of(z.name).ifEmpty { "home" }
             }
-            val key = normSearch(
-                buildList {
-                    add(title)
-                    add(z.name)
-                    addAll(z.aliases)
-                    add(meta.subtitle)
-                    z.number?.let { add(it.toString()) }
-                }.joinToString(" "),
-            )
             items.add(
                 IosSearchItem(
                     title = title,
                     sub = sub,
-                    key = key,
+                    key = extraKey,
                     rank = 1,
                     floor = FLOOR_2,
                     x = meta.absX,
                     y = meta.absY,
                     cat = cat,
                     service = false,
+                    roomId = meta.roomId,
+                    poiId = meta.id,
                 ) {
                     val targetRow = site.row(meta.absY)
                     val targetCol = site.col(meta.absX)
@@ -2336,13 +2396,32 @@ internal object IosMapConfigFetcher {
         return "$dir/map_config.json"
     }
 
+    fun clearCachedMetadata() {
+        val defaults = NSUserDefaults.standardUserDefaults
+        defaults.removeObjectForKey(NAV_PREF_MAP_CONFIG_URL)
+        defaults.removeObjectForKey(NAV_PREF_MAP_CONFIG_ETAG)
+    }
+
     fun loadCached(baseUrl: String): IosMapConfig? {
         val cleanBase = baseUrl.trim().trimEnd('/')
-        val cachedUrl = NSUserDefaults.standardUserDefaults.stringForKey(NAV_PREF_MAP_CONFIG_URL)
+        val defaults = NSUserDefaults.standardUserDefaults
+        val cachedUrl = defaults.stringForKey(NAV_PREF_MAP_CONFIG_URL)
         if (cachedUrl != cleanBase) return null
-        val data = NSData.dataWithContentsOfFile(cacheFilePath()) ?: return null
+        val path = cacheFilePath()
+        if (!NSFileManager.defaultManager.fileExistsAtPath(path)) {
+            clearCachedMetadata()
+            return null
+        }
+        val data = NSData.dataWithContentsOfFile(path) ?: run {
+            clearCachedMetadata()
+            return null
+        }
         val raw = data.toNavByteArray().decodeToString()
-        return IosAppRepository.parseMapConfig(raw)
+        val parsed = IosAppRepository.parseMapConfig(raw)
+        if (parsed == null) {
+            clearCachedMetadata()
+        }
+        return parsed
     }
 
     private fun formatIfNoneMatchHeader(rawTagOrRevision: String?): String? {
@@ -2354,14 +2433,22 @@ internal object IosMapConfigFetcher {
         return if (unquoted.isNotEmpty()) "\"$unquoted\"" else null
     }
 
-    private fun resolveIfNoneMatch(cleanBase: String, cachedRevision: String?): String? {
+    private fun resolveIfNoneMatch(cleanBase: String, cachedRevision: String?, diskCached: IosMapConfig?): String? {
+        // Never send If-None-Match unless we actually have a usable local cache file on disk;
+        // otherwise a 304 Not Modified after logout/clearLocalCache or iOS cache eviction leaves
+        // no config to apply and breaks closures/POI overrides.
+        if (diskCached == null) {
+            val defaults = NSUserDefaults.standardUserDefaults
+            if (defaults.stringForKey(NAV_PREF_MAP_CONFIG_URL) == cleanBase) {
+                clearCachedMetadata()
+            }
+            return null
+        }
         val defaults = NSUserDefaults.standardUserDefaults
         if (defaults.stringForKey(NAV_PREF_MAP_CONFIG_URL) == cleanBase) {
             formatIfNoneMatchHeader(defaults.stringForKey(NAV_PREF_MAP_CONFIG_ETAG))?.let { return it }
             formatIfNoneMatchHeader(cachedRevision)?.let { return it }
-            loadCached(cleanBase)?.revision?.let { rev ->
-                formatIfNoneMatchHeader(rev)?.let { return it }
-            }
+            formatIfNoneMatchHeader(diskCached.revision)?.let { return it }
         }
         return null
     }
@@ -2377,6 +2464,8 @@ internal object IosMapConfigFetcher {
                 defaults.setObject(baseUrl, forKey = NAV_PREF_MAP_CONFIG_URL)
                 if (!etag.isNullOrBlank()) {
                     defaults.setObject(etag, forKey = NAV_PREF_MAP_CONFIG_ETAG)
+                } else {
+                    defaults.removeObjectForKey(NAV_PREF_MAP_CONFIG_ETAG)
                 }
             }
         }
@@ -2389,17 +2478,7 @@ internal object IosMapConfigFetcher {
         val errorMessage: String = "",
     )
 
-    suspend fun fetchMapConfig(
-        baseUrl: String,
-        floor: Int = FLOOR_2,
-        cachedRevision: String? = null,
-    ): IosMapConfigFetchResult = withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
-        val targetFloor = floor.coerceIn(1, 10)
-        val path = if (targetFloor == FLOOR_2) "/api/v1/map/config?floor=2" else "/api/v1/map/config?floor=$targetFloor"
-        val url = NSURL.URLWithString("$cleanBase$path")
-            ?: return@withContext IosMapConfigFetchResult(errorMessage = "Некорректный адрес сервера")
-        val ifNoneMatch = resolveIfNoneMatch(cleanBase, cachedRevision)
+    private suspend fun executeRequest(url: NSURL, ifNoneMatch: String?): RawFetchOutcome {
         val req = NSMutableURLRequest(
             uRL = url,
             cachePolicy = NSURLRequestReloadIgnoringLocalCacheData,
@@ -2413,7 +2492,7 @@ internal object IosMapConfigFetcher {
             }
         }
 
-        val outcome: RawFetchOutcome = suspendCancellableCoroutine { cont ->
+        return suspendCancellableCoroutine { cont ->
             val task = session.dataTaskWithRequest(req) { data: NSData?, response: NSURLResponse?, error: NSError? ->
                 if (!cont.isActive) return@dataTaskWithRequest
                 if (error != null) {
@@ -2449,6 +2528,27 @@ internal object IosMapConfigFetcher {
             }
             cont.invokeOnCancellation { task.cancel() }
             task.resume()
+        }
+    }
+
+    suspend fun fetchMapConfig(
+        baseUrl: String,
+        floor: Int = FLOOR_2,
+        cachedRevision: String? = null,
+    ): IosMapConfigFetchResult = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val targetFloor = floor.coerceIn(1, 10)
+        val path = if (targetFloor == FLOOR_2) "/api/v1/map/config?floor=2" else "/api/v1/map/config?floor=$targetFloor"
+        val url = NSURL.URLWithString("$cleanBase$path")
+            ?: return@withContext IosMapConfigFetchResult(errorMessage = "Некорректный адрес сервера")
+        val diskCached = loadCached(cleanBase)
+        val ifNoneMatch = resolveIfNoneMatch(cleanBase, cachedRevision, diskCached)
+        var outcome = executeRequest(url, ifNoneMatch)
+
+        // Guard against a race where clearLocalCache() wiped map_config.json while the conditional request was in flight.
+        if (outcome.statusCode == 304 && !NSFileManager.defaultManager.fileExistsAtPath(cacheFilePath())) {
+            clearCachedMetadata()
+            outcome = executeRequest(url, ifNoneMatch = null)
         }
 
         if (outcome.statusCode == 304) {
@@ -3133,13 +3233,19 @@ internal fun IosFloor2NavigatorScreen(
     }
 
     fun defaultEntranceFor(s: IosFloor2Site, dest: IosPlace): IosPlace? {
-        val isEntrance1 = dest.title.contains("Вход № 1", ignoreCase = true) ||
-            dest.title.contains("Вход 1", ignoreCase = true)
-        val id = if (isEntrance1) MapVenueData.ENTRANCE_2_ID else MapVenueData.ENTRANCE_1_ID
-        val fallbackId = if (isEntrance1) MapVenueData.ENTRANCE_1_ID else MapVenueData.ENTRANCE_2_ID
-        return placeForPoiId(s, id)?.let { ensurePlaceGoals(s, it) }
-            ?: snapMetaFallback(s, id)
-            ?: snapMetaFallback(s, fallbackId)
+        val e1 = placeForPoiId(s, MapVenueData.ENTRANCE_1_ID)?.let { ensurePlaceGoals(s, it) }
+            ?: snapMetaFallback(s, MapVenueData.ENTRANCE_1_ID)
+        val e2 = placeForPoiId(s, MapVenueData.ENTRANCE_2_ID)?.let { ensurePlaceGoals(s, it) }
+            ?: snapMetaFallback(s, MapVenueData.ENTRANCE_2_ID)
+        val normDest = normSearch(dest.title)
+        val isEntrance1 = normDest == "вход № 1" ||
+            normDest == "вход №1" ||
+            normDest == "вход 1" ||
+            normDest.startsWith("вход № 1 ") ||
+            normDest.startsWith("вход №1 ") ||
+            normDest.startsWith("вход 1 ")
+        val tooCloseToE1 = e1 != null && hypot(dest.x - e1.x, dest.y - e1.y) < 3.5
+        return if (isEntrance1 || tooCloseToE1) (e2 ?: e1) else (e1 ?: e2)
     }
 
     fun triggerPlan(fromP: IosPlace?, toP: IosPlace?, fitAfter: Boolean = true) {
@@ -3276,6 +3382,11 @@ internal fun IosFloor2NavigatorScreen(
         poiOverridesByCanonicalId = byCanonical
 
         // 1. Rebuild search index cleanly from pristine baseline + live overrides
+        val overriddenCanonicalIds = HashSet<String>(floor2Overrides.size * 2)
+        for (ov in floor2Overrides) {
+            overriddenCanonicalIds.add(ov.poiId)
+            overriddenCanonicalIds.add(MapVenueData.canonicalId(ov.poiId))
+        }
         val suppressedMetas = floor2Overrides.mapNotNull { ov ->
             MapVenueData.poiMetaById(MapVenueData.canonicalId(ov.poiId))
         }
@@ -3296,10 +3407,11 @@ internal fun IosFloor2NavigatorScreen(
         val rebuiltSearch = ArrayList<IosSearchItem>(s.pristineSearchItems.size + floor2Overrides.size)
         for (item in s.pristineSearchItems) {
             val itemNorm = normSearch(item.title)
-            val replaced = item.rank > 0 && (
-                itemNorm in suppressedNorms ||
+            val replaced = item.rank > 0 && when {
+                item.poiId != null -> item.poiId in overriddenCanonicalIds
+                else -> itemNorm in suppressedNorms ||
                     suppressedMetas.any { m -> hypot(item.x - m.absX, item.y - m.absY) < 2.2 }
-                )
+            }
             if (!replaced) rebuiltSearch.add(item)
         }
         for (ov in floor2Overrides) {
@@ -3308,7 +3420,8 @@ internal fun IosFloor2NavigatorScreen(
             val ay = ov.y + cy
             val title = overrideDisplayTitle(ov)
             val sub = overrideSubtitle(ov)
-            val zone = MapVenueData.zoneById(MapVenueData.canonicalId(ov.poiId))
+            val canonicalOvId = MapVenueData.canonicalId(ov.poiId)
+            val zone = MapVenueData.zoneById(canonicalOvId)
             val catHint = when (ov.category) {
                 "hall" -> "зал конференц"
                 "booth", "stand" -> "стенд выставка"
@@ -3341,6 +3454,7 @@ internal fun IosFloor2NavigatorScreen(
                     y = ay,
                     cat = searchCatForOverride(ovCopy),
                     service = false,
+                    poiId = canonicalOvId,
                 ) {
                     placeFromOverride(s, ovCopy, cx, cy)
                         ?: IosPlace("room", title, sub, FLOOR_2, ax, ay, emptyList())
@@ -3361,9 +3475,31 @@ internal fun IosFloor2NavigatorScreen(
         val updatedLabels = ArrayList<IosMapLabel>(s.geom.pristineLabels.size + customOverrides.size)
         val matchedBaseIds = HashSet<String>()
         for (orig in s.geom.pristineLabels) {
-            val match = overriddenByBase.values.firstOrNull { (meta, _) ->
+            // Identify the exact canonical POI that owns this pristine label (disambiguating
+            // colocated POIs like entrance-1 vs registration by label text and priority) before
+            // applying any override so overriding registration never corrupts "Вход № 1".
+            val nearbyMetas = MapVenueData.allPoiMeta.filter { meta ->
                 hypot((orig.x - meta.localX).toDouble(), (orig.y - meta.localY).toDouble()) < 0.6
             }
+            val ownerMeta = when {
+                nearbyMetas.isEmpty() -> null
+                nearbyMetas.size == 1 -> nearbyMetas.first()
+                else -> {
+                    val origNorm = normSearch(orig.text)
+                    nearbyMetas.firstOrNull { meta ->
+                        val z = MapVenueData.zoneById(meta.id)
+                        val candidates = buildList {
+                            add(normSearch(meta.shortName))
+                            if (z != null) {
+                                add(normSearch(z.name))
+                                z.aliases.forEach { add(normSearch(it)) }
+                            }
+                        }.filter { it.isNotEmpty() }
+                        candidates.any { c -> origNorm == c || origNorm.contains(c) || c.contains(origNorm) }
+                    } ?: nearbyMetas.maxByOrNull { it.priority }
+                }
+            }
+            val match = ownerMeta?.let { overriddenByBase[it.id] }
             if (match == null) {
                 updatedLabels.add(orig)
                 continue
@@ -3511,20 +3647,23 @@ internal fun IosFloor2NavigatorScreen(
         val roomObj = s.rooms[roomId]
 
         var nearestDist = 7.5
+        var nearestPriority = Int.MIN_VALUE
         var nearestPlace: IosPlace? = null
         for (ov in serverPoiOverrides) {
             if (ov.hidden) continue
             val d = hypot(ov.x + serverCenterX - absX, ov.y + serverCenterY - absY)
-            if (d <= nearestDist) {
+            if (d < nearestDist - 1e-6) {
                 nearestDist = d
+                nearestPriority = Int.MAX_VALUE
                 nearestPlace = placeFromOverride(s, ov)
             }
         }
         for (meta in MapVenueData.allPoiMeta) {
             if (poiOverridesByCanonicalId[meta.id] != null) continue
-            val d = hypot(meta.absX - absX, meta.absY - absY)
-            if (d <= nearestDist) {
+            val d = hypot(meta.visualAbsX - absX, meta.visualAbsY - absY)
+            if (d < nearestDist - 1e-6 || (abs(d - nearestDist) <= 1e-6 && meta.priority > nearestPriority)) {
                 nearestDist = d
+                nearestPriority = meta.priority
                 nearestPlace = placeFromMeta(s, meta.id)
             }
         }
@@ -3620,6 +3759,10 @@ internal fun IosFloor2NavigatorScreen(
         val live = result.config
         if (live != null && gen == syncGeneration) {
             applyServerMapConfig(s, live)
+        } else if (result.notModified && appliedClosureSignature == null && gen == syncGeneration) {
+            IosMapConfigFetcher.loadCached(payload.resolvedApiBaseUrl)?.let { cached ->
+                applyServerMapConfig(s, cached)
+            }
         }
     }
 

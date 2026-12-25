@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,8 +75,10 @@ import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.InterestProfile
 import ru.siriusbiotech.app.data.OwnProfilePatch
+import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.data.initialsOf
-import ru.siriusbiotech.app.data.localizeTaxonomyTag
+import ru.siriusbiotech.app.data.normalizeInterestTag
+import ru.siriusbiotech.app.data.normalizeInterestTags
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.DialogActionButton
 import ru.siriusbiotech.app.design.MssAnimatedProgressBar
@@ -239,7 +243,14 @@ internal fun calculateProfileCompletionPercent(
 
     val explicit = interestProfile?.takeUnless { it.inferredFromMetadata }
     val rawPersona = explicit?.personaRole?.trim()?.lowercase().orEmpty()
-    val normalizedPersona = if (rawPersona == "academia_career") "academia_talent" else rawPersona
+    val normalizedPersona = when (rawPersona) {
+        "pharma" -> "pharma_bd"
+        "startup" -> "biotech_startup"
+        "investor", "vc" -> "investor_vc"
+        "academia_career", "academia", "early_career", "student" -> "academia_talent"
+        "cro", "cdmo" -> "cro_cdmo"
+        else -> rawPersona
+    }
     val personaSel = normalizedPersona.takeIf { it in CANONICAL_RECSYS_PERSONAS }.orEmpty()
     val devStagesSel = explicit?.stageFocus.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
     val seekingSel = explicit?.seekingIntents.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
@@ -271,17 +282,11 @@ internal fun calculateProfileCompletionPercent(
         seekingSel.isEmpty() && offeringSel.isEmpty() -> pct = minOf(pct, 90)
     }
 
-    val localComputed = pct.coerceIn(35, 100)
-    val serverPct = interestProfile?.completionPercent ?: 0
-    if (preferServerScore && serverPct in 35..100) {
-        val guardedServer = when {
-            !hasAnyInterestSignal -> minOf(serverPct, 65)
-            userInterests.isEmpty() -> minOf(serverPct, 90)
-            else -> serverPct
-        }
-        return guardedServer.coerceIn(35, 100)
-    }
-    return localComputed
+    // P1-41: Always use the live formula matching backend `compute_endowed_progress` 1:1
+    // so saving bio/interests never rolls the progress bar back to a stale cached `serverPct`.
+    @Suppress("UNUSED_EXPRESSION")
+    preferServerScore
+    return pct.coerceIn(35, 100)
 }
 
 // ---------------------------------------------------------------------------
@@ -1149,7 +1154,8 @@ fun ProfileScreen(state: AppState) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ProfileMssColors.Canvas),
+            .background(ProfileMssColors.Canvas)
+            .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (profile == null) {
@@ -1175,16 +1181,58 @@ fun ProfileScreen(state: AppState) {
             val scrollState = rememberScrollState()
             val scrolled = scrollState.value > 0
 
-            var fullName by rememberSaveable(profile.id, profile.name) { mutableStateOf(profile.name) }
+            // P1-43: Keep separate givenName & surname fields (preserving 1-/3-word names & patronymic)
+            val initialGiven = remember(profile.id, profile.givenName, profile.surname, profile.name) {
+                if (profile.givenName.isNotBlank() || profile.surname.isNotBlank()) {
+                    profile.givenName
+                } else {
+                    profile.name.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                }
+            }
+            val initialSurname = remember(profile.id, profile.givenName, profile.surname, profile.name) {
+                if (profile.givenName.isNotBlank() || profile.surname.isNotBlank()) {
+                    profile.surname
+                } else {
+                    profile.name.trim().split(Regex("\\s+")).drop(1).joinToString(" ")
+                }
+            }
+
+            var givenName by rememberSaveable(profile.id, initialGiven) { mutableStateOf(initialGiven) }
+            var surname by rememberSaveable(profile.id, initialSurname) { mutableStateOf(initialSurname) }
             var company by rememberSaveable(profile.id, profile.company) { mutableStateOf(profile.company) }
             var position by rememberSaveable(profile.id, profile.position) { mutableStateOf(profile.position) }
             var bio by rememberSaveable(profile.id, profile.bio) { mutableStateOf(profile.bio) }
-            var contacts by rememberSaveable(profile.id, profile.phone) { mutableStateOf(profile.phone) }
-            var interests by rememberSaveable(profile.id, profile.interests) { mutableStateOf(profile.interests) }
-
-            val pickPhoto = rememberPhotoPicker { picked ->
-                if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
+            var contacts by rememberSaveable(profile.id, profile.phone) { mutableStateOf(profile.phone.take(40)) }
+            var interests by rememberSaveable(profile.id) {
+                mutableStateOf(normalizeInterestTags(profile.interests, ru = ru))
             }
+            // P1-43: Coalescing save queue so rapid consecutive tag deletions are never dropped while profileSaving==true
+            var pendingInterestsSave by remember { mutableStateOf<Pair<List<String>, String>?>(null) }
+
+            LaunchedEffect(profile.id, profile.interests, ru) {
+                if (pendingInterestsSave == null && !state.profileSaving) {
+                    interests = normalizeInterestTags(profile.interests, ru = ru)
+                }
+            }
+
+            LaunchedEffect(state.profileSaving, pendingInterestsSave) {
+                val queued = pendingInterestsSave
+                if (!state.profileSaving && queued != null) {
+                    pendingInterestsSave = null
+                    state.saveOwnProfile(
+                        OwnProfilePatch(interests = queued.first),
+                        successMessage = queued.second,
+                    ) {}
+                }
+            }
+
+            // P2-31: Ignore null picker result on cancel (iOS PHPicker) instead of showing false error toast
+            val pickPhoto = rememberPhotoPicker { picked ->
+                if (picked != null) state.uploadAvatar(picked)
+            }
+
+            val displayName = listOf(givenName, surname).filter { it.isNotBlank() }.joinToString(" ")
+                .ifBlank { profile.name }
 
             // Combined user.interests + RecSys profile interests/modalities/therapeuticAreas/seekingIntents/offeringIntents
             val effectiveInterests = remember(interests, state.interestProfile) {
@@ -1203,12 +1251,8 @@ fun ProfileScreen(state: AppState) {
                     !poll.isVoted && status !in setOf("closed", "completed", "pending")
                 }
             }
-            val hasLocalProfileEdits = company.trim() != profile.company.trim() ||
-                position.trim() != profile.position.trim() ||
-                bio.trim() != profile.bio.trim() ||
-                interests != profile.interests
             val completionPercent = calculateProfileCompletionPercent(
-                name = fullName,
+                name = displayName,
                 avatarUrl = profile.avatarUrl,
                 company = company,
                 position = position,
@@ -1218,7 +1262,6 @@ fun ProfileScreen(state: AppState) {
                 interests = effectiveInterests,
                 interestProfile = state.interestProfile,
                 rawProfileInterests = interests,
-                preferServerScore = !hasLocalProfileEdits,
             )
 
             // Authentic MSS TopBar: "← Профиль" + edit-all pencil action
@@ -1230,7 +1273,7 @@ fun ProfileScreen(state: AppState) {
                     MssTopBarActionButton(
                         icon = WireIcons.Pencil,
                         contentDescription = if (ru) "Расширенное редактирование" else "Edit details",
-                        onClick = { state.openEditProfile() },
+                        onClick = { if (state.currentRoute != Route.EditProfile) state.openEditProfile() },
                     )
                 },
             )
@@ -1255,7 +1298,7 @@ fun ProfileScreen(state: AppState) {
                     )
 
                     ProfileMssPhotoPicker(
-                        name = fullName.ifBlank { profile.name },
+                        name = displayName,
                         avatarUrl = profile.avatarUrl,
                         loading = state.avatarUploading,
                         ru = ru,
@@ -1265,10 +1308,16 @@ fun ProfileScreen(state: AppState) {
 
                     // Core identity fields (exact MSS 8dp #F6F7F8 filled inputs)
                     ProfileMssField(
-                        label = if (ru) "Имя" else "Name",
-                        value = fullName,
-                        onValueChange = { fullName = it.take(120) },
-                        placeholder = if (ru) "Имя и фамилия" else "Full name",
+                        label = if (ru) "Имя" else "First name",
+                        value = givenName,
+                        onValueChange = { givenName = it.take(60) },
+                        placeholder = if (ru) "Имя" else "First name",
+                    )
+                    ProfileMssField(
+                        label = if (ru) "Фамилия" else "Last name",
+                        value = surname,
+                        onValueChange = { surname = it.take(60) },
+                        placeholder = if (ru) "Фамилия" else "Last name",
                     )
                     ProfileMssField(
                         label = if (ru) "Организация" else "Organization",
@@ -1299,7 +1348,7 @@ fun ProfileScreen(state: AppState) {
                     ProfileMssField(
                         label = if (ru) "Телефон" else "Phone",
                         value = contacts,
-                        onValueChange = { contacts = it.take(64) },
+                        onValueChange = { contacts = it.take(40) },
                         placeholder = "+7 (999) 123-45-67",
                         keyboardType = KeyboardType.Phone,
                     )
@@ -1314,7 +1363,7 @@ fun ProfileScreen(state: AppState) {
                     ProfileMssSoftRow(
                         title = if (ru) "Видимость контактов" else "Contact visibility",
                         value = visibilityLabel(profile.phoneVisibility, ru),
-                        onClick = { state.openContactVisibility() },
+                        onClick = { if (state.currentRoute != Route.ContactVisibility) state.openContactVisibility() },
                     )
 
                     // Interests group — directly feeds completion % and opens MSS tags_selection_view
@@ -1385,15 +1434,16 @@ fun ProfileScreen(state: AppState) {
                                                     .clip(CircleShape)
                                                     .mssMenuViewPress()
                                                     .clickable {
-                                                        val toRemove = item.editableRawTags.toSet()
-                                                        val updated = interests.filterNot { it.trim() in toRemove }
-                                                        interests = updated
-                                                        if (!state.profileSaving) {
-                                                            state.saveOwnProfile(
-                                                                OwnProfilePatch(interests = updated),
-                                                                successMessage = if (ru) "Интересы обновлены" else "Interests updated",
-                                                            ) {}
+                                                        val toRemoveKeys = item.editableRawTags
+                                                            .map { normalizeInterestTag(it, ru = ru).lowercase().replace('ё', 'е') }
+                                                            .toSet() + item.label.lowercase().replace('ё', 'е')
+                                                        val updated = interests.filterNot {
+                                                            normalizeInterestTag(it, ru = ru).lowercase().replace('ё', 'е') in toRemoveKeys
                                                         }
+                                                        interests = updated
+                                                        pendingInterestsSave = updated to (
+                                                            if (ru) "Интересы обновлены" else "Interests updated"
+                                                        )
                                                     },
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -1429,7 +1479,7 @@ fun ProfileScreen(state: AppState) {
                         }
                     }
 
-                    // Summit utility rows
+                    // Summit utility rows (QR badge & Polls stay in Profile; NO Settings inside Profile)
                     ProfileMssSoftRow(
                         title = if (ru) "Интересы для подбора" else "Matching interests",
                         value = if (displayedInterests.isNotEmpty()) {
@@ -1437,11 +1487,11 @@ fun ProfileScreen(state: AppState) {
                         } else {
                             if (ru) "Выбрать" else "Set up"
                         },
-                        onClick = { state.openMicroOnboarding() },
+                        onClick = { if (state.currentRoute != Route.MicroOnboarding) state.openMicroOnboarding() },
                     )
                     ProfileMssSoftRow(
                         title = if (ru) "Мой QR-бейдж" else "My QR badge",
-                        onClick = { state.openQrBadge() },
+                        onClick = { if (state.currentRoute != Route.QrBadge) state.openQrBadge() },
                     )
                     ProfileMssSoftRow(
                         title = if (ru) "Опросы" else "Polls",
@@ -1450,12 +1500,12 @@ fun ProfileScreen(state: AppState) {
                         } else {
                             null
                         },
-                        onClick = { state.openPolls() },
+                        onClick = { if (state.currentRoute != Route.Polls) state.openPolls() },
                     )
                     ProfileMssSoftRow(
                         title = if (ru) "Время для встреч" else "Meeting availability",
                         value = if (ru) "20–22 мая" else "May 20–22",
-                        onClick = { state.openMeetingAvailability() },
+                        onClick = { if (state.currentRoute != Route.MeetingAvailability) state.openMeetingAvailability() },
                     )
 
                     Spacer(Modifier.height(4.dp))
@@ -1491,23 +1541,24 @@ fun ProfileScreen(state: AppState) {
                     ProfileMssPrimaryButton(
                         text = if (ru) "Сохранить" else "Save",
                         onClick = {
-                            val nameParts = fullName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                            val parsedGiven = nameParts.firstOrNull().orEmpty()
-                            val parsedSurname = nameParts.drop(1).joinToString(" ")
+                            val cleanGiven = givenName.trim()
+                            val cleanSurname = surname.trim()
+                            val nameChanged = cleanGiven != initialGiven.trim() || cleanSurname != initialSurname.trim()
+                            pendingInterestsSave = null
                             state.saveOwnProfile(
                                 OwnProfilePatch(
-                                    givenName = parsedGiven,
-                                    surname = parsedSurname,
+                                    givenName = if (nameChanged) cleanGiven else null,
+                                    surname = if (nameChanged) cleanSurname else null,
                                     company = company.trim(),
                                     position = position.trim(),
                                     bio = bio.trim(),
-                                    phone = contacts.trim(),
-                                    interests = interests,
+                                    phone = contacts.trim().take(40),
+                                    interests = normalizeInterestTags(interests, ru = ru),
                                 ),
                                 successMessage = if (ru) "Профиль сохранён" else "Profile saved",
                             ) {}
                         },
-                        enabled = fullName.isNotBlank() && !state.profileSaving,
+                        enabled = (givenName.isNotBlank() || surname.isNotBlank()) && !state.profileSaving,
                         loading = state.profileSaving,
                         height = 52.dp,
                     )
@@ -1520,18 +1571,12 @@ fun ProfileScreen(state: AppState) {
                     ru = ru,
                     onDismiss = { tagsSelectionOpen = false },
                     onConfirm = { chosen ->
-                        val deduped = chosen
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() }
-                            .distinctBy { localizeTaxonomyTag(it, ru).trim().lowercase() }
+                        val deduped = normalizeInterestTags(chosen, ru = ru)
                         interests = deduped
                         tagsSelectionOpen = false
-                        if (!state.profileSaving) {
-                            state.saveOwnProfile(
-                                OwnProfilePatch(interests = deduped),
-                                successMessage = if (ru) "Интересы сохранены" else "Interests saved",
-                            ) {}
-                        }
+                        pendingInterestsSave = deduped to (
+                            if (ru) "Интересы сохранены" else "Interests saved"
+                        )
                     },
                 )
             }
@@ -1576,6 +1621,7 @@ fun ProfileScreen(state: AppState) {
                     color = ProfileMssColors.Danger,
                     onClick = {
                         confirmLogout = false
+                        resetHomeMenuEntrance()
                         state.logout()
                     },
                 )
@@ -1603,16 +1649,19 @@ private fun buildDisplayedInterestTags(
     editableInterests: List<String>,
     ru: Boolean,
 ): List<DisplayedInterestTag> {
-    val editableSet = editableInterests.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    val editableByKey = editableInterests
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .groupBy { normalizeInterestTag(it, ru = ru).trim().lowercase().replace('ё', 'е') }
     val byKey = linkedMapOf<String, Pair<String, MutableList<String>>>()
     effectiveInterests.forEach { raw ->
         val cleanRaw = raw.trim()
-        val label = localizeTaxonomyTag(cleanRaw, ru).trim()
+        val label = normalizeInterestTag(cleanRaw, ru = ru).trim()
         if (label.isNotBlank()) {
-            val key = label.lowercase()
+            val key = label.lowercase().replace('ё', 'е')
             val entry = byKey.getOrPut(key) { label to mutableListOf() }
-            if (cleanRaw in editableSet) {
-                entry.second.add(cleanRaw)
+            editableByKey[key]?.forEach { editableRaw ->
+                if (editableRaw !in entry.second) entry.second.add(editableRaw)
             }
         }
     }

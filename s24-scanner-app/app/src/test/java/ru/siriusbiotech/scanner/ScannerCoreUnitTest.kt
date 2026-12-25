@@ -1,5 +1,10 @@
 package ru.siriusbiotech.scanner
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -191,6 +196,59 @@ class ScannerCoreUnitTest {
             assertTrue(imgLines[0].endsWith("frames/frame_000001.jpg"))
             assertEquals("", imgLines[1])
         } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sessionJsonlWriter_rapidPauseResumeAndAwaitFlush_preservesValidJsonl() = runBlocking {
+        val tmpDir = Files.createTempDirectory("s24_jsonl_writer_test").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val writer = SessionJsonlWriter()
+        try {
+            writer.start(scope)
+            val imuFile = File(tmpDir, "imu_mag_baro.jsonl")
+            val wifiFile = File(tmpDir, "wifi_scans.jsonl")
+            val epoch = writer.openSession(imuFile, wifiFile)
+
+            var expectedImu = 0
+            var expectedWifi = 0
+            // Simulate 40 rapid pause/resume cycles (< 5ms apart) with heavy concurrent enqueueing
+            for (cycle in 0 until 40) {
+                for (i in 0 until 50) {
+                    val seq = expectedImu
+                    val line = """{"t_ns":${1_000_000L + seq},"s":"acc","acc":3,"v":[0.1,0.2,9.8],"seq":$seq}"""
+                    assertTrue(writer.enqueueImu(epoch, line))
+                    expectedImu++
+                }
+                val wifiSeq = expectedWifi
+                assertTrue(writer.enqueueWifi(epoch, """{"type":"wifi_scan","seq":$wifiSeq,"aps":[]}"""))
+                expectedWifi++
+
+                assertTrue(writer.pause())
+                val resumedEpoch = writer.resume()
+                assertEquals(epoch, resumedEpoch)
+            }
+
+            writer.pause()
+            writer.awaitFlush()
+
+            val imuLines = imuFile.readLines().filter { it.isNotBlank() }
+            val wifiLines = wifiFile.readLines().filter { it.isNotBlank() }
+            assertEquals("All IMU lines must be flushed without drops", expectedImu, imuLines.size)
+            assertEquals("All Wi-Fi lines must be flushed without drops", expectedWifi, wifiLines.size)
+
+            imuLines.forEachIndexed { idx, ln ->
+                val obj = JSONObject(ln)
+                assertEquals(idx, obj.getInt("seq"))
+            }
+            wifiLines.forEachIndexed { idx, ln ->
+                val obj = JSONObject(ln)
+                assertEquals(idx, obj.getInt("seq"))
+            }
+        } finally {
+            writer.stop()
+            scope.cancel()
             tmpDir.deleteRecursively()
         }
     }

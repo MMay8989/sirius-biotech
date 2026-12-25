@@ -433,9 +433,10 @@ class Camera3DController {
         val zFar = 4.2f * dist + 420f
         if (pitchDeg < 0.2f) {
             // Exact orthographic matrix at pitch ~ 0° (0.000 px parity with 2D Viewport!)
+            // Tight +/-25 m ortho depth bounds preserve sub-0.01 mm 24-bit depth resolution for 2D strata.
             val halfH = viewportH / (2f * scale)
             val halfW = viewportW / (2f * scale)
-            setOrtho(projMat, -halfW, halfW, -halfH, halfH, zNear, zFar)
+            setOrtho(projMat, -halfW, halfW, -halfH, halfH, dist - 25f, dist + 25f)
         } else {
             setPerspective(projMat, fovYDeg, aspect, zNear, zFar)
         }
@@ -841,7 +842,9 @@ class Map3DGLRenderer(
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDepthMask(false)
 
-        drawArchLayer(sc.islandAoSkirt, vp, extrudeK, pal, clipAabb, photoFade)
+        if (extrudeK >= 0.02f) {
+            drawArchLayer(sc.islandAoSkirt, vp, extrudeK, pal, clipAabb, photoFade)
+        }
         drawEscalatorBelts(vp, extrudeK, pal, timeSec)
         drawGlassLayer(sc.hallGlassWalls, vp, extrudeK, mullionSpacing = 2.4f, alphaScale = 1f)
         val roofRevealScale = if (selectedHallId != null || camera.eyeDistanceM < 65f) 0.22f else 1f
@@ -1507,7 +1510,9 @@ class Map3DGLRenderer(
             out vec4 vColor;
             out float vAo;
             void main() {
-                vec3 p = vec3(aPos.xy, aPos.z * uExtrudeK);
+                // Keep monotonic depth stratification in 2D (extrudeK == 0) so coplanar layers never z-fight
+                float zScale = mix(0.01, 1.0, uExtrudeK);
+                vec3 p = vec3(aPos.xy, aPos.z * zScale);
                 vWorldPos = p;
                 vNorm = aNorm;
                 vColor = aColor;
@@ -1541,7 +1546,7 @@ class Map3DGLRenderer(
 
                 // Crisp architectural top crown rim highlight on sidewalls
                 float isSide = 1.0 - step(0.85, abs(N.z));
-                float unscaledZ = vWorldPos.z / max(uExtrudeK, 0.001);
+                float unscaledZ = vWorldPos.z / mix(0.01, 1.0, uExtrudeK);
                 float topBand = smoothstep(uTopZ - 0.18, uTopZ, unscaledZ);
                 lit += uRimColor * (isSide * topBand * 0.16 * uExtrudeK);
 
@@ -1645,7 +1650,8 @@ class Map3DGLRenderer(
             out float vAcross;
             out float vParam;
             void main() {
-                vec3 p = vec3(aPos.xy, aPos.z * uExtrudeK);
+                float zScale = mix(0.01, 1.0, uExtrudeK);
+                vec3 p = vec3(aPos.xy, aPos.z * zScale);
                 vArcLenM = aUv.x;
                 vAcross = aUv.y;
                 vParam = aParam;
@@ -1850,7 +1856,8 @@ class Map3DGLRenderer(
             layout(location=2) in float aRadius;
             out vec4 vColor;
             void main() {
-                vec3 p = vec3(aPos.xy, aPos.z * uExtrudeK);
+                float zScale = mix(0.01, 1.0, uExtrudeK);
+                vec3 p = vec3(aPos.xy, aPos.z * zScale);
                 vec4 clip = uViewProj * vec4(p, 1.0);
                 gl_Position = clip;
                 float depth = max(0.5, clip.w);

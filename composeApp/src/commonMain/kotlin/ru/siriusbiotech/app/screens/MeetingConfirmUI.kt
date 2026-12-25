@@ -59,7 +59,9 @@ fun MeetingConfirmModal(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     confirmKind: SiriusButtonKind = SiriusButtonKind.Primary,
+    ru: Boolean = true,
 ) {
+    val fallbackAttendeeName = if (ru) "Участник" else "Attendee"
     var errorShakeCount by remember { mutableIntStateOf(0) }
     LaunchedEffect(error) {
         if (!error.isNullOrBlank()) errorShakeCount += 1
@@ -86,14 +88,14 @@ fun MeetingConfirmModal(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MssAvatar(
-                    name = person?.name ?: "Участник",
+                    name = person?.name ?: fallbackAttendeeName,
                     avatarUrl = person?.avatarUrl,
                     size = 44.dp,
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     WireText(
-                        text = person?.name ?: "Участник",
+                        text = person?.name ?: fallbackAttendeeName,
                         size = 15.sp,
                         lineHeight = 20.sp,
                         weight = FontWeight.Medium,
@@ -191,7 +193,7 @@ fun MeetingConfirmModal(
                         )
                         Spacer(Modifier.width(10.dp))
                         WireText(
-                            text = "Пересекается с расписанием",
+                            text = if (ru) "Пересекается с расписанием" else "Overlaps with your schedule",
                             size = 14.sp,
                             lineHeight = 18.sp,
                             weight = FontWeight.Medium,
@@ -212,7 +214,7 @@ fun MeetingConfirmModal(
                     }
                     if (conflicts.size > 4) {
                         WireText(
-                            text = "и ещё ${conflicts.size - 4}",
+                            text = if (ru) "и ещё ${conflicts.size - 4}" else "and ${conflicts.size - 4} more",
                             size = 12.sp,
                             lineHeight = 16.sp,
                             color = SiriusColors.Muted,
@@ -300,22 +302,25 @@ fun BookingCorrectnessModal(
     error: String?,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    customLocation: String? = null,
+    excludeMeetingId: String? = null,
 ) {
     val ru = state.lang != "en"
     val startClock = slotRange.substringBefore('–')
     val endClock = slotRange.substringAfter('–', startClock)
-    val conflicts = remember(date, startClock, endClock, state.sessions, state.meetings, state.profile) {
-        state.scheduleConflictsFor(date, startClock, endClock)
+    val conflicts = remember(date, startClock, endClock, excludeMeetingId, state.sessions, state.meetings, state.profile) {
+        state.scheduleConflictsFor(date, startClock, endClock, excludeMeetingId = excludeMeetingId)
+    }
+    val cleanCustomLocation = customLocation?.trim().orEmpty()
+    val placeLabel = when {
+        cleanCustomLocation.isNotBlank() -> cleanCustomLocation
+        table != null && table > 0 -> if (ru) "Партнёринг, Стол $table" else "Partnering, Table $table"
+        else -> if (ru) "Не выбрано" else "Not selected"
     }
     val details = buildList {
         add((if (ru) "Дата" else "Date") to formatDayMonthYear(date))
         add((if (ru) "Время" else "Time") to slotRange)
-        add(
-            (if (ru) "Место" else "Place") to (
-                table?.let { if (ru) "Партнёринг, Стол $it" else "Partnering, Table $it" }
-                    ?: if (ru) "Не выбрано" else "Not selected"
-                ),
-        )
+        add((if (ru) "Место" else "Place") to placeLabel)
         if (!topic.isNullOrBlank()) add((if (ru) "Тема" else "Subject") to topic)
         if (!message.isNullOrBlank()) add((if (ru) "Сообщение" else "Message") to message)
     }
@@ -330,6 +335,7 @@ fun BookingCorrectnessModal(
         error = error,
         onDismiss = onDismiss,
         onConfirm = onConfirm,
+        ru = ru,
     )
 }
 
@@ -343,9 +349,10 @@ fun AcceptMeetingConfirmModal(
     val me = state.profile?.id.orEmpty()
     val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
     val other = state.people.firstOrNull { it.id == otherId }
+    val meetingDate = meeting.moscowDate
     val conflicts = remember(meeting, state.sessions, state.meetings, state.profile) {
         state.scheduleConflictsFor(
-            date = meeting.startsAt.take(10),
+            date = meetingDate,
             startClock = meeting.startClock,
             endClock = meeting.endClock,
             excludeMeetingId = meeting.id,
@@ -353,8 +360,8 @@ fun AcceptMeetingConfirmModal(
     }
     val details = buildList {
         add((if (ru) "Тема" else "Subject") to meeting.title)
-        add((if (ru) "Дата" else "Date") to formatDayMonthYear(meeting.startsAt.take(10)))
-        add((if (ru) "Время" else "Time") to "${meeting.startClock}–${meeting.endClock} МСК")
+        add((if (ru) "Дата" else "Date") to formatDayMonthYear(meetingDate))
+        add((if (ru) "Время" else "Time") to "${meeting.startClock}–${meeting.endClock} ${if (ru) "МСК" else "MSK"}")
         if (meeting.location.isNotBlank()) add((if (ru) "Место" else "Place") to meeting.location)
         if (meeting.message.isNotBlank()) add((if (ru) "Сообщение" else "Message") to meeting.message)
     }
@@ -372,6 +379,7 @@ fun AcceptMeetingConfirmModal(
             onDismiss()
             state.respondMeeting(meeting.id, "accepted")
         },
+        ru = ru,
     )
 }
 
@@ -385,10 +393,11 @@ fun DeclineMeetingConfirmModal(
     val me = state.profile?.id.orEmpty()
     val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
     val other = state.people.firstOrNull { it.id == otherId }
+    val meetingDate = meeting.moscowDate
     val details = buildList {
         add((if (ru) "Тема" else "Subject") to meeting.title)
-        add((if (ru) "Дата" else "Date") to formatDayMonthYear(meeting.startsAt.take(10)))
-        add((if (ru) "Время" else "Time") to "${meeting.startClock}–${meeting.endClock} МСК")
+        add((if (ru) "Дата" else "Date") to formatDayMonthYear(meetingDate))
+        add((if (ru) "Время" else "Time") to "${meeting.startClock}–${meeting.endClock} ${if (ru) "МСК" else "MSK"}")
     }
     MeetingConfirmModal(
         title = if (ru) "Отказаться от встречи?" else "Reject meeting?",
@@ -405,5 +414,6 @@ fun DeclineMeetingConfirmModal(
             onDismiss()
             state.respondMeeting(meeting.id, "declined")
         },
+        ru = ru,
     )
 }

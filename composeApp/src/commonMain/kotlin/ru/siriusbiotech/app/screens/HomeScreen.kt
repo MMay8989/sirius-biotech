@@ -31,11 +31,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -43,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,8 +57,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -66,6 +64,7 @@ import kotlinx.coroutines.delay
 import ru.siriusbiotech.app.MssMenuLogo
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.MapVenueData
+import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssBottomSheet
 import ru.siriusbiotech.app.design.MssDivider
@@ -92,9 +91,13 @@ private val MENU_HEADER_LOGO_WIDTH = 220.dp
 private val MENU_HEADER_LOGO_COMPACT_WIDTH = 196.dp
 private val MENU_HEADER_LOGO_MAX_HEIGHT = 120.dp
 
-// Ensures the subtle spring-from-right entrance plays once per session mount
-// and never flashes tiles invisible when popping back from sections.
-private var homeMenuEntrancePlayed = false
+// Ensures the subtle spring-from-right entrance plays once per authenticated/guest session
+// and resets cleanly on logout from any screen (Home, Profile, Delete Account, 401 expiry).
+private var homeMenuEntranceSessionKey: String? = null
+
+internal fun resetHomeMenuEntrance() {
+    homeMenuEntranceSessionKey = null
+}
 
 private data class MssMenuItem(
     val id: String,
@@ -104,38 +107,6 @@ private data class MssMenuItem(
     val badgeCount: Int = 0,
     val onClick: () -> Unit,
 )
-
-/**
- * Exact 3-column adaptation of MSS `com.eventicious.menu.n` (`GridCells`):
- * caps every tile at exact `110.dp` width and centers the 3-column block
- * horizontally via `Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)`,
- * while gracefully shrinking on ultra-narrow viewports (`< 354.dp`) so the
- * 3-column grid never overflows or drops to 2 columns.
- */
-private class MssThreeColumnGridCells(
-    private val maxTileWidth: Dp = MENU_TILE_MAX_WIDTH,
-    private val minSideMargin: Dp = 8.dp,
-) : GridCells {
-    override fun Density.calculateCrossAxisCellSizes(
-        availableSize: Int,
-        spacing: Int,
-    ): List<Int> {
-        val sidePx = minSideMargin.roundToPx() * 2
-        val usable = (availableSize - sidePx).coerceAtLeast(0)
-        val maxTilePx = maxTileWidth.roundToPx()
-        val computedTilePx = ((usable - spacing * (MENU_GRID_COLUMNS - 1)) / MENU_GRID_COLUMNS)
-            .coerceAtLeast(1)
-        val tilePx = minOf(maxTilePx, computedTilePx)
-        return List(MENU_GRID_COLUMNS) { tilePx }
-    }
-
-    override fun equals(other: Any?): Boolean =
-        other is MssThreeColumnGridCells &&
-            maxTileWidth == other.maxTileWidth &&
-            minSideMargin == other.minSideMargin
-
-    override fun hashCode(): Int = 31 * maxTileWidth.hashCode() + minSideMargin.hashCode()
-}
 
 /**
  * Authentic Moscow Startup Summit (MSS / Eventicious) root Menu screen
@@ -164,22 +135,33 @@ fun HomeScreen(state: AppState) {
 
     var confirmLogout by remember { mutableStateOf(false) }
 
-    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
     val scrolled by remember {
         derivedStateOf {
-            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
         }
     }
 
-    val shouldAnimateOnThisMount = remember { !homeMenuEntrancePlayed }
-    val animatedTileIds = remember { mutableSetOf<String>() }
-    var mountWindowOpen by remember { mutableStateOf(shouldAnimateOnThisMount) }
+    val sessionKey = if (state.isGuest) "guest" else state.profile?.id.orEmpty().ifBlank { "signed_in" }
+    val shouldAnimateOnThisMount = remember(sessionKey) { homeMenuEntranceSessionKey != sessionKey }
+    val animatedTileIds = remember(sessionKey) { mutableSetOf<String>() }
+    var mountWindowOpen by remember(sessionKey) { mutableStateOf(shouldAnimateOnThisMount) }
 
-    LaunchedEffect(shouldAnimateOnThisMount) {
+    LaunchedEffect(sessionKey, shouldAnimateOnThisMount) {
         if (shouldAnimateOnThisMount) {
             delay(1350L)
-            homeMenuEntrancePlayed = true
+            homeMenuEntranceSessionKey = sessionKey
             mountWindowOpen = false
+        }
+    }
+
+    // P2-32: Refresh imminent Floor-2 route banner every minute so ended events disappear
+    // and countdown labels ("Через X мин" / "Идёт сейчас") stay accurate without navigating away.
+    var minuteTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            minuteTick += 1
         }
     }
 
@@ -194,6 +176,9 @@ fun HomeScreen(state: AppState) {
     )
 
     val nextFloor2Route = remember(
+        state.forumClosed,
+        state.lang,
+        minuteTick,
         state.sessions,
         state.favorites,
         state.meetings,
@@ -202,9 +187,13 @@ fun HomeScreen(state: AppState) {
         state.partners,
         state.profile,
     ) {
-        val suggestions = state.upcomingRouteSuggestions()
-        suggestions.firstOrNull { MapVenueData.poiMetaById(it.poiId) != null }
-            ?: suggestions.firstOrNull()
+        if (state.forumClosed) {
+            null
+        } else {
+            val suggestions = state.upcomingRouteSuggestions()
+            suggestions.firstOrNull { MapVenueData.poiMetaById(it.poiId) != null }
+                ?: suggestions.firstOrNull()
+        }
     }
 
     // Minimalist MSS mainItems: show «Моя программа» only if user actually has favorited/enrolled
@@ -269,7 +258,7 @@ fun HomeScreen(state: AppState) {
                 id = "news",
                 label = if (ru) "Новости" else "News",
                 icon = WireIcons.News,
-                onClick = { state.openNewsFeed() },
+                onClick = { if (state.currentRoute != Route.NewsFeed) state.openNewsFeed() },
             ),
         )
         add(
@@ -277,7 +266,7 @@ fun HomeScreen(state: AppState) {
                 id = "partners",
                 label = if (ru) "Партнёры" else "Partners",
                 icon = WireIcons.Hand,
-                onClick = { state.openPartners() },
+                onClick = { if (state.currentRoute != Route.Partners) state.openPartners() },
             ),
         )
     }
@@ -288,7 +277,7 @@ fun HomeScreen(state: AppState) {
             id = "profile",
             label = if (ru) "Профиль" else "Profile",
             icon = WireIcons.Profile,
-            onClick = { state.openProfile() },
+            onClick = { if (state.currentRoute != Route.Profile) state.openProfile() },
         ),
         MssMenuItem(
             id = "auth_action",
@@ -300,7 +289,7 @@ fun HomeScreen(state: AppState) {
             icon = WireIcons.Exit,
             onClick = {
                 if (state.isGuest) {
-                    homeMenuEntrancePlayed = false
+                    resetHomeMenuEntrance()
                     state.openGuestLogin()
                 } else {
                     confirmLogout = true
@@ -309,7 +298,8 @@ fun HomeScreen(state: AppState) {
         ),
     )
 
-    val gridCells = remember { MssThreeColumnGridCells() }
+    val mainRows = remember(mainItems) { mainItems.chunked(MENU_GRID_COLUMNS) }
+    val systemRows = remember(systemItems) { systemItems.chunked(MENU_GRID_COLUMNS) }
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(
@@ -331,15 +321,19 @@ fun HomeScreen(state: AppState) {
         ) {
             val compact = maxWidth < 340.dp
             val logoWidth = if (compact) MENU_HEADER_LOGO_COMPACT_WIDTH else MENU_HEADER_LOGO_WIDTH
+            val sideMargin = 8.dp
+            val usableWidth = (maxWidth - sideMargin * 2).coerceAtLeast(1.dp)
+            val computedTileWidth = ((usableWidth - MENU_GRID_SPACING * (MENU_GRID_COLUMNS - 1)) / MENU_GRID_COLUMNS)
+                .coerceAtLeast(1.dp)
+            val tileWidth = minOf(MENU_TILE_MAX_WIDTH, computedTileWidth)
 
             SwipeRefreshBox(
                 refreshing = state.refreshing,
                 onRefresh = { state.refreshAll() },
                 modifier = Modifier.fillMaxSize(),
             ) {
-                LazyVerticalGrid(
-                    columns = gridCells,
-                    state = gridState,
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         top = AppSpacing.actionBarSize,
@@ -349,16 +343,12 @@ fun HomeScreen(state: AppState) {
                         space = MENU_GRID_SPACING,
                         alignment = Alignment.CenterVertically,
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(
-                        space = MENU_GRID_SPACING,
-                        alignment = Alignment.CenterHorizontally,
-                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // 1. Centered MSS header logo (menu_logo_2027, 220dp banner width)
                     item(
                         key = "header",
                         contentType = "header",
-                        span = { GridItemSpan(maxLineSpan) },
                     ) {
                         Box(
                             modifier = Modifier
@@ -373,32 +363,45 @@ fun HomeScreen(state: AppState) {
                         }
                     }
 
-                    // 2. Primary 3-column MSS open icon grid
+                    // 2. Primary 3-column MSS open icon grid with centered incomplete rows
                     itemsIndexed(
-                        items = mainItems,
-                        key = { _, item -> item.id },
-                        contentType = { _, _ -> "menu_tile" },
-                    ) { index, item ->
-                        val waveIndex = (index / MENU_GRID_COLUMNS) + (index % MENU_GRID_COLUMNS)
-                        val animateEntrance = remember(item.id) {
-                            mountWindowOpen && animatedTileIds.add(item.id)
+                        items = mainRows,
+                        key = { rowIdx, row -> "main_row_${rowIdx}_${row.joinToString("_") { it.id }}" },
+                        contentType = { _, _ -> "menu_row" },
+                    ) { rowIdx, rowItems ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = sideMargin),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                space = MENU_GRID_SPACING,
+                                alignment = Alignment.CenterHorizontally,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            rowItems.forEachIndexed { colIdx, item ->
+                                val waveIndex = rowIdx + colIdx
+                                val animateEntrance = remember(sessionKey, item.id) {
+                                    mountWindowOpen && animatedTileIds.add(item.id)
+                                }
+                                MssMenuGridTile(
+                                    item = item,
+                                    inkColor = inkColor,
+                                    badgeColor = badgeRed,
+                                    badgeHaloColor = badgeHalo,
+                                    badgeOutlineColor = badgeOutline,
+                                    entranceIndex = waveIndex,
+                                    animateEntrance = animateEntrance,
+                                    modifier = Modifier.width(tileWidth),
+                                )
+                            }
                         }
-                        MssMenuGridTile(
-                            item = item,
-                            inkColor = inkColor,
-                            badgeColor = badgeRed,
-                            badgeHaloColor = badgeHalo,
-                            badgeOutlineColor = badgeOutline,
-                            entranceIndex = waveIndex,
-                            animateEntrance = animateEntrance,
-                        )
                     }
 
                     // 3. Exact MSS hairline divider (16dp horizontal inset, 20% foreground ink)
                     item(
                         key = "divider",
                         contentType = "divider",
-                        span = { GridItemSpan(maxLineSpan) },
                     ) {
                         MssDivider(
                             color = dividerColor,
@@ -406,25 +409,39 @@ fun HomeScreen(state: AppState) {
                         )
                     }
 
-                    // 4. Secondary system row (Profile | Exit / Sign in)
+                    // 4. Secondary system row centered horizontally (Profile | Exit / Sign in)
                     itemsIndexed(
-                        items = systemItems,
-                        key = { _, item -> item.id },
-                        contentType = { _, _ -> "menu_tile" },
-                    ) { index, item ->
-                        val waveIndex = MENU_GRID_COLUMNS + index
-                        val animateEntrance = remember(item.id) {
-                            mountWindowOpen && animatedTileIds.add(item.id)
+                        items = systemRows,
+                        key = { rowIdx, row -> "sys_row_${rowIdx}_${row.joinToString("_") { it.id }}" },
+                        contentType = { _, _ -> "menu_row" },
+                    ) { rowIdx, rowItems ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = sideMargin),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                space = MENU_GRID_SPACING,
+                                alignment = Alignment.CenterHorizontally,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            rowItems.forEachIndexed { colIdx, item ->
+                                val waveIndex = mainRows.size + rowIdx + colIdx
+                                val animateEntrance = remember(sessionKey, item.id) {
+                                    mountWindowOpen && animatedTileIds.add(item.id)
+                                }
+                                MssMenuGridTile(
+                                    item = item,
+                                    inkColor = inkColor,
+                                    badgeColor = badgeRed,
+                                    badgeHaloColor = badgeHalo,
+                                    badgeOutlineColor = badgeOutline,
+                                    entranceIndex = waveIndex,
+                                    animateEntrance = animateEntrance,
+                                    modifier = Modifier.width(tileWidth),
+                                )
+                            }
                         }
-                        MssMenuGridTile(
-                            item = item,
-                            inkColor = inkColor,
-                            badgeColor = badgeRed,
-                            badgeHaloColor = badgeHalo,
-                            badgeOutlineColor = badgeOutline,
-                            entranceIndex = waveIndex,
-                            animateEntrance = animateEntrance,
-                        )
                     }
 
                     // 5. ONLY ONE slim MSS-native Floor-2 route banner when user has an upcoming session/meeting
@@ -432,7 +449,6 @@ fun HomeScreen(state: AppState) {
                         item(
                             key = "floor2_route_banner",
                             contentType = "route_banner",
-                            span = { GridItemSpan(maxLineSpan) },
                         ) {
                             Box(
                                 modifier = Modifier
@@ -467,7 +483,7 @@ fun HomeScreen(state: AppState) {
                 canvasColor = canvasColor,
                 inkColor = inkColor,
                 settingsContentDescription = if (ru) "Настройки" else "Settings",
-                onSettingsClick = { state.openSettings() },
+                onSettingsClick = { if (state.currentRoute != Route.Settings) state.openSettings() },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .zIndex(2f),
@@ -514,7 +530,7 @@ fun HomeScreen(state: AppState) {
                 text = if (ru) "Выйти" else "Sign out",
                 onClick = {
                     confirmLogout = false
-                    homeMenuEntrancePlayed = false
+                    resetHomeMenuEntrance()
                     state.logout()
                 },
                 kind = SiriusButtonKind.Primary,

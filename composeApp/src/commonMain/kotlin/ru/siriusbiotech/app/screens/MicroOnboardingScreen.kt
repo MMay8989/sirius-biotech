@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAnimatedProgressBar
 import ru.siriusbiotech.app.design.MssDivider
@@ -163,11 +164,11 @@ private fun personaTagDotColor(persona: OnboardingPersonaOption): Color = when (
 
 private fun topicTagDotColor(id: String): Color = when (id) {
     "small_molecules" -> MssTagPrimaryBlue
-    "biologics_adc" -> MssTagPurple
-    "cell_gene" -> MssTagGreen
-    "rna_lnp" -> MssTagCyan
-    "diagnostics_ai" -> MssTagAzure
-    "gmp_cdmo" -> MssTagLime
+    "biologics_mab_adc", "biologics_adc" -> MssTagPurple
+    "cell_gene_therapy", "cell_gene" -> MssTagGreen
+    "rna_mrna_lnp", "rna_lnp" -> MssTagCyan
+    "diagnostics_ai_bio", "diagnostics_ai" -> MssTagAzure
+    "gmp_cdmo_analytical", "gmp_cdmo" -> MssTagLime
     "oncology" -> MssTagCoral
     "immunology" -> MssTagPrimaryBlue
     "cns_neuro" -> MssTagPurple
@@ -177,46 +178,48 @@ private fun topicTagDotColor(id: String): Color = when (id) {
     else -> MssTagPrimaryBlue
 }
 
+// Canonical backend RecSys intent keys (`recsys_engine.py`: INTENT_LABELS_RU & DIRECTIONAL_COMPAT)
 private fun intentsForPersona(persona: OnboardingPersonaOption): List<OnboardingChipOption> = when (persona) {
     OnboardingPersonaOption.PHARMA_BD -> listOf(
         OnboardingChipOption("in_licensing", "Лицензирование разработок", "In-licensing & assets"),
         OnboardingChipOption("co_development", "Совместная разработка", "Co-development"),
-        OnboardingChipOption("seek_cro_cdmo", "Поиск подрядчиков (R&D)", "Find CRO / CDMO"),
+        OnboardingChipOption("outsource_cro_cdmo", "Поиск подрядчиков (R&D)", "Find CRO / CDMO"),
         OnboardingChipOption("hiring", "Поиск специалистов (HR)", "Talent scouting"),
     )
     OnboardingPersonaOption.BIOTECH_STARTUP -> listOf(
-        OnboardingChipOption("out_licensing", "Фарм-партнёрство", "Pharma partner"),
-        OnboardingChipOption("seek_investment", "Привлечение инвестиций", "Fundraising"),
-        OnboardingChipOption("seek_cro_cdmo", "Поиск подрядчиков (R&D)", "Find CRO / CDMO"),
+        OnboardingChipOption("out_licensing", "Партнёрство с фармой", "Pharma partner"),
+        OnboardingChipOption("fundraising", "Привлечение инвестиций", "Fundraising"),
+        OnboardingChipOption("outsource_cro_cdmo", "Поиск подрядчиков (R&D)", "Find CRO / CDMO"),
         OnboardingChipOption("hiring", "Поиск команды (HR)", "R&D hiring"),
     )
     OnboardingPersonaOption.INVESTOR_VC -> listOf(
-        OnboardingChipOption("provide_investment_early", "Ранние стадии проектов", "Early stage (Seed – A)"),
-        OnboardingChipOption("provide_investment_late", "Поздние стадии проектов", "Late stage (Series B+)"),
-        OnboardingChipOption("co_development", "Соинвестиции", "Co-investment"),
-        OnboardingChipOption("tech_transfer_ip", "Трансфер технологий", "Tech transfer"),
+        OnboardingChipOption("deal_flow", "Инвестиции и поиск проектов", "Deal flow & investing"),
+        OnboardingChipOption("co_development", "Соинвестиции и R&D", "Co-investment & R&D"),
+        OnboardingChipOption("ip_licensing", "Трансфер технологий", "Tech transfer & IP"),
+        OnboardingChipOption("pilot_partner", "Пилотные внедрения", "Pilot partnerships"),
     )
     OnboardingPersonaOption.ACADEMIA_CAREER -> listOf(
-        OnboardingChipOption("tech_transfer_ip", "Коммерциализация и патенты", "Tech transfer & IP"),
-        OnboardingChipOption("co_development", "Гранты и R&D-проекты", "Grants & lab R&D"),
-        OnboardingChipOption("seek_job_internship", "Работа или стажировка (HR)", "Job or internship"),
-        OnboardingChipOption("mentorship", "Наставничество", "Mentorship"),
+        OnboardingChipOption("ip_licensing", "Коммерциализация и патенты", "Tech transfer & IP"),
+        OnboardingChipOption("rd_collaboration", "Научная коллаборация", "R&D collaboration"),
+        OnboardingChipOption("job_mentorship", "Работа, стажировка и менторство", "Job, internship & mentorship"),
+        OnboardingChipOption("sponsored_research", "Заказное R&D и гранты", "Sponsored R&D & grants"),
     )
     OnboardingPersonaOption.CRO_CDMO -> listOf(
-        OnboardingChipOption("offer_cro_preclinical", "Доклиника и клинические исследования", "Preclinical & clinical CRO"),
-        OnboardingChipOption("offer_cdmo_gmp", "Контрактное производство", "Contract manufacturing"),
-        OnboardingChipOption("offer_cro_cdmo", "Поиск заказчиков", "Find sponsors"),
-        OnboardingChipOption("co_development", "Совместные пилоты", "Joint pilots"),
+        OnboardingChipOption("contract_services", "Контрактные R&D и производство", "Contract R&D & manufacturing"),
+        OnboardingChipOption("co_development", "Совместные пилоты и R&D", "Joint pilots & R&D"),
+        OnboardingChipOption("pilot_deployment", "Пилотное внедрение", "Pilot deployment"),
+        OnboardingChipOption("hiring", "Поиск специалистов (HR)", "Hiring & internships"),
     )
 }
 
+// Canonical backend RecSys development stage keys (`recsys_engine.py`: DEV_STAGES)
 private fun stagesForPersona(persona: OnboardingPersonaOption): List<OnboardingChipOption> =
     if (persona == OnboardingPersonaOption.ACADEMIA_CAREER) {
         listOf(
-            OnboardingChipOption("student_phd", "Студент / Магистрант", "Student / MSc"),
-            OnboardingChipOption("student_phd_cand", "Аспирант", "PhD Candidate"),
-            OnboardingChipOption("postdoc_junior", "Постдок / Учёный", "Postdoc / Scientist"),
-            OnboardingChipOption("senior_pi", "Руководитель / трансфер технологий", "Lab Lead / Tech Transfer"),
+            OnboardingChipOption("discovery", "Студент / Исследования (R&D)", "Student / Discovery (R&D)"),
+            OnboardingChipOption("preclinical_ind", "Аспирант / Постдок / Доклиника", "PhD / Postdoc / Preclinical"),
+            OnboardingChipOption("phase_1_2", "Учёный / Руководитель лаборатории", "Scientist / Lab Lead"),
+            OnboardingChipOption("phase_3_gmp", "Трансфер технологий и внедрение", "Tech Transfer & Scale-up"),
         )
     } else {
         listOf(
@@ -227,15 +230,17 @@ private fun stagesForPersona(persona: OnboardingPersonaOption): List<OnboardingC
         )
     }
 
+// Canonical backend RecSys modality keys (`recsys_engine.py`: MODALITY_LABELS_RU)
 private val MODALITY_OPTIONS = listOf(
     OnboardingChipOption("small_molecules", "Малые молекулы", "Small molecules"),
-    OnboardingChipOption("biologics_adc", "Биопрепараты и антитела", "Biologics & antibodies"),
-    OnboardingChipOption("cell_gene", "Клеточная и генная терапия", "Cell & gene therapy"),
-    OnboardingChipOption("rna_lnp", "мРНК и доставка (LNP)", "mRNA & delivery"),
-    OnboardingChipOption("diagnostics_ai", "Диагностика и биоинформатика", "Diagnostics & bioinformatics"),
-    OnboardingChipOption("gmp_cdmo", "Фармпроизводство", "Biomanufacturing"),
+    OnboardingChipOption("biologics_mab_adc", "Антитела, ADC и биопрепараты", "Biologics & antibodies"),
+    OnboardingChipOption("cell_gene_therapy", "Генная и клеточная терапия", "Cell & gene therapy"),
+    OnboardingChipOption("rna_mrna_lnp", "мРНК и доставка (LNP)", "mRNA & LNP delivery"),
+    OnboardingChipOption("diagnostics_ai_bio", "Диагностика и биоинформатика", "Diagnostics & bioinformatics"),
+    OnboardingChipOption("gmp_cdmo_analytical", "Доклиника и фармпроизводство", "Preclinical & biomanufacturing"),
 )
 
+// Canonical backend RecSys therapeutic area keys (`recsys_engine.py`: TA_LABELS_RU)
 private val THERAPEUTIC_AREA_OPTIONS = listOf(
     OnboardingChipOption("oncology", "Онкология", "Oncology"),
     OnboardingChipOption("immunology", "Иммунология", "Immunology"),
@@ -244,6 +249,55 @@ private val THERAPEUTIC_AREA_OPTIONS = listOf(
     OnboardingChipOption("metabolic_infectious", "Метаболизм и инфекции", "Metabolic & infectious"),
     OnboardingChipOption("platform_agnostic", "Широкий профиль", "Broad focus"),
 )
+
+private val CANONICAL_TOPIC_IDS: Set<String> =
+    (MODALITY_OPTIONS + THERAPEUTIC_AREA_OPTIONS).map { it.id }.toSet()
+
+private fun canonicalizeMicroIntentId(raw: String, persona: OnboardingPersonaOption): String =
+    when (raw.trim().lowercase()) {
+        "seek_investment", "raise_funding", "vc_funding", "fundraising" -> "fundraising"
+        "provide_investment", "provide_investment_early", "provide_investment_late", "deal_flow" -> "deal_flow"
+        "seek_cro_cdmo", "outsource", "outsource_cro_cdmo" -> "outsource_cro_cdmo"
+        "offer_cro_preclinical", "offer_cdmo_gmp", "offer_cro_cdmo", "contract_services" -> "contract_services"
+        "tech_transfer_ip", "ip_licensing" -> "ip_licensing"
+        "seek_job_internship", "seek_job", "job_mentorship" -> "job_mentorship"
+        "mentorship" -> if (persona == OnboardingPersonaOption.ACADEMIA_CAREER) "job_mentorship" else "mentorship_offer"
+        "offer_hiring", "hiring" -> "hiring"
+        "grants", "rd_grants", "sponsored_research" -> "sponsored_research"
+        "rd_collaboration" -> "rd_collaboration"
+        "in_licensing" -> "in_licensing"
+        "out_licensing" -> "out_licensing"
+        "co_development" -> "co_development"
+        "pilot_partner" -> "pilot_partner"
+        "pilot_deployment" -> "pilot_deployment"
+        else -> raw.trim().lowercase()
+    }
+
+private fun canonicalizeMicroStageId(raw: String): String =
+    when (raw.trim().lowercase()) {
+        "discovery", "student_phd", "student_phd_cand" -> "discovery"
+        "preclinical_ind", "preclinical", "postdoc_junior" -> "preclinical_ind"
+        "phase_1_2", "clinical_early", "senior_pi" -> "phase_1_2"
+        "phase_3_gmp", "phase_3_commercial", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
+        else -> ""
+    }
+
+private fun canonicalizeMicroTopicId(raw: String): String =
+    when (raw.trim().lowercase()) {
+        "small_molecules", "small_molecule" -> "small_molecules"
+        "biologics_mab_adc", "biologics_adc", "biologics" -> "biologics_mab_adc"
+        "cell_gene_therapy", "cell_gene" -> "cell_gene_therapy"
+        "rna_mrna_lnp", "rna_lnp", "rna_mrna" -> "rna_mrna_lnp"
+        "diagnostics_ai_bio", "diagnostics_ai" -> "diagnostics_ai_bio"
+        "gmp_cdmo_analytical", "gmp_cdmo", "gmp_manufacturing" -> "gmp_cdmo_analytical"
+        "oncology" -> "oncology"
+        "immunology" -> "immunology"
+        "cns_neuro", "cns", "neuro" -> "cns_neuro"
+        "rare_orphan", "rare" -> "rare_orphan"
+        "metabolic_infectious", "metabolic", "infectious" -> "metabolic_infectious"
+        "platform_agnostic", "platform" -> "platform_agnostic"
+        else -> ""
+    }
 
 /**
  * 2-tap interest onboarding rebuilt 1:1 on authentic MSS `tags_selection_view.xml`,
@@ -255,6 +309,9 @@ private val THERAPEUTIC_AREA_OPTIONS = listOf(
 fun MicroOnboardingScreen(
     initialLanguage: MicroOnboardingLanguage = MicroOnboardingLanguage.RU,
     preselectedPersona: OnboardingPersonaOption? = null,
+    preselectedIntents: List<String> = emptyList(),
+    preselectedStage: String? = null,
+    preselectedTopics: List<String> = emptyList(),
     userDisplayName: String = "",
     onComplete: (MicroOnboardingResult) -> Unit,
     onSkip: () -> Unit,
@@ -263,17 +320,43 @@ fun MicroOnboardingScreen(
     var lang by remember(initialLanguage) { mutableStateOf(initialLanguage) }
     var step by remember { mutableIntStateOf(0) }
     var selectedPersona by remember(preselectedPersona) { mutableStateOf(preselectedPersona) }
-    var selectedIntents by remember(preselectedPersona) {
-        mutableStateOf(
-            preselectedPersona?.let { setOf(intentsForPersona(it).first().id) } ?: emptySet(),
-        )
+    var selectedIntents by remember(preselectedPersona, preselectedIntents) {
+        val resolved = preselectedPersona?.let { persona ->
+            val validIds = intentsForPersona(persona).map { it.id }.toSet()
+            val matched = preselectedIntents
+                .map { canonicalizeMicroIntentId(it, persona) }
+                .filter { it in validIds }
+                .distinct()
+                .take(MAX_INTENT_CHIPS)
+                .toSet()
+            matched.ifEmpty { setOf(intentsForPersona(persona).first().id) }
+        } ?: emptySet()
+        mutableStateOf(resolved)
     }
-    var selectedStage by remember(preselectedPersona) {
-        mutableStateOf(preselectedPersona?.let { stagesForPersona(it).first().id })
+    var selectedStage by remember(preselectedPersona, preselectedStage) {
+        val resolved = preselectedPersona?.let { persona ->
+            val validIds = stagesForPersona(persona).map { it.id }.toSet()
+            val canonical = preselectedStage?.let(::canonicalizeMicroStageId).orEmpty()
+            canonical.takeIf { it in validIds } ?: stagesForPersona(persona).first().id
+        }
+        mutableStateOf(resolved)
     }
-    var selectedTopics by remember { mutableStateOf(emptySet<String>()) }
+    var selectedTopics by remember(preselectedTopics) {
+        val resolved = preselectedTopics
+            .map(::canonicalizeMicroTopicId)
+            .filter { it in CANONICAL_TOPIC_IDS }
+            .distinct()
+            .take(MAX_TOPIC_CHIPS)
+            .toSet()
+        mutableStateOf(resolved)
+    }
     var capShakeKey by remember { mutableIntStateOf(0) }
     var contentScrolled by remember { mutableStateOf(false) }
+
+    // P2-29: System Back on step 2 returns cleanly to step 1 instead of dismissing onboarding.
+    PlatformBackHandler(enabled = step > 0) {
+        step = 0
+    }
 
     val ru = lang == MicroOnboardingLanguage.RU
 

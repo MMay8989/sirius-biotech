@@ -1,8 +1,7 @@
 """Hybrid RecSys Engine for Sirius Biotech 2027 (SBS).
 
 Implements the WF4/WF6 architecture cleanly with Python stdlib and optional
-accelerators (numpy, onnxruntime, lightgbm) with zero mandatory external
-weights:
+accelerators (numpy, onnxruntime) with zero mandatory external weights:
   - 3-Axis Biotech Matching Matrix (Persona x Supply<->Demand Hard Gate,
     Development Stage Window Gate, Modality x Therapeutic Area + Asymmetric
     128D INT8 / bilingual semantic fallback)
@@ -20,6 +19,7 @@ weights:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 import math
@@ -46,11 +46,6 @@ try:
 except ImportError:  # pragma: no cover
     Tokenizer = None  # type: ignore
 
-try:
-    import lightgbm as lgb  # type: ignore
-except ImportError:  # pragma: no cover
-    lgb = None  # type: ignore
-
 
 # ---------------------------------------------------------------------------
 # Constants & Controlled Biotech Taxonomy
@@ -59,6 +54,9 @@ except ImportError:  # pragma: no cover
 VECTOR_DIM = 128
 SBSV_MAGIC = b"SBSV"
 SBSV_VERSION = 1
+SBSV_HEADER_FORMAT = "<4sHHI"
+SBSV_RECORD_HEADER_FORMAT = "<BB"
+FALLBACK_MODEL_VERSION = "fallback-v1"
 
 _MODELS_DIR = Path(__file__).resolve().parent / "models"
 DEFAULT_TAXONOMY_CHIPS_PATH = _MODELS_DIR / "taxonomy_chips_128d.bin"
@@ -147,6 +145,337 @@ TA_LABELS_RU: dict[str, str] = {
     "metabolic_infectious": "Метаболические и инфекционные болезни",
     "platform_agnostic": "Платформенные технологии",
 }
+
+# ---------------------------------------------------------------------------
+# Taxonomy & Client-Alias Canonicalization (P0-09)
+# ---------------------------------------------------------------------------
+
+PERSONA_ALIASES: dict[str, str] = {
+    "pharma_bd": "pharma_bd",
+    "pharma": "pharma_bd",
+    "biotech_startup": "biotech_startup",
+    "startup": "biotech_startup",
+    "investor_vc": "investor_vc",
+    "investor": "investor_vc",
+    "vc": "investor_vc",
+    "academia_talent": "academia_talent",
+    "academia_career": "academia_talent",
+    "academia": "academia_talent",
+    "early_career": "academia_talent",
+    "student": "academia_talent",
+    "cro_cdmo": "cro_cdmo",
+    "cro": "cro_cdmo",
+    "cdmo": "cro_cdmo",
+}
+
+DEV_STAGE_ALIASES: dict[str, str] = {
+    "discovery": "discovery",
+    "student_phd": "discovery",
+    "student_phd_cand": "discovery",
+    "preclinical_ind": "preclinical_ind",
+    "preclinical": "preclinical_ind",
+    "postdoc_junior": "preclinical_ind",
+    "phase_1_2": "phase_1_2",
+    "clinical_early": "phase_1_2",
+    "senior_pi": "phase_1_2",
+    "phase_3_gmp": "phase_3_gmp",
+    "phase_3_commercial": "phase_3_gmp",
+    "clinical_late": "phase_3_gmp",
+    "commercial": "phase_3_gmp",
+    "gmp": "phase_3_gmp",
+}
+
+MODALITY_ALIASES: dict[str, str] = {
+    "small_molecules": "small_molecules",
+    "small_molecule": "small_molecules",
+    "biologics_mab_adc": "biologics_mab_adc",
+    "biologics_adc": "biologics_mab_adc",
+    "biologics": "biologics_mab_adc",
+    "cell_gene_therapy": "cell_gene_therapy",
+    "cell_gene": "cell_gene_therapy",
+    "rna_mrna_lnp": "rna_mrna_lnp",
+    "rna_lnp": "rna_mrna_lnp",
+    "rna_mrna": "rna_mrna_lnp",
+    "diagnostics_ai_bio": "diagnostics_ai_bio",
+    "diagnostics_ai": "diagnostics_ai_bio",
+    "gmp_cdmo_analytical": "gmp_cdmo_analytical",
+    "gmp_cdmo": "gmp_cdmo_analytical",
+    "gmp_manufacturing": "gmp_cdmo_analytical",
+}
+
+TA_ALIASES: dict[str, str] = {
+    "oncology": "oncology",
+    "immunology": "immunology",
+    "cns_neuro": "cns_neuro",
+    "cns": "cns_neuro",
+    "neuro": "cns_neuro",
+    "rare_orphan": "rare_orphan",
+    "rare": "rare_orphan",
+    "metabolic_infectious": "metabolic_infectious",
+    "metabolic": "metabolic_infectious",
+    "infectious": "metabolic_infectious",
+    "platform_agnostic": "platform_agnostic",
+    "platform": "platform_agnostic",
+}
+
+INTENT_ALIASES: dict[str, str] = {
+    "in_licensing": "in_licensing",
+    "out_licensing": "out_licensing",
+    "deal_flow": "deal_flow",
+    "fundraising": "fundraising",
+    "co_development": "co_development",
+    "pilot_partner": "pilot_partner",
+    "pilot_deployment": "pilot_deployment",
+    "outsource_cro_cdmo": "outsource_cro_cdmo",
+    "contract_services": "contract_services",
+    "hiring": "hiring",
+    "mentorship_offer": "mentorship_offer",
+    "job_mentorship": "job_mentorship",
+    "sponsored_research": "sponsored_research",
+    "ip_licensing": "ip_licensing",
+    "rd_collaboration": "rd_collaboration",
+    # Client MicroOnboardingScreen & mobile aliases
+    "seek_investment": "fundraising",
+    "raise_funding": "fundraising",
+    "vc_funding": "fundraising",
+    "provide_investment": "deal_flow",
+    "provide_investment_early": "deal_flow",
+    "provide_investment_late": "deal_flow",
+    "seek_cro_cdmo": "outsource_cro_cdmo",
+    "outsource": "outsource_cro_cdmo",
+    "offer_cro_preclinical": "contract_services",
+    "offer_cdmo_gmp": "contract_services",
+    "offer_cro_cdmo": "contract_services",
+    "tech_transfer_ip": "ip_licensing",
+    "seek_job_internship": "job_mentorship",
+    "seek_job": "job_mentorship",
+    "job": "job_mentorship",
+    "internship": "job_mentorship",
+    "career": "job_mentorship",
+    "offer_hiring": "hiring",
+    "offer_mentorship": "mentorship_offer",
+    "grants": "sponsored_research",
+    "rd_grants": "sponsored_research",
+    "sponsored_rd": "sponsored_research",
+}
+
+# Bidirectional intents that must be present on both seeking and offering sides
+# when explicitly chosen (e.g. VC deal_flow, CRO contract_services, hiring, mentorship_offer, job_mentorship).
+_DUAL_DIRECTION_INTENTS: frozenset[str] = frozenset({
+    "deal_flow",
+    "contract_services",
+    "hiring",
+    "mentorship_offer",
+    "job_mentorship",
+})
+
+
+def canonicalize_persona(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    return PERSONA_ALIASES.get(s, s if s in PERSONAS else "")
+
+
+def canonicalize_dev_stage(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    return DEV_STAGE_ALIASES.get(s, "")
+
+
+def canonicalize_dev_stages(values: Sequence[Any] | None, *, limit: int = 4) -> list[str]:
+    out: list[str] = []
+    for raw in values or ():
+        c = canonicalize_dev_stage(raw)
+        if c and c not in out:
+            out.append(c)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def canonicalize_modality(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    return MODALITY_ALIASES.get(s.lower(), s)
+
+
+def canonicalize_modalities(values: Sequence[Any] | None, *, limit: int = 5) -> list[str]:
+    out: list[str] = []
+    for raw in values or ():
+        c = canonicalize_modality(raw)
+        if c and c not in out:
+            out.append(c)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def canonicalize_therapeutic_area(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    return TA_ALIASES.get(s.lower(), s)
+
+
+def canonicalize_therapeutic_areas(values: Sequence[Any] | None, *, limit: int = 5) -> list[str]:
+    out: list[str] = []
+    for raw in values or ():
+        c = canonicalize_therapeutic_area(raw)
+        if c and c not in out:
+            out.append(c)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def partition_modalities_and_tas(
+    raw_modalities: Sequence[Any] | None,
+    raw_tas: Sequence[Any] | None,
+    *,
+    mod_limit: int = 5,
+    ta_limit: int = 5,
+) -> tuple[list[str], list[str]]:
+    """Canonicalize & partition modalities vs therapeutic areas (P0-09, P1-22).
+
+    Prevents mobile clients that dump mixed topic/interest lists into `modalities`
+    (e.g. `profile.modalities.ifEmpty { profile.interests }`) from polluting `modalities`
+    with raw TA slugs like `'oncology'` or double-counting completion progress.
+    """
+    mods: list[str] = []
+    tas: list[str] = []
+
+    def _add(dst: list[str], val: str, cap: int) -> None:
+        if val and val not in dst and len(dst) < cap:
+            dst.append(val)
+
+    for raw in raw_modalities or ():
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in TA_ALIASES and low not in MODALITY_ALIASES:
+            _add(tas, TA_ALIASES[low], ta_limit)
+        else:
+            _add(mods, MODALITY_ALIASES.get(low, s), mod_limit)
+
+    for raw in raw_tas or ():
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in MODALITY_ALIASES and low not in TA_ALIASES:
+            _add(mods, MODALITY_ALIASES[low], mod_limit)
+        else:
+            _add(tas, TA_ALIASES.get(low, s), ta_limit)
+
+    return mods[:mod_limit], tas[:ta_limit]
+
+
+def canonicalize_intent(raw: Any, *, persona: str = "") -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low == "mentorship":
+        return "job_mentorship" if canonicalize_persona(persona) == "academia_talent" else "mentorship_offer"
+    if low == "investment":
+        return "deal_flow" if canonicalize_persona(persona) == "investor_vc" else "fundraising"
+    if low in ("pilot", "pilots"):
+        return "pilot_partner" if canonicalize_persona(persona) == "pharma_bd" else "pilot_deployment"
+    return INTENT_ALIASES.get(low, s)
+
+
+def canonicalize_intents(
+    seeking: Sequence[Any] | None,
+    offering: Sequence[Any] | None,
+    *,
+    persona: str = "",
+    limit: int = 10,
+) -> tuple[list[str], list[str]]:
+    """Canonicalize seeking & offering intent lists without dropping any client IDs.
+
+    Ensures dual-role intents like `hiring`, `mentorship_offer`, `deal_flow`,
+    `contract_services`, and `job_mentorship` are routed to their canonical
+    directional slot(s) even when mobile clients emit them only on one side.
+    """
+    p = canonicalize_persona(persona)
+    canon_seek: list[str] = []
+    canon_offer: list[str] = []
+
+    def _add(dst: list[str], val: str) -> None:
+        if val and val not in dst and len(dst) < limit:
+            dst.append(val)
+
+    for raw in seeking or ():
+        c = canonicalize_intent(raw, persona=p)
+        if not c:
+            continue
+        _add(canon_seek, c)
+        if c in _DUAL_DIRECTION_INTENTS:
+            _add(canon_offer, c)
+
+    for raw in offering or ():
+        c = canonicalize_intent(raw, persona=p)
+        if not c:
+            continue
+        _add(canon_offer, c)
+        if c in _DUAL_DIRECTION_INTENTS:
+            _add(canon_seek, c)
+
+    return canon_seek[:limit], canon_offer[:limit]
+
+
+def canonicalize_scrutable_excludes(values: Sequence[Any] | None, *, persona: str = "", limit: int = 30) -> list[str]:
+    p = canonicalize_persona(persona)
+    out: list[str] = []
+    for raw in values or ():
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in MODALITY_ALIASES:
+            c = MODALITY_ALIASES[low]
+        elif low in TA_ALIASES:
+            c = TA_ALIASES[low]
+        elif low in DEV_STAGE_ALIASES:
+            c = DEV_STAGE_ALIASES[low]
+        elif low in INTENT_ALIASES or low in ("mentorship", "investment", "pilot", "pilots"):
+            c = canonicalize_intent(low, persona=p)
+        else:
+            c = s
+        if c and c not in out:
+            out.append(c)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def unpack_vector_entry(entry: Any) -> tuple[bytes, float, str] | None:
+    """Unpack a stored vector tuple `(bytes, scale)` or `(bytes, scale, model_version)`."""
+    if not isinstance(entry, tuple) or len(entry) not in (2, 3):
+        return None
+    raw_b = entry[0]
+    if not isinstance(raw_b, (bytes, bytearray, memoryview)):
+        return None
+    vec_b = bytes(raw_b)
+    if len(vec_b) != VECTOR_DIM:
+        return None
+    try:
+        scale = float(entry[1])
+    except Exception:
+        return None
+    if not math.isfinite(scale):
+        return None
+    mv = str(entry[2] or FALLBACK_MODEL_VERSION) if len(entry) == 3 else FALLBACK_MODEL_VERSION
+    return vec_b, scale, mv
+
+
+def same_vector_space(mv_a: str, mv_b: str) -> bool:
+    """Strictly enforce identical vector space (model_version) before dot_int8 (P0-10)."""
+    return bool(mv_a and mv_b and mv_a == mv_b)
 
 # Controlled vocabulary synonym rules (RU + EN)
 MODALITY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -385,234 +714,234 @@ ROOM_ALIASES_TO_ZONE: dict[str, str] = {
     "постер": "poster-1",
 }
 
-# Canonical 23 Exhibitor Booths 9..31 from MapVenueData.kt
+# Canonical 23 Exhibitor Booths 9..31 synced 1:1 with partners_router.SEED_PARTNERS
 CANONICAL_BOOTHS: tuple[dict[str, Any], ...] = (
     {
-        "id": "stand-9", "booth_number": 9, "map_zone_id": "stand-9",
+        "id": "partner-booth-9", "booth_number": 9, "floor2_place_id": "booth_9", "map_zone_id": "stand-9",
         "name": "ТД ХИММЕД", "org_type": "cro_cdmo",
-        "description": "Поставка лабораторных реагентов, субстанций, аналитического и хроматографического оборудования для R&D и биоаналитики.",
-        "modalities": ["small_molecules", "gmp_cdmo_analytical"],
-        "therapeutic_areas": ["platform_agnostic"],
+        "description": "Крупнейший поставщик химических реактивов, растворителей высокой чистоты, фармсубстанций и аналитического оборудования для R&D и фармацевтических лабораторий.",
+        "modalities": ["small_molecules", "biologics_mab_adc", "gmp_cdmo_analytical"],
+        "therapeutic_areas": ["platform_agnostic", "oncology"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo", "pilot_partner"],
         "dev_stages": ["discovery", "preclinical_ind", "phase_3_gmp"],
     },
     {
-        "id": "stand-10", "booth_number": 10, "map_zone_id": "stand-10",
-        "name": "Епитопе", "org_type": "biotech_startup",
-        "description": "Разработка терапевтических антител, скрининг эпитопов и доклиническая оценка биопрепаратов.",
-        "modalities": ["biologics_mab_adc", "diagnostics_ai_bio"],
-        "therapeutic_areas": ["oncology", "immunology"],
-        "offering_intents": ["out_licensing", "co_development", "contract_services"],
-        "seeking_intents": ["in_licensing", "pilot_partner", "deal_flow"],
-        "dev_stages": ["discovery", "preclinical_ind"],
+        "id": "partner-booth-10", "booth_number": 10, "floor2_place_id": "booth_10", "map_zone_id": "stand-10",
+        "name": "Eminence", "org_type": "cro_cdmo",
+        "description": "Технологические решения для биофармацевтических производств: биореакторы, одноразовые системы, хроматографические линии и инжиниринг чистых помещений.",
+        "modalities": ["biologics_mab_adc", "cell_gene_therapy", "gmp_cdmo_analytical"],
+        "therapeutic_areas": ["platform_agnostic"],
+        "offering_intents": ["contract_services"],
+        "seeking_intents": ["outsource_cro_cdmo", "pilot_partner"],
+        "dev_stages": ["preclinical_ind", "phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-11", "booth_number": 11, "map_zone_id": "stand-11",
+        "id": "partner-booth-11", "booth_number": 11, "floor2_place_id": "booth_11", "map_zone_id": "stand-11",
         "name": "Компания Хеликон", "org_type": "cro_cdmo",
-        "description": "Комплексное оснащение биотехнологических, генетических и молекулярно-биологических лабораторий, реактивы для ПЦР, секвенирования и клеточных культур.",
+        "description": "Комплексное оснащение молекулярно-биологических, генетических и клеточных лабораторий: реагенты, платформы секвенирования и ПЦР, пластик и сервис.",
         "modalities": ["cell_gene_therapy", "rna_mrna_lnp", "diagnostics_ai_bio"],
-        "therapeutic_areas": ["platform_agnostic", "oncology"],
+        "therapeutic_areas": ["oncology", "rare_orphan", "platform_agnostic"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo", "rd_collaboration"],
         "dev_stages": ["discovery", "preclinical_ind", "phase_1_2"],
     },
     {
-        "id": "stand-12", "booth_number": 12, "map_zone_id": "stand-12",
+        "id": "partner-booth-12", "booth_number": 12, "floor2_place_id": "booth_12", "map_zone_id": "stand-12",
         "name": "ДИАЭМ", "org_type": "cro_cdmo",
-        "description": "Биореакторы, клеточная биология, микроскопия, протеомика и аналитическое оборудование для фармы и биотеха.",
-        "modalities": ["cell_gene_therapy", "biologics_mab_adc", "gmp_cdmo_analytical"],
-        "therapeutic_areas": ["platform_agnostic"],
+        "description": "Поставщик научного, лабораторного и биотехнологического оборудования, реагентов и расходных материалов для биофармацевтики и лабораторий контроля качества.",
+        "modalities": ["biologics_mab_adc", "small_molecules", "diagnostics_ai_bio", "gmp_cdmo_analytical"],
+        "therapeutic_areas": ["platform_agnostic", "immunology"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo"],
         "dev_stages": ["discovery", "preclinical_ind", "phase_3_gmp"],
     },
     {
-        "id": "stand-13", "booth_number": 13, "map_zone_id": "stand-13",
-        "name": "BioEngine", "org_type": "cro_cdmo",
-        "description": "Питательные среды для клеточных линий CHO/HEK293, биопроцессинг и масштабирование производства моноклональных антител и вирусных векторов.",
+        "id": "partner-booth-13", "booth_number": 13, "floor2_place_id": "booth_13", "map_zone_id": "stand-13",
+        "name": "BioEngine", "org_type": "biotech_startup",
+        "description": "Разработчик химически определённых бессывороточных питательных сред, добавок и решений для культивирования клеточных линий и производства вирусных векторов.",
         "modalities": ["biologics_mab_adc", "cell_gene_therapy", "gmp_cdmo_analytical"],
-        "therapeutic_areas": ["oncology", "rare_orphan"],
+        "therapeutic_areas": ["oncology", "rare_orphan", "platform_agnostic"],
         "offering_intents": ["contract_services", "co_development"],
         "seeking_intents": ["outsource_cro_cdmo", "pilot_partner"],
         "dev_stages": ["preclinical_ind", "phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-14", "booth_number": 14, "map_zone_id": "stand-14",
+        "id": "partner-booth-14", "booth_number": 14, "floor2_place_id": "booth_14", "map_zone_id": "stand-14",
         "name": "Озон фармацевтика / Мабскейл", "org_type": "pharma_bd",
-        "description": "Биотехнологическое подразделение: разработка и GMP-производство моноклональных антител, биосимиляров и онкологических препаратов, in-licensing и партнёрства.",
-        "modalities": ["biologics_mab_adc", "gmp_cdmo_analytical"],
-        "therapeutic_areas": ["oncology", "immunology"],
+        "description": "Фармацевтическая группа полного цикла и биотехнологическая компания «Мабскейл»: R&D, доклиника, клинические исследования и фармпроизводство моноклональных антител и биосимиляров.",
+        "modalities": ["biologics_mab_adc", "small_molecules", "gmp_cdmo_analytical"],
+        "therapeutic_areas": ["oncology", "immunology", "metabolic_infectious"],
         "offering_intents": ["in_licensing", "co_development", "hiring", "contract_services"],
         "seeking_intents": ["out_licensing", "pilot_deployment", "job_mentorship"],
         "dev_stages": ["preclinical_ind", "phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-15", "booth_number": 15, "map_zone_id": "stand-15",
+        "id": "partner-booth-15", "booth_number": 15, "floor2_place_id": "booth_15", "map_zone_id": "stand-15",
         "name": "Физлабприбор", "org_type": "cro_cdmo",
-        "description": "Аналитическое и физико-химическое оборудование для контроля качества (QC/QA) и валидации лекарственных средств.",
-        "modalities": ["gmp_cdmo_analytical", "small_molecules"],
+        "description": "Поставщик систем стерилизующей фильтрации, хроматографии, тангенциальной фильтрации и микробиологического контроля для фармацевтических площадок.",
+        "modalities": ["biologics_mab_adc", "gmp_cdmo_analytical", "small_molecules"],
         "therapeutic_areas": ["platform_agnostic"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo"],
         "dev_stages": ["preclinical_ind", "phase_3_gmp"],
     },
     {
-        "id": "stand-16", "booth_number": 16, "map_zone_id": "stand-16",
-        "name": "Лакока", "org_type": "cro_cdmo",
-        "description": "Лабораторные решения, очистка биомолекул и технологическое сопровождение биофармацевтических проектов.",
-        "modalities": ["biologics_mab_adc", "gmp_cdmo_analytical"],
+        "id": "partner-booth-16", "booth_number": 16, "floor2_place_id": "booth_16", "map_zone_id": "stand-16",
+        "name": "Лакопа", "org_type": "cro_cdmo",
+        "description": "Инженерные решения для стерильного розлива, первичной упаковки, укупорочных систем и квалификации фармацевтического оборудования.",
+        "modalities": ["gmp_cdmo_analytical", "biologics_mab_adc", "small_molecules"],
         "therapeutic_areas": ["platform_agnostic"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo"],
-        "dev_stages": ["preclinical_ind", "phase_1_2"],
+        "dev_stages": ["preclinical_ind", "phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-17", "booth_number": 17, "map_zone_id": "stand-17",
-        "name": "Артбиолент", "org_type": "cro_cdmo",
-        "description": "Расходные материалы и инженерные решения для биотехнологического и фармацевтического производства.",
-        "modalities": ["gmp_cdmo_analytical", "rna_mrna_lnp"],
-        "therapeutic_areas": ["platform_agnostic"],
-        "offering_intents": ["contract_services"],
-        "seeking_intents": ["outsource_cro_cdmo"],
-        "dev_stages": ["preclinical_ind", "phase_3_gmp"],
+        "id": "partner-booth-17", "booth_number": 17, "floor2_place_id": "booth_17", "map_zone_id": "stand-17",
+        "name": "Артбиолент", "org_type": "biotech_startup",
+        "description": "Биотехнологическая компания в области лентивирусных векторов, клеточной инженерии и платформенных инструментов для создания CAR-T и генной терапии.",
+        "modalities": ["cell_gene_therapy", "rna_mrna_lnp"],
+        "therapeutic_areas": ["oncology", "rare_orphan", "immunology"],
+        "offering_intents": ["out_licensing", "co_development", "contract_services"],
+        "seeking_intents": ["in_licensing", "deal_flow", "pilot_partner"],
+        "dev_stages": ["discovery", "preclinical_ind", "phase_1_2"],
     },
     {
-        "id": "stand-18", "booth_number": 18, "map_zone_id": "stand-18",
+        "id": "partner-booth-18", "booth_number": 18, "floor2_place_id": "booth_18", "map_zone_id": "stand-18",
         "name": "АстраЗенека", "org_type": "pharma_bd",
-        "description": "Международная биофармацевтическая компания: скаутинг и in-licensing инновационных молекул в онкологии, иммунологии, редких и метаболических болезнях, R&D-пилоты и карьерные программы.",
-        "modalities": ["biologics_mab_adc", "small_molecules", "cell_gene_therapy", "diagnostics_ai_bio"],
-        "therapeutic_areas": ["oncology", "immunology", "rare_orphan", "metabolic_infectious"],
+        "description": "Глобальная научно-ориентированная биофармацевтическая компания с фокусом на онкологию, орфанные, кардиометаболические, респираторные и иммунологические заболевания.",
+        "modalities": ["biologics_mab_adc", "small_molecules", "cell_gene_therapy", "rna_mrna_lnp"],
+        "therapeutic_areas": ["oncology", "rare_orphan", "immunology", "metabolic_infectious"],
         "offering_intents": ["in_licensing", "co_development", "pilot_partner", "hiring", "mentorship_offer"],
         "seeking_intents": ["out_licensing", "pilot_deployment", "ip_licensing", "job_mentorship"],
         "dev_stages": ["preclinical_ind", "phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-19", "booth_number": 19, "map_zone_id": "stand-19",
+        "id": "partner-booth-19", "booth_number": 19, "floor2_place_id": "booth_19", "map_zone_id": "stand-19",
         "name": "Генериум", "org_type": "pharma_bd",
-        "description": "Ведущая российская биотехнологическая компания полного цикла: генная терапия, орфанные заболевания, моноклональные антитела, клеточные продукты, стажировки и R&D-партнёрства.",
-        "modalities": ["cell_gene_therapy", "biologics_mab_adc", "diagnostics_ai_bio", "gmp_cdmo_analytical"],
-        "therapeutic_areas": ["rare_orphan", "oncology", "immunology"],
+        "description": "Лидер российской биофармацевтики: полный цикл разработки и фармпроизводства оригинальных биопрепаратов, средств для орфанных заболеваний, клеточной и генной терапии.",
+        "modalities": ["biologics_mab_adc", "cell_gene_therapy", "gmp_cdmo_analytical"],
+        "therapeutic_areas": ["rare_orphan", "oncology", "immunology", "cns_neuro"],
         "offering_intents": ["in_licensing", "co_development", "pilot_partner", "hiring", "mentorship_offer", "sponsored_research"],
         "seeking_intents": ["out_licensing", "pilot_deployment", "ip_licensing", "job_mentorship"],
         "dev_stages": ["preclinical_ind", "phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-20", "booth_number": 20, "map_zone_id": "stand-20",
-        "name": "Биолаф", "org_type": "cro_cdmo",
-        "description": "Биоаналитические сервисы, клеточные тест-системы и расходные материалы для доклинических исследований.",
-        "modalities": ["diagnostics_ai_bio", "gmp_cdmo_analytical"],
-        "therapeutic_areas": ["oncology", "immunology"],
+        "id": "partner-booth-20", "booth_number": 20, "floor2_place_id": "booth_20", "map_zone_id": "stand-20",
+        "name": "Биолайн", "org_type": "cro_cdmo",
+        "description": "Поставщик аналитического, клеточного и диагностического оборудования: проточная цитометрия, секвенирование, автоматизация пробоподготовки и реагентика.",
+        "modalities": ["diagnostics_ai_bio", "cell_gene_therapy", "biologics_mab_adc"],
+        "therapeutic_areas": ["oncology", "immunology", "platform_agnostic"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo"],
         "dev_stages": ["discovery", "preclinical_ind"],
     },
     {
-        "id": "stand-21", "booth_number": 21, "map_zone_id": "stand-21",
+        "id": "partner-booth-21", "booth_number": 21, "floor2_place_id": "booth_21", "map_zone_id": "stand-21",
         "name": "НИИ ХимРар", "org_type": "cro_cdmo",
-        "description": "Контрактные исследования (CRO/CDMO) полного цикла: медицинская химия, высокопроизводительный скрининг, доклиника DMPK/ADME, синтез малых молекул и инкубация биотех-проектов.",
-        "modalities": ["small_molecules", "gmp_cdmo_analytical", "diagnostics_ai_bio"],
-        "therapeutic_areas": ["oncology", "cns_neuro", "metabolic_infectious"],
+        "description": "Интегрированный исследовательский центр: контрактная медицинская химия, скрининг, фармакокинетика и токсикология, доклинические исследования и масштабирование технологий синтеза АФС.",
+        "modalities": ["small_molecules", "biologics_mab_adc", "rna_mrna_lnp", "diagnostics_ai_bio"],
+        "therapeutic_areas": ["oncology", "cns_neuro", "metabolic_infectious", "immunology"],
         "offering_intents": ["contract_services", "co_development", "in_licensing", "hiring"],
         "seeking_intents": ["outsource_cro_cdmo", "out_licensing", "rd_collaboration"],
         "dev_stages": ["discovery", "preclinical_ind", "phase_1_2"],
     },
     {
-        "id": "stand-22", "booth_number": 22, "map_zone_id": "stand-22",
-        "name": "Биомикрик", "org_type": "biotech_startup",
-        "description": "Микрофлюидные органоидные и клеточные модели «орган-на-чипе» для доклинического скрининга препаратов.",
-        "modalities": ["cell_gene_therapy", "diagnostics_ai_bio"],
-        "therapeutic_areas": ["oncology", "cns_neuro"],
+        "id": "partner-booth-22", "booth_number": 22, "floor2_place_id": "booth_22", "map_zone_id": "stand-22",
+        "name": "Биомирикс", "org_type": "biotech_startup",
+        "description": "Биотехнологический разработчик мультиомиксных платформ, биоинформатического поиска мишеней и AI-инженерии терапевтических белков и систем доставки.",
+        "modalities": ["diagnostics_ai_bio", "rna_mrna_lnp", "biologics_mab_adc"],
+        "therapeutic_areas": ["oncology", "immunology", "rare_orphan"],
         "offering_intents": ["contract_services", "pilot_deployment", "out_licensing"],
         "seeking_intents": ["pilot_partner", "deal_flow", "outsource_cro_cdmo"],
         "dev_stages": ["discovery", "preclinical_ind"],
     },
     {
-        "id": "stand-23", "booth_number": 23, "map_zone_id": "stand-23",
+        "id": "partner-booth-23", "booth_number": 23, "floor2_place_id": "booth_23", "map_zone_id": "stand-23",
         "name": "Владисарт", "org_type": "cro_cdmo",
-        "description": "Мембранная фильтрация, тангенциальная фильтрация (TFF), очистка вакцин, мРНК/LNP и биофармацевтических растворов по GMP.",
-        "modalities": ["rna_mrna_lnp", "biologics_mab_adc", "gmp_cdmo_analytical"],
-        "therapeutic_areas": ["platform_agnostic", "immunology"],
+        "description": "Российский производитель мембранных фильтров, капсул и кассет тангенциальной фильтрации для биофармацевтики, вакцинного и LNP-производства.",
+        "modalities": ["gmp_cdmo_analytical", "biologics_mab_adc", "rna_mrna_lnp"],
+        "therapeutic_areas": ["platform_agnostic", "metabolic_infectious"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo"],
         "dev_stages": ["preclinical_ind", "phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-24", "booth_number": 24, "map_zone_id": "stand-24",
+        "id": "partner-booth-24", "booth_number": 24, "floor2_place_id": "booth_24", "map_zone_id": "stand-24",
         "name": "Биолабмикс", "org_type": "cro_cdmo",
-        "description": "Российский производитель ферментов, наборов для ПЦР, синтеза мРНК и нуклеиновых кислот для диагностики IVD и генной терапии.",
+        "description": "Отечественный производитель ферментов, модифицированных нуклеотидов, кэп-аналогов для синтеза мРНК, наборов для ПЦР и секвенирования, а также реагентов для редактирования генома.",
         "modalities": ["rna_mrna_lnp", "cell_gene_therapy", "diagnostics_ai_bio"],
-        "therapeutic_areas": ["platform_agnostic", "metabolic_infectious"],
+        "therapeutic_areas": ["platform_agnostic", "oncology", "metabolic_infectious"],
         "offering_intents": ["contract_services", "co_development", "hiring"],
         "seeking_intents": ["outsource_cro_cdmo", "pilot_partner", "rd_collaboration"],
         "dev_stages": ["discovery", "preclinical_ind", "phase_1_2"],
     },
     {
-        "id": "stand-25", "booth_number": 25, "map_zone_id": "stand-25",
+        "id": "partner-booth-25", "booth_number": 25, "floor2_place_id": "booth_25", "map_zone_id": "stand-25",
         "name": "Компания Пущинские Лаборатории", "org_type": "cro_cdmo",
-        "description": "Доклинические исследования GLP, фармакокинетика, токсикология и разработка аналитических методик.",
-        "modalities": ["gmp_cdmo_analytical", "biologics_mab_adc", "small_molecules"],
-        "therapeutic_areas": ["oncology", "immunology", "cns_neuro"],
+        "description": "Контрактные исследования и разработка биотехнологических продуктов: создание штаммов-продуцентов, биоаналитика, иммуногенность и доклинические модели.",
+        "modalities": ["biologics_mab_adc", "cell_gene_therapy", "small_molecules"],
+        "therapeutic_areas": ["oncology", "immunology", "rare_orphan"],
         "offering_intents": ["contract_services", "hiring"],
         "seeking_intents": ["outsource_cro_cdmo", "job_mentorship"],
         "dev_stages": ["preclinical_ind", "phase_1_2"],
     },
     {
-        "id": "stand-26", "booth_number": 26, "map_zone_id": "stand-26",
-        "name": "Алиантбио", "org_type": "cro_cdmo",
-        "description": "Биотехнологические компоненты, сырьё и контрактная поддержка разработки биопрепаратов.",
-        "modalities": ["biologics_mab_adc", "gmp_cdmo_analytical"],
+        "id": "partner-booth-26", "booth_number": 26, "floor2_place_id": "booth_26", "map_zone_id": "stand-26",
+        "name": "АлианБио", "org_type": "cro_cdmo",
+        "description": "Специализированные реагенты, рекомбинантные цитокины, антитела для проточной цитометрии и питательные среды для клеточной терапии и иммунологии.",
+        "modalities": ["cell_gene_therapy", "biologics_mab_adc", "diagnostics_ai_bio"],
+        "therapeutic_areas": ["immunology", "oncology", "platform_agnostic"],
+        "offering_intents": ["contract_services"],
+        "seeking_intents": ["outsource_cro_cdmo"],
+        "dev_stages": ["discovery", "preclinical_ind", "phase_3_gmp"],
+    },
+    {
+        "id": "partner-booth-27", "booth_number": 27, "floor2_place_id": "booth_27", "map_zone_id": "stand-27",
+        "name": "Гринвэн", "org_type": "cro_cdmo",
+        "description": "Лабораторное и хроматографическое оборудование, системы очистки воды, климатические камеры стабильности и комплектация аналитических лабораторий.",
+        "modalities": ["small_molecules", "biologics_mab_adc", "gmp_cdmo_analytical"],
         "therapeutic_areas": ["platform_agnostic"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo"],
         "dev_stages": ["preclinical_ind", "phase_3_gmp"],
     },
     {
-        "id": "stand-27", "booth_number": 27, "map_zone_id": "stand-27",
-        "name": "Гринвиск", "org_type": "cro_cdmo",
-        "description": "Специализированные решения для биопроцессов, дозирования и контроля стабильности формуляций.",
-        "modalities": ["gmp_cdmo_analytical", "small_molecules"],
-        "therapeutic_areas": ["platform_agnostic"],
-        "offering_intents": ["contract_services"],
-        "seeking_intents": ["outsource_cro_cdmo"],
-        "dev_stages": ["preclinical_ind", "phase_3_gmp"],
-    },
-    {
-        "id": "stand-28", "booth_number": 28, "map_zone_id": "stand-28",
+        "id": "partner-booth-28", "booth_number": 28, "floor2_place_id": "booth_28", "map_zone_id": "stand-28",
         "name": "Техноинфо", "org_type": "cro_cdmo",
-        "description": "Масс-спектрометрия (LC-MS/MS), ВЭЖХ, приборы для биоаналитики, протеомики и контроля качества лекарств.",
-        "modalities": ["gmp_cdmo_analytical", "diagnostics_ai_bio"],
-        "therapeutic_areas": ["platform_agnostic"],
+        "description": "Инженерный центр поставки, методической поддержки и сервиса масс-спектрометрического, ЯМР, хроматографического и биофизического оборудования.",
+        "modalities": ["small_molecules", "biologics_mab_adc", "diagnostics_ai_bio"],
+        "therapeutic_areas": ["platform_agnostic", "oncology"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo", "rd_collaboration"],
         "dev_stages": ["discovery", "preclinical_ind", "phase_3_gmp"],
     },
     {
-        "id": "stand-29", "booth_number": 29, "map_zone_id": "stand-29",
-        "name": "Фармасирвис", "org_type": "cro_cdmo",
-        "description": "Регуляторный консалтинг, подготовка регистрационных досье CTD ЕАЭС, организация клинических исследований и фармаконадзор.",
-        "modalities": ["gmp_cdmo_analytical"],
-        "therapeutic_areas": ["platform_agnostic", "oncology", "rare_orphan"],
+        "id": "partner-booth-29", "booth_number": 29, "floor2_place_id": "booth_29", "map_zone_id": "stand-29",
+        "name": "Фармсервис", "org_type": "cro_cdmo",
+        "description": "Регуляторное сопровождение, организация клинических исследований I–IV фаз, регистрация лекарственных средств в РФ и ЕАЭС, фармаконадзор и производственный аудит.",
+        "modalities": ["gmp_cdmo_analytical", "biologics_mab_adc", "small_molecules"],
+        "therapeutic_areas": ["oncology", "rare_orphan", "immunology", "metabolic_infectious"],
         "offering_intents": ["contract_services", "hiring"],
         "seeking_intents": ["outsource_cro_cdmo", "pilot_partner"],
         "dev_stages": ["phase_1_2", "phase_3_gmp"],
     },
     {
-        "id": "stand-30", "booth_number": 30, "map_zone_id": "stand-30",
+        "id": "partner-booth-30", "booth_number": 30, "floor2_place_id": "booth_30", "map_zone_id": "stand-30",
         "name": "БМК Групп", "org_type": "cro_cdmo",
-        "description": "Чистые помещения GMP, инжиниринг фармпроизводств, холодовая цепь и валидация оборудования.",
-        "modalities": ["gmp_cdmo_analytical"],
-        "therapeutic_areas": ["platform_agnostic"],
+        "description": "Контрактная разработка биомедицинских клеточных продуктов (БМКП), проектирование производственных участков, валидация чистых помещений и трансфер биотехнологий.",
+        "modalities": ["cell_gene_therapy", "gmp_cdmo_analytical", "biologics_mab_adc"],
+        "therapeutic_areas": ["oncology", "rare_orphan", "cns_neuro"],
         "offering_intents": ["contract_services"],
         "seeking_intents": ["outsource_cro_cdmo"],
         "dev_stages": ["phase_3_gmp"],
     },
     {
-        "id": "stand-31", "booth_number": 31, "map_zone_id": "stand-31",
-        "name": "Информ. партнер", "org_type": "media",
-        "description": "Информационный партнёр саммита Сириус.Биотех: научная коммуникация, освещение разработок, карьера и тренды биотеха.",
-        "modalities": ["diagnostics_ai_bio", "cell_gene_therapy"],
-        "therapeutic_areas": ["platform_agnostic"],
+        "id": "partner-booth-31", "booth_number": 31, "floor2_place_id": "booth_31", "map_zone_id": "stand-31",
+        "name": "Информац. партнер", "org_type": "media",
+        "description": "Объединённый пресс-стенд официальных информационных партнёров саммита (GxP News, ПЦР.Новости, Биомолекула): интервью, репортажи и освещение сделок.",
+        "modalities": ["diagnostics_ai_bio", "biologics_mab_adc", "cell_gene_therapy", "rna_mrna_lnp", "small_molecules"],
+        "therapeutic_areas": ["platform_agnostic", "oncology", "rare_orphan"],
         "offering_intents": ["rd_collaboration", "mentorship_offer"],
         "seeking_intents": ["rd_collaboration", "job_mentorship"],
         "dev_stages": ["discovery", "preclinical_ind", "phase_1_2", "phase_3_gmp"],
@@ -949,19 +1278,19 @@ def build_sbsv_pack(records: Sequence[Mapping[str, Any]]) -> bytes:
         if "vec_int8" in rec and rec["vec_int8"] is not None:
             vec_bytes = bytes(rec["vec_int8"])
             scale = float(rec.get("scale", 1.0 / 127.0))
-            if len(vec_bytes) != VECTOR_DIM:
+            if len(vec_bytes) != VECTOR_DIM or not math.isfinite(scale):
                 continue
         elif "vec_f32" in rec and rec["vec_f32"] is not None:
             vec_bytes, scale = quantize_int8(rec["vec_f32"])
         else:
             continue
-        chunks.append(struct.pack("<BB", type_code, len(eid_bytes)))
+        chunks.append(struct.pack(SBSV_RECORD_HEADER_FORMAT, type_code, len(eid_bytes)))
         chunks.append(eid_bytes)
         chunks.append(struct.pack("<f", scale))
         chunks.append(vec_bytes)
         valid_count += 1
 
-    header = struct.pack("<4sHHI", SBSV_MAGIC, SBSV_VERSION, VECTOR_DIM, valid_count)
+    header = struct.pack(SBSV_HEADER_FORMAT, SBSV_MAGIC, SBSV_VERSION, VECTOR_DIM, valid_count)
     return header + b"".join(chunks)
 
 
@@ -969,7 +1298,7 @@ def parse_sbsv_pack(blob: bytes) -> dict[str, Any]:
     """Decode an SBSV binary vector pack back into header + records."""
     if len(blob) < 12:
         raise ValueError("SBSV payload too short")
-    magic, version, dim, count = struct.unpack_from("<4sHHI", blob, 0)
+    magic, version, dim, count = struct.unpack_from(SBSV_HEADER_FORMAT, blob, 0)
     if magic != SBSV_MAGIC:
         raise ValueError(f"Invalid SBSV magic: {magic!r}")
     if version != SBSV_VERSION:
@@ -981,13 +1310,15 @@ def parse_sbsv_pack(blob: bytes) -> dict[str, Any]:
     for _ in range(count):
         if offset + 2 > len(blob):
             raise ValueError("Truncated SBSV record header")
-        type_code, id_len = struct.unpack_from("<BB", blob, offset)
+        type_code, id_len = struct.unpack_from(SBSV_RECORD_HEADER_FORMAT, blob, offset)
         offset += 2
         if offset + id_len + 4 + dim > len(blob):
             raise ValueError("Truncated SBSV record payload")
         eid = blob[offset:offset + id_len].decode("utf-8")
         offset += id_len
         (scale,) = struct.unpack_from("<f", blob, offset)
+        if not math.isfinite(scale):
+            raise ValueError("Non-finite scale in SBSV record")
         offset += 4
         vec_int8 = blob[offset:offset + dim]
         offset += dim
@@ -998,6 +1329,8 @@ def parse_sbsv_pack(blob: bytes) -> dict[str, Any]:
             "scale": float(scale),
             "vec_int8": vec_int8,
         })
+    if offset != len(blob):
+        raise ValueError("Trailing bytes in SBSV payload")
     return {
         "magic": magic,
         "version": version,
@@ -1089,8 +1422,27 @@ _CRO_CMC_CHIPS: frozenset[str] = frozenset({
 
 _TAXONOMY_PROTOTYPES_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 _SEMANTIC_ENCODER_CACHE: dict[tuple[str, str, int, int], Any] = {}
-_EMBED_TEXT_CACHE: dict[tuple[str, str], list[float] | None] = {}
+_EMBED_TEXT_CACHE: OrderedDict[tuple[str, str, bool], list[float] | None] = OrderedDict()
 _EMBED_TEXT_CACHE_MAX = 512
+
+
+def tokenize_m2v_text(clean_text: str, vocab: Mapping[str, Any]) -> list[str]:
+    """Shared punctuation-free bilingual tokenizer + stemmer for Model2Vec (P1-20, P2-11)."""
+    low = (clean_text or "").casefold()
+    raw_tokens = re.findall(r"[a-zа-я0-9_\-=]+", low)
+    toks: list[str] = []
+    for tok in raw_tokens:
+        toks.append(tok)
+        if "-" in tok:
+            for part in tok.split("-"):
+                if len(part) >= 3:
+                    toks.append(part)
+        if len(tok) >= 6 and "=" not in tok:
+            stem5 = tok[:5]
+            toks.append(stem5)
+            if tok not in vocab and stem5 not in vocab:
+                toks.append(tok[:4])
+    return toks
 
 
 def _default_model_dir() -> Path:
@@ -1355,9 +1707,13 @@ def embed_text_128d(
     *,
     prefix: str = "passage",
     model_dir: str | Path | None = None,
+    allow_onnx: bool | None = None,
 ) -> list[float] | None:
-    """Encode text into the fine-tuned A100 128D semantic space (ONNX INT8 -> Model2Vec INT8).
+    """Encode text into the fine-tuned A100 128D semantic space.
 
+    In web-server processes (`allow_onnx` omitted/False and `RECSYS_ALLOW_WEB_ONNX!=1`),
+    uses ONLY the lightweight (~0.5 MB) Model2Vec INT8 encoder + bounded LRU cache
+    to prevent synchronously loading 118 MB `model_int8.onnx` into a 512 MiB container (P1-20).
     Returns an L2-normalized 128D float list aligned with `taxonomy_chips_128d.bin`,
     or `None` gracefully when neither semantic model artifact is present.
     """
@@ -1369,54 +1725,55 @@ def embed_text_128d(
     else:
         model_input = clean
 
+    use_onnx = (
+        bool(allow_onnx)
+        if allow_onnx is not None
+        else os.environ.get("RECSYS_ALLOW_WEB_ONNX", "0").strip().lower() in ("1", "true", "yes", "on")
+    )
     mdir = Path(model_dir) if model_dir is not None else _default_model_dir()
     mdir_key = str(mdir.resolve()) if mdir.exists() else str(mdir)
-    cache_key = (mdir_key, model_input)
+    cache_key = (mdir_key, model_input, use_onnx)
     if cache_key in _EMBED_TEXT_CACHE:
+        _EMBED_TEXT_CACHE.move_to_end(cache_key)
         cached_vec = _EMBED_TEXT_CACHE[cache_key]
         return list(cached_vec) if cached_vec is not None else None
 
     result: list[float] | None = None
-    onnx_enc = _load_onnx_semantic_encoder(mdir)
-    if onnx_enc is not None:
-        _, session, tokenizer, input_names = onnx_enc
-        try:
-            enc = tokenizer.encode(model_input)
-            input_ids = np.asarray([enc.ids], dtype=np.int64)
-            attention_mask = np.asarray([enc.attention_mask], dtype=np.int64)
-            feeds: dict[str, Any] = {}
-            if "input_ids" in input_names:
-                feeds["input_ids"] = input_ids
-            if "attention_mask" in input_names:
-                feeds["attention_mask"] = attention_mask
-            if "token_type_ids" in input_names:
-                feeds["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
-            arr = np.asarray(session.run(None, feeds)[0], dtype=np.float32)
-            if arr.ndim == 3:
-                mask = attention_mask[..., None].astype(np.float32)
-                arr = (arr * mask).sum(axis=1) / np.maximum(mask.sum(axis=1), 1e-6)
-            row = arr[0]
-            if row.shape[0] >= VECTOR_DIM:
-                sub = row[:VECTOR_DIM]
-            else:
-                sub = np.pad(row, (0, VECTOR_DIM - row.shape[0]))
-            norm = float(np.linalg.norm(sub))
-            if norm > 1e-12:
-                result = [float(x) for x in (sub / norm).tolist()]
-        except Exception:
-            result = None
+    if use_onnx:
+        onnx_enc = _load_onnx_semantic_encoder(mdir)
+        if onnx_enc is not None:
+            _, session, tokenizer, input_names = onnx_enc
+            try:
+                enc = tokenizer.encode(model_input)
+                input_ids = np.asarray([enc.ids], dtype=np.int64)
+                attention_mask = np.asarray([enc.attention_mask], dtype=np.int64)
+                feeds: dict[str, Any] = {}
+                if "input_ids" in input_names:
+                    feeds["input_ids"] = input_ids
+                if "attention_mask" in input_names:
+                    feeds["attention_mask"] = attention_mask
+                if "token_type_ids" in input_names:
+                    feeds["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
+                arr = np.asarray(session.run(None, feeds)[0], dtype=np.float32)
+                if arr.ndim == 3:
+                    mask = attention_mask[..., None].astype(np.float32)
+                    arr = (arr * mask).sum(axis=1) / np.maximum(mask.sum(axis=1), 1e-6)
+                row = arr[0]
+                if row.shape[0] >= VECTOR_DIM:
+                    sub = row[:VECTOR_DIM]
+                else:
+                    sub = np.pad(row, (0, VECTOR_DIM - row.shape[0]))
+                norm = float(np.linalg.norm(sub))
+                if norm > 1e-12:
+                    result = [float(x) for x in (sub / norm).tolist()]
+            except Exception:
+                result = None
 
     if result is None:
         m2v_enc = _load_m2v_semantic_encoder(mdir)
         if m2v_enc is not None:
             _, vocab = m2v_enc
-            low = clean.casefold()
-            raw_tokens = re.findall(r"[a-zа-я0-9_\-=]+", low)
-            toks: list[str] = []
-            for tok in raw_tokens:
-                toks.append(tok)
-                if len(tok) >= 6 and "=" not in tok:
-                    toks.append(tok[:5])
+            toks = tokenize_m2v_text(clean, vocab)
             acc = [0.0] * VECTOR_DIM
             hits = 0
             for tok in toks:
@@ -1433,7 +1790,7 @@ def embed_text_128d(
                     result = [v / norm for v in acc]
 
     if len(_EMBED_TEXT_CACHE) >= _EMBED_TEXT_CACHE_MAX:
-        _EMBED_TEXT_CACHE.clear()
+        _EMBED_TEXT_CACHE.popitem(last=False)
     _EMBED_TEXT_CACHE[cache_key] = list(result) if result is not None else None
     return result
 
@@ -1801,19 +2158,22 @@ def compute_endowed_progress(
     tas_sel: list[str] = []
 
     if exp_src:
-        raw_p = str(exp_src.get("persona") or "").strip()
+        raw_p = canonicalize_persona(exp_src.get("persona"))
         if raw_p in PERSONAS:
             persona_sel = raw_p
-        dev_stages_sel = [s for s in _parse_interests_field(exp_src.get("dev_stages")) if s in DEV_STAGE_INDEX]
+        dev_stages_sel = canonicalize_dev_stages(_parse_interests_field(exp_src.get("dev_stages")))
         dir_intents = exp_src.get("directional_intents")
         if isinstance(dir_intents, Mapping):
-            seeking_sel = _parse_interests_field(dir_intents.get("seeking"))
-            offering_sel = _parse_interests_field(dir_intents.get("offering"))
+            raw_seeking = _parse_interests_field(dir_intents.get("seeking"))
+            raw_offering = _parse_interests_field(dir_intents.get("offering"))
         else:
-            seeking_sel = _parse_interests_field(exp_src.get("seeking_intents"))
-            offering_sel = _parse_interests_field(exp_src.get("offering_intents"))
-        modalities_sel = _parse_interests_field(exp_src.get("modalities"))
-        tas_sel = _parse_interests_field(exp_src.get("therapeutic_areas"))
+            raw_seeking = _parse_interests_field(exp_src.get("seeking_intents"))
+            raw_offering = _parse_interests_field(exp_src.get("offering_intents"))
+        seeking_sel, offering_sel = canonicalize_intents(raw_seeking, raw_offering, persona=persona_sel)
+        modalities_sel, tas_sel = partition_modalities_and_tas(
+            _parse_interests_field(exp_src.get("modalities")),
+            _parse_interests_field(exp_src.get("therapeutic_areas")),
+        )
 
     if persona_sel:
         pct += 5
@@ -2172,20 +2532,28 @@ def resolve_profile(
 
     dir_intents = exp.get("directional_intents")
     if isinstance(dir_intents, Mapping):
-        exp_seeking = _as_list(dir_intents.get("seeking"))
-        exp_offering = _as_list(dir_intents.get("offering"))
+        raw_exp_seeking = _as_list(dir_intents.get("seeking"))
+        raw_exp_offering = _as_list(dir_intents.get("offering"))
     else:
-        exp_seeking = _as_list(exp.get("seeking_intents"))
-        exp_offering = _as_list(exp.get("offering_intents"))
+        raw_exp_seeking = _as_list(exp.get("seeking_intents"))
+        raw_exp_offering = _as_list(exp.get("offering_intents"))
 
-    exp_persona = str(exp.get("persona") or "").strip()
-    exp_stages = [s for s in _as_list(exp.get("dev_stages")) if s in DEV_STAGE_INDEX]
-    exp_mods = _as_list(exp.get("modalities"))[:5]
-    exp_tas = _as_list(exp.get("therapeutic_areas"))[:5]
+    exp_persona = canonicalize_persona(exp.get("persona"))
+    exp_stages = canonicalize_dev_stages(_as_list(exp.get("dev_stages")), limit=4)
+    exp_mods, exp_tas = partition_modalities_and_tas(
+        _as_list(exp.get("modalities")),
+        _as_list(exp.get("therapeutic_areas")),
+        mod_limit=5,
+        ta_limit=5,
+    )
 
     eff_sem_vec = semantic_vector
     if eff_sem_vec is None:
         eff_sem_vec = exp.get("semantic_vector") or exp.get("onnx_vector")
+
+    exp_seeking, exp_offering = canonicalize_intents(
+        raw_exp_seeking, raw_exp_offering, persona=exp_persona, limit=10,
+    )
 
     fully_explicit = bool(
         exp_persona in PERSONAS
@@ -2203,12 +2571,18 @@ def resolve_profile(
     )
 
     persona = exp_persona if exp_persona in PERSONAS else inferred["persona"]
+    # Re-canonicalize intents with resolved persona so persona-sensitive aliases
+    # (e.g. "mentorship" for academia_talent vs pharma_bd) always map accurately.
+    if raw_exp_seeking or raw_exp_offering:
+        exp_seeking, exp_offering = canonicalize_intents(
+            raw_exp_seeking, raw_exp_offering, persona=persona, limit=10,
+        )
     seeking = exp_seeking or inferred["seeking_intents"]
     offering = exp_offering or inferred["offering_intents"]
     dev_stages = exp_stages or inferred["dev_stages"]
     modalities = exp_mods or inferred["modalities"]
     therapeutic_areas = exp_tas or inferred["therapeutic_areas"]
-    scrutable_excludes = set(_as_list(exp.get("scrutable_excludes")))
+    scrutable_excludes = set(canonicalize_scrutable_excludes(_as_list(exp.get("scrutable_excludes")), persona=persona))
 
     # Apply 1-tap scrutability removals cleanly
     if scrutable_excludes:
@@ -2268,8 +2642,8 @@ def build_canonical_texts(resolved: Mapping[str, Any]) -> tuple[str, str]:
         for i in resolved.get("interests", [])
     )
     shared = f"{stages} {mods} {tas} {pos} {interests} {bio}".strip()
-    seek_text = f"query persona:{persona} seeking:{seeking} {shared}".strip()
-    offer_text = f"passage persona:{persona} offering:{offering} {shared}".strip()
+    seek_text = f"query: persona:{persona} seeking:{seeking} {shared}".strip()
+    offer_text = f"passage: persona:{persona} offering:{offering} {shared}".strip()
     return seek_text, offer_text
 
 
@@ -2537,8 +2911,16 @@ def compute_biotech_compatibility(
     score H = 2*p_uv*p_vu / (p_uv + p_vu + 1e-9), and enforces Hard Veto when
     p_vu < 0.25 or Axis 1 gate == 0.0.
     """
-    pa = resolve_profile(user_a, profile_a)
-    pb = resolve_profile(user_b, profile_b)
+    pa = resolve_profile(
+        user_a,
+        profile_a,
+        semantic_vector=_stored_semantic_vector_for_person(vectors, str(user_a.get("id") or "")),
+    )
+    pb = resolve_profile(
+        user_b,
+        profile_b,
+        semantic_vector=_stored_semantic_vector_for_person(vectors, str(user_b.get("id") or "")),
+    )
 
     # Same-company check
     comp_a = norm_company(pa["company"])
@@ -2630,33 +3012,43 @@ def compute_biotech_compatibility(
         vocab_score = 0.30 * cold_dampening
 
     # Asymmetric semantic similarity cos(seeking_u, offering_v) & cos(seeking_v, offering_u)
+    # P0-10: NEVER compute dot_int8 across different model_version vector spaces!
     uid_a, uid_b = pa["id"], pb["id"]
-    if (
-        vectors
-        and ("person_seek", uid_a) in vectors
-        and ("person_offer", uid_b) in vectors
-        and ("person_seek", uid_b) in vectors
-        and ("person_offer", uid_a) in vectors
-    ):
-        sa_b, sa_s = vectors[("person_seek", uid_a)]
-        ob_b, ob_s = vectors[("person_offer", uid_b)]
-        sb_b, sb_s = vectors[("person_seek", uid_b)]
-        oa_b, oa_s = vectors[("person_offer", uid_a)]
-        raw_uv = dot_int8(sa_b, sa_s, ob_b, ob_s)
-        raw_vu = dot_int8(sb_b, sb_s, oa_b, oa_s)
-        sem_uv = max(0.0, min(1.0, raw_uv)) if math.isfinite(raw_uv) else 0.0
-        sem_vu = max(0.0, min(1.0, raw_vu)) if math.isfinite(raw_vu) else 0.0
+    vec_sa = unpack_vector_entry(vectors.get(("person_seek", uid_a))) if vectors else None
+    vec_ob = unpack_vector_entry(vectors.get(("person_offer", uid_b))) if vectors else None
+    vec_sb = unpack_vector_entry(vectors.get(("person_seek", uid_b))) if vectors else None
+    vec_oa = unpack_vector_entry(vectors.get(("person_offer", uid_a))) if vectors else None
+
+    fallback_a_texts: tuple[str, str] | None = None
+    fallback_b_texts: tuple[str, str] | None = None
+
+    if vec_sa is not None and vec_ob is not None and same_vector_space(vec_sa[2], vec_ob[2]):
+        raw_uv = dot_int8(vec_sa[0], vec_sa[1], vec_ob[0], vec_ob[1])
+    elif vectors and ("person_seek", uid_a) in vectors and ("person_offer", uid_b) in vectors and (vec_sa is None or vec_ob is None):
+        # Corrupted/non-finite stored vectors in caller map -> 0.0 safely
+        raw_uv = 0.0
     else:
-        seek_a_txt, offer_a_txt = build_canonical_texts(pa)
-        seek_b_txt, offer_b_txt = build_canonical_texts(pb)
-        va_seek = encode_text_128d(seek_a_txt, prefix="seek", extra_tags=pa["modalities"] + pa["therapeutic_areas"])
-        vb_offer = encode_text_128d(offer_b_txt, prefix="offer", extra_tags=pb["modalities"] + pb["therapeutic_areas"])
-        vb_seek = encode_text_128d(seek_b_txt, prefix="seek", extra_tags=pb["modalities"] + pb["therapeutic_areas"])
-        va_offer = encode_text_128d(offer_a_txt, prefix="offer", extra_tags=pa["modalities"] + pa["therapeutic_areas"])
+        fallback_a_texts = build_canonical_texts(pa)
+        fallback_b_texts = build_canonical_texts(pb)
+        va_seek = encode_text_128d(fallback_a_texts[0], prefix="seek", extra_tags=pa["modalities"] + pa["therapeutic_areas"])
+        vb_offer = encode_text_128d(fallback_b_texts[1], prefix="offer", extra_tags=pb["modalities"] + pb["therapeutic_areas"])
         raw_uv = cosine_f32(va_seek, vb_offer)
+
+    if vec_sb is not None and vec_oa is not None and same_vector_space(vec_sb[2], vec_oa[2]):
+        raw_vu = dot_int8(vec_sb[0], vec_sb[1], vec_oa[0], vec_oa[1])
+    elif vectors and ("person_seek", uid_b) in vectors and ("person_offer", uid_a) in vectors and (vec_sb is None or vec_oa is None):
+        raw_vu = 0.0
+    else:
+        if fallback_a_texts is None:
+            fallback_a_texts = build_canonical_texts(pa)
+        if fallback_b_texts is None:
+            fallback_b_texts = build_canonical_texts(pb)
+        vb_seek = encode_text_128d(fallback_b_texts[0], prefix="seek", extra_tags=pb["modalities"] + pb["therapeutic_areas"])
+        va_offer = encode_text_128d(fallback_a_texts[1], prefix="offer", extra_tags=pa["modalities"] + pa["therapeutic_areas"])
         raw_vu = cosine_f32(vb_seek, va_offer)
-        sem_uv = max(0.0, min(1.0, raw_uv)) if math.isfinite(raw_uv) else 0.0
-        sem_vu = max(0.0, min(1.0, raw_vu)) if math.isfinite(raw_vu) else 0.0
+
+    sem_uv = max(0.0, min(1.0, raw_uv)) if math.isfinite(raw_uv) else 0.0
+    sem_vu = max(0.0, min(1.0, raw_vu)) if math.isfinite(raw_vu) else 0.0
 
     domain_uv = min(1.0, 0.62 * vocab_score + 0.38 * sem_uv)
     domain_vu = min(1.0, 0.62 * vocab_score + 0.38 * sem_vu)
@@ -2935,10 +3327,17 @@ def build_xai_explanation(
     reason_code = str(compat.get("reason_code") or "")
 
     # Badge 1: Complementary Supply <-> Demand + Stage
-    stage_labels = [DEV_STAGE_LABELS_RU.get(s, s) for s in compat.get("matched_stages") or []]
+    stage_labels = [DEV_STAGE_LABELS_RU.get(canonicalize_dev_stage(s) or s, s) for s in compat.get("matched_stages") or []]
     stage_suffix = f" ({stage_labels[0]})" if stage_labels else ""
-    mod_labels = [MODALITY_LABELS_RU.get(m, m) for m in compat.get("matched_modalities") or []]
-    ta_labels = [TA_LABELS_RU.get(t, t) for t in compat.get("matched_tas") or [] if t != "platform_agnostic"]
+    mod_labels = [
+        MODALITY_LABELS_RU.get(canonicalize_modality(m), TA_LABELS_RU.get(canonicalize_therapeutic_area(m), m))
+        for m in compat.get("matched_modalities") or []
+    ]
+    ta_labels = [
+        TA_LABELS_RU.get(canonicalize_therapeutic_area(t), MODALITY_LABELS_RU.get(canonicalize_modality(t), t))
+        for t in compat.get("matched_tas") or []
+        if canonicalize_therapeutic_area(t) != "platform_agnostic"
+    ]
 
     if kind == "explore":
         badges.append("Новый ракурс: смежное направление для расширения круга")
@@ -2976,32 +3375,41 @@ def build_xai_explanation(
     # 1-tap Scrutable Tags (editable / removable by the user)
     scrutable_tags: list[dict[str, Any]] = []
     for m in (compat.get("matched_modalities") or prof_v.get("modalities") or [])[:2]:
+        cm = canonicalize_modality(m)
+        lbl = MODALITY_LABELS_RU.get(cm, TA_LABELS_RU.get(canonicalize_therapeutic_area(m), m))
         scrutable_tags.append({
             "tag_type": "modality",
-            "value": m,
-            "label": MODALITY_LABELS_RU.get(m, m),
+            "value": cm,
+            "label": _sanitize_no_creepy_text(lbl),
             "removable": True,
         })
     for t in (compat.get("matched_tas") or prof_v.get("therapeutic_areas") or [])[:2]:
-        if t == "platform_agnostic":
+        ct = canonicalize_therapeutic_area(t)
+        if ct == "platform_agnostic":
             continue
+        lbl = TA_LABELS_RU.get(ct, MODALITY_LABELS_RU.get(canonicalize_modality(t), t))
         scrutable_tags.append({
             "tag_type": "therapeutic_area",
-            "value": t,
-            "label": TA_LABELS_RU.get(t, t),
+            "value": ct,
+            "label": _sanitize_no_creepy_text(lbl),
             "removable": True,
         })
     for s in (compat.get("matched_stages") or prof_v.get("dev_stages") or [])[:1]:
+        cs = canonicalize_dev_stage(s) or s
+        lbl = DEV_STAGE_LABELS_RU.get(cs, s)
         scrutable_tags.append({
             "tag_type": "dev_stage",
-            "value": s,
-            "label": DEV_STAGE_LABELS_RU.get(s, s),
+            "value": cs,
+            "label": _sanitize_no_creepy_text(lbl),
             "removable": True,
         })
+
+    scrutability_tag = _sanitize_no_creepy_text(str(scrutable_tags[0]["label"])) if scrutable_tags else ""
 
     return {
         "xai_badges": badges,
         "scrutable_tags": scrutable_tags,
+        "scrutability_tag": scrutability_tag,
     }
 
 
@@ -3195,6 +3603,20 @@ def mmr_select(
     return selected
 
 
+def _stored_semantic_vector_for_person(
+    vectors: Mapping[tuple[str, str], Any] | None,
+    person_id: str,
+) -> tuple[bytes, float] | None:
+    """Return a precomputed non-fallback (ONNX/M2V) semantic vector for zero-shot chip classification."""
+    if not vectors or not person_id:
+        return None
+    for etype in ("person_offer", "person_seek"):
+        unpacked = unpack_vector_entry(vectors.get((etype, person_id)))
+        if unpacked is not None and unpacked[2] != FALLBACK_MODEL_VERSION:
+            return (unpacked[0], unpacked[1])
+    return None
+
+
 def recommend_people(
     viewer: Mapping[str, Any],
     candidates: Sequence[Mapping[str, Any]],
@@ -3207,10 +3629,11 @@ def recommend_people(
     blocked_ids: set[str] | None = None,
     exclude_ids: set[str] | None = None,
     shared_sessions_by_target: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
-    vectors: Mapping[tuple[str, str], tuple[bytes, float]] | None = None,
+    vectors: Mapping[tuple[str, str], Any] | None = None,
     limit: int = 3,
     tau: float = 0.32,
     include_explore: bool = True,
+    include_icebreakers: bool = False,
     mmr_lambda: float = 0.75,
     cap_v: int = 6,
     beta: float = 0.65,
@@ -3219,17 +3642,29 @@ def recommend_people(
     """Top-K Mutual Matches with Veto, Congestion Control, Calibrated Abstention & MMR."""
     limit = max(1, min(5, int(limit)))
     viewer_id = str(viewer.get("id") or "")
-    resolved_viewer = resolve_profile(viewer, viewer_profile)
+    resolved_viewer = resolve_profile(
+        viewer,
+        viewer_profile,
+        semantic_vector=_stored_semantic_vector_for_person(vectors, viewer_id),
+    )
 
     cand_profiles_map = candidate_profiles or {}
     resolved_by_id: dict[str, dict[str, Any]] = {}
     for c in candidates:
         cid = str(c.get("id") or "")
         if cid:
-            resolved_by_id[cid] = resolve_profile(c, cand_profiles_map.get(cid))
+            resolved_by_id[cid] = resolve_profile(
+                c,
+                cand_profiles_map.get(cid),
+                semantic_vector=_stored_semantic_vector_for_person(vectors, cid),
+            )
 
-    # Build/reuse local 128D INT8 vector map ONCE per call so O(N) encoding instead of O(N^2)
-    vec_cache: dict[tuple[str, str], tuple[bytes, float]] = dict(vectors or {})
+    # Build/reuse local 128D INT8 vector map ONCE per call while strictly preserving model_version (P0-10)
+    vec_cache: dict[tuple[str, str], tuple[bytes, float, str]] = {}
+    for k, v in (vectors or {}).items():
+        unpacked = unpack_vector_entry(v)
+        if unpacked is not None:
+            vec_cache[k] = unpacked
 
     def _ensure_person_vecs(rp: Mapping[str, Any]) -> None:
         pid = rp["id"]
@@ -3240,9 +3675,11 @@ def recommend_people(
         seek_t, offer_t = build_canonical_texts(rp)
         tags = rp["modalities"] + rp["therapeutic_areas"]
         if ("person_seek", pid) not in vec_cache:
-            vec_cache[("person_seek", pid)] = quantize_int8(encode_text_128d(seek_t, prefix="seek", extra_tags=tags))
+            vb, sc = quantize_int8(encode_text_128d(seek_t, prefix="seek", extra_tags=tags))
+            vec_cache[("person_seek", pid)] = (vb, sc, FALLBACK_MODEL_VERSION)
         if ("person_offer", pid) not in vec_cache:
-            vec_cache[("person_offer", pid)] = quantize_int8(encode_text_128d(offer_t, prefix="offer", extra_tags=tags))
+            vb, sc = quantize_int8(encode_text_128d(offer_t, prefix="offer", extra_tags=tags))
+            vec_cache[("person_offer", pid)] = (vb, sc, FALLBACK_MODEL_VERSION)
 
     _ensure_person_vecs(resolved_viewer)
 
@@ -3328,7 +3765,7 @@ def recommend_people(
         selected_entries.append(best_explore)
         slate_kinds.append("explore")
 
-    # Format final cards with Goldilocks XAI + Grounded Icebreakers
+    # Format final cards with Goldilocks XAI (+ optional Grounded Icebreakers when opted in)
     items: list[dict[str, Any]] = []
     for entry, kind in zip(selected_entries, slate_kinds):
         cand = entry["raw"]
@@ -3337,9 +3774,13 @@ def recommend_people(
         cong = entry["congestion"]
         shared_sess = entry["shared_sessions"]
         xai = build_xai_explanation(resolved_viewer, rc, compat, shared_sessions=shared_sess, kind=kind)
-        ice = generate_icebreakers(
-            viewer, cand, profile_a=resolved_viewer, profile_b=rc,
-            shared_sessions=shared_sess, compat=compat,
+        ice = (
+            generate_icebreakers(
+                viewer, cand, profile_a=resolved_viewer, profile_b=rc,
+                shared_sessions=shared_sess, compat=compat,
+            )
+            if include_icebreakers
+            else None
         )
         items.append({
             "id": entry["id"],
@@ -3367,6 +3808,7 @@ def recommend_people(
             "matched_stages": compat["matched_stages"],
             "xai_badges": xai["xai_badges"],
             "scrutable_tags": xai["scrutable_tags"],
+            "scrutability_tag": xai["scrutability_tag"],
             "icebreakers": ice,
             "non_confidential_frame": True,
         })
@@ -3457,6 +3899,38 @@ def _parse_session_window(sess: Mapping[str, Any]) -> tuple[datetime | None, dat
         return None, None
 
 
+def _entity_semantic_similarity(
+    *,
+    viewer_id: str,
+    entity_type: str,
+    entity_id: str,
+    entity_text: str,
+    user_fallback_vec: Sequence[float],
+    user_fallback_q: tuple[bytes, float],
+    vectors: Mapping[tuple[str, str], Any] | None,
+    entity_extra_tags: Sequence[str] | None = None,
+) -> float:
+    """Compute entity semantic similarity strictly within a single vector space (P0-10)."""
+    ent_vec = unpack_vector_entry(vectors.get((entity_type, entity_id))) if vectors else None
+    if ent_vec is not None:
+        ev_b, ev_s, ev_mv = ent_vec
+        # First try viewer's stored vector in the EXACT same model_version space
+        for viewer_etype in ("person_seek", "person_offer"):
+            u_stored = unpack_vector_entry(vectors.get((viewer_etype, viewer_id))) if vectors else None
+            if u_stored is not None and same_vector_space(u_stored[2], ev_mv):
+                raw = dot_int8(u_stored[0], u_stored[1], ev_b, ev_s)
+                return max(0.0, min(1.0, raw)) if math.isfinite(raw) else 0.0
+        # If the entity vector is in fallback-v1 space, dot with fallback-v1 user vector
+        if ev_mv == FALLBACK_MODEL_VERSION:
+            raw = dot_int8(user_fallback_q[0], user_fallback_q[1], ev_b, ev_s)
+            return max(0.0, min(1.0, raw)) if math.isfinite(raw) else 0.0
+        # Mismatched non-fallback space (e.g. entity is onnx-int8, viewer not embedded in onnx-int8):
+        # NEVER dot across orthogonal spaces — compute clean fallback-v1 cosine on both sides!
+    e_vec = encode_text_128d(entity_text, extra_tags=entity_extra_tags)
+    raw = cosine_f32(user_fallback_vec, e_vec)
+    return max(0.0, min(1.0, raw)) if math.isfinite(raw) else 0.0
+
+
 def recommend_sessions(
     viewer: Mapping[str, Any],
     sessions: Sequence[Mapping[str, Any]],
@@ -3465,18 +3939,24 @@ def recommend_sessions(
     meetings: Sequence[Mapping[str, Any]] | None = None,
     favorite_session_ids: set[str] | None = None,
     schedule_overrides: Mapping[str, int] | None = None,
-    vectors: Mapping[tuple[str, str], tuple[bytes, float]] | None = None,
+    vectors: Mapping[tuple[str, str], Any] | None = None,
     date_filter: str | None = None,
     limit: int = 10,
     fatigue_mode: bool = True,
 ) -> dict[str, Any]:
     """Spatial-Fatigue & Time-Conflict-Aware Session Recommender."""
-    resolved = resolve_profile(viewer, viewer_profile)
+    viewer_id = str(viewer.get("id") or "")
+    resolved = resolve_profile(
+        viewer,
+        viewer_profile,
+        semantic_vector=_stored_semantic_vector_for_person(vectors, viewer_id),
+    )
     seek_txt, offer_txt = build_canonical_texts(resolved)
     user_vec = encode_text_128d(
         seek_txt + " " + offer_txt,
         extra_tags=resolved["modalities"] + resolved["therapeutic_areas"],
     )
+    user_vec_q = quantize_int8(user_vec)
     fav_ids = set(favorite_session_ids or set())
     overrides = dict(schedule_overrides or {})
 
@@ -3561,13 +4041,15 @@ def recommend_sessions(
         ta_j = _weighted_jaccard(set(resolved["therapeutic_areas"]), s_tas)
         cpt_j = _weighted_jaccard(set(resolved["concepts"]), s_cpts)
 
-        if vectors and ("session", sid) in vectors:
-            sv_b, sv_s = vectors[("session", sid)]
-            uv_b, uv_s = quantize_int8(user_vec)
-            sem = max(0.0, min(1.0, dot_int8(uv_b, uv_s, sv_b, sv_s)))
-        else:
-            s_vec = encode_text_128d(full_text)
-            sem = max(0.0, min(1.0, cosine_f32(user_vec, s_vec)))
+        sem = _entity_semantic_similarity(
+            viewer_id=viewer_id,
+            entity_type="session",
+            entity_id=sid,
+            entity_text=full_text,
+            user_fallback_vec=user_vec,
+            user_fallback_q=user_vec_q,
+            vectors=vectors,
+        )
 
         domain_sim = 0.45 * mod_j + 0.25 * ta_j + 0.15 * cpt_j + 0.15 * sem
         track_id = str(s.get("track_id") or "")
@@ -3686,35 +4168,100 @@ def recommend_sessions(
 # Partner / Booth (9-31) Recommender
 # ---------------------------------------------------------------------------
 
+_PARTNER_CAT_TO_ORG_TYPE: dict[str, str] = {
+    "pharma": "pharma_bd",
+    "biotech": "biotech_startup",
+    "cro_cdmo": "cro_cdmo",
+    "equipment": "cro_cdmo",
+    "reagents": "cro_cdmo",
+    "media": "media",
+    "investor": "investor_vc",
+}
+
+
 def get_all_partners(db_partners: Sequence[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """Merge canonical booths 9-31 with any partners stored in SQLite content."""
-    items: list[dict[str, Any]] = [dict(b) for b in CANONICAL_BOOTHS]
-    seen_ids = {b["id"] for b in items}
-    seen_names = {norm_company(b["name"]) for b in items}
-    for p in db_partners or []:
-        pid = str(p.get("id") or "")
-        name = str(p.get("name") or p.get("title") or "")
-        if not pid or pid in seen_ids or (norm_company(name) and norm_company(name) in seen_names):
+    """Return authoritative booths 9-31 + DB partners (`partners` table primary, `CANONICAL_BOOTHS` fallback) (P1-21)."""
+    canonical_by_booth = {int(b["booth_number"]): dict(b) for b in CANONICAL_BOOTHS if b.get("booth_number") is not None}
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_booths: set[int] = set()
+    seen_names: set[str] = set()
+
+    # 1. Prefer authoritative DB partner rows (especially from `partners` table with booth_number 9..31)
+    for p in db_partners or ():
+        pid = str(p.get("id") or "").strip()
+        name = str(p.get("name") or p.get("title") or "").strip()
+        booth_raw = p.get("booth_number")
+        booth_num = int(booth_raw) if isinstance(booth_raw, (int, float)) and not isinstance(booth_raw, bool) else None
+        if not pid or pid in seen_ids:
             continue
-        desc = str(p.get("description") or "")
+        if booth_num is not None and booth_num in seen_booths:
+            continue
+        norm_name = norm_company(name)
+        if booth_num is None and norm_name and norm_name in seen_names:
+            continue
+
+        base = canonical_by_booth.get(booth_num, {}) if booth_num is not None else {}
+        desc = str(p.get("description") or base.get("description") or "")
         full = f"{name} {desc}"
-        org_type = "media" if any(k in full.casefold() for k in ("информац", "новост", "news", "биомолекула", "пцр")) else "pharma_bd"
+
+        raw_cat = str(p.get("category") or "").strip().lower()
+        org_type = str(p.get("org_type") or "").strip()
+        if not org_type:
+            if raw_cat in _PARTNER_CAT_TO_ORG_TYPE:
+                org_type = _PARTNER_CAT_TO_ORG_TYPE[raw_cat]
+            elif base.get("org_type"):
+                org_type = str(base["org_type"])
+            elif any(k in full.casefold() for k in ("информац", "новост", "news", "биомолекула", "пцр")):
+                org_type = "media"
+            else:
+                org_type = "pharma_bd"
+
+        raw_mods = _parse_interests_field(p.get("modalities")) if p.get("modalities") is not None else []
+        mods = canonicalize_modalities(raw_mods, limit=5) or list(base.get("modalities") or []) or extract_modalities(full, limit=4) or ["diagnostics_ai_bio"]
+        raw_tas = _parse_interests_field(p.get("therapeutic_areas")) if p.get("therapeutic_areas") is not None else []
+        tas = canonicalize_therapeutic_areas(raw_tas, limit=5) or list(base.get("therapeutic_areas") or []) or extract_therapeutic_areas(full, limit=4) or ["platform_agnostic"]
+
+        offering_intents = _parse_interests_field(p.get("offering_intents")) or list(base.get("offering_intents") or []) or (
+            ["rd_collaboration"] if org_type == "media" else (["contract_services"] if org_type == "cro_cdmo" else ["in_licensing", "co_development"])
+        )
+        seeking_intents = _parse_interests_field(p.get("seeking_intents")) or list(base.get("seeking_intents") or []) or (
+            ["rd_collaboration"] if org_type == "media" else ["outsource_cro_cdmo"]
+        )
+        dev_stages = canonicalize_dev_stages(_parse_interests_field(p.get("dev_stages"))) or list(base.get("dev_stages") or []) or extract_dev_stages(full) or ["preclinical_ind", "phase_1_2"]
+
         items.append({
             "id": pid,
-            "booth_number": p.get("booth_number"),
-            "map_zone_id": p.get("map_zone_id") or "",
-            "name": name,
+            "booth_number": booth_num,
+            "floor2_place_id": str(p.get("floor2_place_id") or base.get("floor2_place_id") or ""),
+            "map_zone_id": str(p.get("map_zone_id") or base.get("map_zone_id") or ""),
+            "name": name or str(base.get("name") or pid),
             "org_type": org_type,
             "description": desc,
-            "url": str(p.get("url") or p.get("source_url") or ""),
+            "url": str(p.get("website") or p.get("url") or p.get("source_url") or ""),
             "image_url": str(p.get("image_url") or ""),
-            "modalities": extract_modalities(full, limit=4) or ["diagnostics_ai_bio"],
-            "therapeutic_areas": extract_therapeutic_areas(full, limit=4) or ["platform_agnostic"],
-            "offering_intents": ["rd_collaboration"] if org_type == "media" else ["in_licensing", "co_development"],
-            "seeking_intents": ["rd_collaboration"],
-            "dev_stages": extract_dev_stages(full) or ["preclinical_ind", "phase_1_2"],
+            "modalities": mods,
+            "therapeutic_areas": tas,
+            "offering_intents": offering_intents,
+            "seeking_intents": seeking_intents,
+            "dev_stages": dev_stages,
         })
         seen_ids.add(pid)
+        if booth_num is not None:
+            seen_booths.add(booth_num)
+        if norm_name:
+            seen_names.add(norm_name)
+
+    # 2. Backfill any missing official booths 9-31 from synced CANONICAL_BOOTHS
+    for b in CANONICAL_BOOTHS:
+        bnum = b.get("booth_number")
+        if b["id"] in seen_ids or (bnum is not None and int(bnum) in seen_booths):
+            continue
+        items.append(dict(b))
+        seen_ids.add(b["id"])
+        if bnum is not None:
+            seen_booths.add(int(bnum))
+
     return items
 
 
@@ -3723,14 +4270,20 @@ def recommend_partners(
     db_partners: Sequence[Mapping[str, Any]] | None = None,
     *,
     viewer_profile: Mapping[str, Any] | None = None,
-    vectors: Mapping[tuple[str, str], tuple[bytes, float]] | None = None,
+    vectors: Mapping[tuple[str, str], Any] | None = None,
     limit: int = 10,
 ) -> dict[str, Any]:
     """Complementary Exhibitor / Booth (9-31) Recommender."""
-    resolved = resolve_profile(viewer, viewer_profile)
+    viewer_id = str(viewer.get("id") or "")
+    resolved = resolve_profile(
+        viewer,
+        viewer_profile,
+        semantic_vector=_stored_semantic_vector_for_person(vectors, viewer_id),
+    )
     partners = get_all_partners(db_partners)
     seek_txt, _ = build_canonical_texts(resolved)
     user_vec = encode_text_128d(seek_txt, extra_tags=resolved["modalities"] + resolved["therapeutic_areas"])
+    user_vec_q = quantize_int8(user_vec)
 
     u_persona = resolved["persona"]
     u_seeking = set(resolved["seeking_intents"])
@@ -3786,16 +4339,16 @@ def recommend_partners(
 
         stage_s, _ = compute_axis2_stage(resolved["dev_stages"], p.get("dev_stages") or [])
 
-        if vectors and ("partner", pid) in vectors:
-            pv_b, pv_s = vectors[("partner", pid)]
-            uv_b, uv_s = quantize_int8(user_vec)
-            sem = max(0.0, min(1.0, dot_int8(uv_b, uv_s, pv_b, pv_s)))
-        else:
-            p_vec = encode_text_128d(
-                f"{p['name']} {p.get('description', '')}",
-                extra_tags=list(p_mods) + list(p_tas),
-            )
-            sem = max(0.0, min(1.0, cosine_f32(user_vec, p_vec)))
+        sem = _entity_semantic_similarity(
+            viewer_id=viewer_id,
+            entity_type="partner",
+            entity_id=pid,
+            entity_text=f"{p['name']} {p.get('description', '')}",
+            user_fallback_vec=user_vec,
+            user_fallback_q=user_vec_q,
+            vectors=vectors,
+            entity_extra_tags=list(p_mods) + list(p_tas),
+        )
 
         score = 0.42 * role_fit + 0.28 * (0.65 * mod_j + 0.35 * ta_j) + 0.15 * stage_s + 0.15 * sem
         booth = p.get("booth_number")
@@ -3860,17 +4413,23 @@ def recommend_news(
     *,
     viewer_profile: Mapping[str, Any] | None = None,
     favorite_post_ids: set[str] | None = None,
-    vectors: Mapping[tuple[str, str], tuple[bytes, float]] | None = None,
+    vectors: Mapping[tuple[str, str], Any] | None = None,
     limit: int = 10,
     band_width: float = 0.02,
 ) -> dict[str, Any]:
     """Freshness-banded personalized news feed."""
-    resolved = resolve_profile(viewer, viewer_profile)
+    viewer_id = str(viewer.get("id") or "")
+    resolved = resolve_profile(
+        viewer,
+        viewer_profile,
+        semantic_vector=_stored_semantic_vector_for_person(vectors, viewer_id),
+    )
     seek_txt, offer_txt = build_canonical_texts(resolved)
     user_vec = encode_text_128d(
         seek_txt + " " + offer_txt,
         extra_tags=resolved["modalities"] + resolved["therapeutic_areas"],
     )
+    user_vec_q = quantize_int8(user_vec)
     fav_ids = set(favorite_post_ids or set())
     u_mods = set(resolved["modalities"])
     u_tas = set(resolved["therapeutic_areas"])
@@ -3889,13 +4448,15 @@ def recommend_news(
         mod_j = _weighted_jaccard(u_mods, p_mods)
         ta_j = _weighted_jaccard(u_tas, p_tas)
 
-        if vectors and ("news", pid) in vectors:
-            nv_b, nv_s = vectors[("news", pid)]
-            uv_b, uv_s = quantize_int8(user_vec)
-            sem = max(0.0, min(1.0, dot_int8(uv_b, uv_s, nv_b, nv_s)))
-        else:
-            n_vec = encode_text_128d(full)
-            sem = max(0.0, min(1.0, cosine_f32(user_vec, n_vec)))
+        sem = _entity_semantic_similarity(
+            viewer_id=viewer_id,
+            entity_type="news",
+            entity_id=pid,
+            entity_text=full,
+            user_fallback_vec=user_vec,
+            user_fallback_q=user_vec_q,
+            vectors=vectors,
+        )
 
         # Career/education boost for academia_talent
         persona_boost = 0.0

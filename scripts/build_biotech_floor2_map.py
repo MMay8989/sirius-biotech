@@ -1,11 +1,11 @@
-#!/opt/miniconda3/bin/python3
+#!/usr/bin/env python3
 """
 Deterministic Map Fusion Builder for Sirius Biotech 2026/2027 — Floor 2.
 
-Reads read-only source assets from:
-  /Users/nikitasyzdykov/Desktop/SBS/navigator/src/main/assets/map/
-Produces sanitized, fused, NavigatorEngine-compatible Floor-2 artifacts in:
-  /Users/nikitasyzdykov/Desktop/SBS/build/biotech-floor2-map/
+Reads read-only source assets from `--src-dir` (or `$SBS_MAP_SRC_DIR`,
+default `<workspace>/navigator/src/main/assets/map`) and produces sanitized,
+fused, NavigatorEngine-compatible Floor-2 artifacts in `--out-dir` (or
+`$SBS_MAP_OUT_DIR`, default `<workspace>/build/biotech-floor2-map`).
 
 Outputs:
   - floor2.bin
@@ -23,6 +23,7 @@ Outputs:
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import heapq
 import html
@@ -51,8 +52,15 @@ from scipy.spatial import cKDTree
 # PATHS & CONSTANTS
 # =============================================================================
 
-SRC_DIR = Path("/Users/nikitasyzdykov/Desktop/SBS/navigator/src/main/assets/map")
-OUT_DIR = Path("/Users/nikitasyzdykov/Desktop/SBS/build/biotech-floor2-map")
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+WORKSPACE_ROOT = REPO_ROOT.parent
+
+DEFAULT_SRC_DIR = WORKSPACE_ROOT / "navigator" / "src" / "main" / "assets" / "map"
+DEFAULT_OUT_DIR = WORKSPACE_ROOT / "build" / "biotech-floor2-map"
+
+SRC_DIR = Path(os.environ.get("SBS_MAP_SRC_DIR") or DEFAULT_SRC_DIR)
+OUT_DIR = Path(os.environ.get("SBS_MAP_OUT_DIR") or DEFAULT_OUT_DIR)
 
 # Display rotation (+17.60 deg CW aligns East Wing vertically & Atrium south,
 # matching official Sirius Biotech 2026 PDF orientation).
@@ -174,7 +182,7 @@ BOOTHS_SPEC: List[Dict[str, Any]] = [
     {"num": 12, "name": "ДИАЭМ",                                "local": (-65.0, 78.0),  "size": (3.4, 3.6), "aliases": ["diaem", "диаэм", "стенд 12"]},
     {"num": 13, "name": "BioEngine",                            "local": (-65.0, 72.0),  "size": (3.4, 3.6), "aliases": ["биоэнджин", "стенд 13"]},
     {"num": 14, "name": "Озон фармацевтика / Мабскейл",         "local": (-65.0, 66.0),  "size": (3.4, 3.6), "aliases": ["озон", "мабскейл", "ozon", "mabscale", "стенд 14"]},
-    {"num": 15, "name": "Физлабприбор",                         "local": (-65.0, 60.0),  "size": (3.4, 3.6), "aliases": ["физлаб", "стенд 15"]},
+    {"num": 15, "name": "Физлабприбор",                         "local": (-66.5, 60.0),  "size": (3.4, 3.6), "aliases": ["физлаб", "стенд 15"]},
     {"num": 16, "name": "Лакопа",                               "local": (-65.0, 54.0),  "size": (3.4, 3.6), "aliases": ["lakopa", "стенд 16"]},
     {"num": 17, "name": "Артбиолент",                           "local": (-65.0, 48.0),  "size": (3.4, 3.6), "aliases": ["artbiolent", "стенд 17"]},
     {"num": 18, "name": "АстраЗенека",                          "local": (-79.2, 80.4),  "size": (4.6, 4.4), "aliases": ["astrazeneca", "астразенека", "стенд 18"]},
@@ -1420,7 +1428,30 @@ def render_doors_qa_png(
 # MAIN PIPELINE
 # =============================================================================
 
-def main() -> None:
+def _parse_cli_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Deterministic Map Fusion Builder for Sirius Biotech 2026/2027 — Floor 2.",
+    )
+    parser.add_argument(
+        "--src-dir",
+        type=Path,
+        default=Path(os.environ.get("SBS_MAP_SRC_DIR") or DEFAULT_SRC_DIR),
+        help="Read-only source Floor-2 navigator map assets directory (env: SBS_MAP_SRC_DIR).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path(os.environ.get("SBS_MAP_OUT_DIR") or DEFAULT_OUT_DIR),
+        help="Output directory for built Floor-2 map artifacts (env: SBS_MAP_OUT_DIR).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    global SRC_DIR, OUT_DIR
+    args = _parse_cli_args(argv)
+    SRC_DIR = args.src_dir.expanduser().resolve()
+    OUT_DIR = args.out_dir.expanduser().resolve()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     print(f"[1/8] Reading source assets from {SRC_DIR} (read-only)...")
     meta_src = json.loads((SRC_DIR / "meta.json").read_text(encoding="utf-8"))
@@ -2318,7 +2349,7 @@ def main() -> None:
             meta_labels.append([lx, ly, p["name"], p["subtitle"], 2])
         elif p["category"] == "booth":
             meta_labels.append([lx, ly, f"Стенд {p['boothNumber']}", p["shortName"], 1])
-        elif p["category"] in ("service", "info", "photozone", "wc"):
+        elif p["category"] in ("service", "info", "photozone", "wc", "escalator"):
             meta_labels.append([lx, ly, p["shortName"], p["subtitle"], 1])
 
     # Public escalator connectors (Floor 2 ONLY!)
@@ -2383,9 +2414,9 @@ def main() -> None:
         labels_abs: List[List[float]] = []
 
         if rid == 1108:
-            # Attach every exhibition booth & corridor service POI located inside 1108
+            # Attach every exhibition booth & corridor service/escalator POI located inside 1108
             for p in pois:
-                if p["roomId"] == 1108 and p["category"] in ("booth", "service", "info", "photozone", "entrance", "registration"):
+                if p["roomId"] == 1108 and p["category"] in ("booth", "service", "info", "photozone", "entrance", "registration", "escalator"):
                     if p["category"] == "booth":
                         nums.append(f"Стенд {p['boothNumber']}")
                         names.append(p["shortName"])
@@ -2687,21 +2718,27 @@ def main() -> None:
                 if nv > best_clr[nr, nc] + 1e-6:
                     best_clr[nr, nc] = nv
                     heapq.heappush(pq_c, (-nv, nr, nc))
-    clr_targets = [
-        ("plenary", 1.20),
-        ("ukrytie", 0.90),
-        ("library", 0.90),
-        ("wc_1", 0.90),
-        ("wc_2", 0.90),
-        ("wc_3", 0.90),
-    ]
+    min_clr_by_id = {"plenary": 1.20}
     clr_report = []
-    for tid_c, min_m in clr_targets:
-        gr_c, gc_c = poi_by_id[tid_c]["grid"]
-        clr_m = float(best_clr[gr_c - r_cmin, gc_c - c_cmin]) * res
-        assert clr_m >= min_m - 1e-6, f"Clearance pinch for {tid_c}: {clr_m:.3f}m < {min_m:.2f}m!"
-        clr_report.append(f"{tid_c}={clr_m:.2f}m")
-    print(f"      Clearance QA (from Вход № 1): {', '.join(clr_report)} | {len(places_rooms)}/{len(places_rooms)} rooms reachable (4-conn)")
+    min_all_poi_clr = float("inf")
+    min_all_poi_id = ""
+    for p in pois:
+        pid_c = p["id"]
+        gr_c, gc_c = p["grid"]
+        local_clr_m = float(dt_clr[gr_c, gc_c]) * res
+        path_clr_m = float(best_clr[gr_c - r_cmin, gc_c - c_cmin]) * res
+        req_m = min_clr_by_id.get(pid_c, 0.90)
+        assert local_clr_m >= req_m - 1e-6, f"Local wall clearance pinch for {pid_c}: {local_clr_m:.3f}m < {req_m:.2f}m!"
+        assert path_clr_m >= req_m - 1e-6, f"Route clearance pinch for {pid_c}: {path_clr_m:.3f}m < {req_m:.2f}m!"
+        if path_clr_m < min_all_poi_clr:
+            min_all_poi_clr = path_clr_m
+            min_all_poi_id = pid_c
+        if pid_c in ("plenary", "ukrytie", "library", "wc_1", "wc_2", "wc_3", "booth_15"):
+            clr_report.append(f"{pid_c}={path_clr_m:.2f}m")
+    print(
+        f"      Clearance QA (all {len(pois)}/{len(pois)} POIs >=0.90m, min={min_all_poi_id}:{min_all_poi_clr:.2f}m): "
+        f"{', '.join(clr_report)} | {len(places_rooms)}/{len(places_rooms)} rooms reachable (4-conn)"
+    )
 
     # 8b. Verify nav2.u16 and nav2.u16.gz match byte-for-byte
     raw_u16 = (OUT_DIR / "nav2.u16").read_bytes()

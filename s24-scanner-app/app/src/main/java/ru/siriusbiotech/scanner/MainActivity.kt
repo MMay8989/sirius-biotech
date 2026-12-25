@@ -325,8 +325,9 @@ class MainActivity : ComponentActivity() {
         sensorWifiLogger.pauseRecording()
 
         lifecycleScope.launch(Dispatchers.IO) {
-            // Brief settle for async keyframe writes in progress
-            delay(350L)
+            // Deterministically drain all queued keyframe/plane encodes and JSONL sensor/Wi-Fi writes
+            arScanner.awaitFlush()
+            sensorWifiLogger.awaitFlush()
             val summary = ColmapSessionExporter.exportSession(
                 sessionDir = dir,
                 sessionId = id,

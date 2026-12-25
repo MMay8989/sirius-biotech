@@ -35,8 +35,8 @@ SEED_POLLS: list[dict] = [
         "session_id": "",
         "status": "active",
         "options": [
-            ("opt-focus-1", "Поиск партнёров для лицензирования (in/out-licensing)"),
-            ("opt-focus-2", "Контрактная разработка и GMP-производство (CRO/CDMO)"),
+            ("opt-focus-1", "Поиск партнёров для лицензирования и совместных разработок"),
+            ("opt-focus-2", "Контрактные исследования и биофармпроизводство"),
             ("opt-focus-3", "Привлечение венчурных инвестиций и грантов"),
             ("opt-focus-4", "Научные коллаборации и трансфер технологий"),
         ],
@@ -171,21 +171,25 @@ def _get_db():
     return _default_db()
 
 
-def _broadcast_polls_updated(poll_id: str = "", action: str = "update") -> None:
+def _host_candidates() -> list:
+    candidates: list = []
+    if _db_fn is not None:
+        fn = _db_fn
+        while hasattr(fn, "__wrapped__"):
+            fn = fn.__wrapped__
+        db_globals = getattr(fn, "__globals__", None)
+        if isinstance(db_globals, dict):
+            candidates.append(db_globals)
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            candidates.append(mod)
+    return candidates
+
+
+def _broadcast_content_updated(kind: str = "polls", item_id: str = "", action: str = "update") -> None:
     try:
-        candidates: list = []
-        if _db_fn is not None:
-            fn = _db_fn
-            while hasattr(fn, "__wrapped__"):
-                fn = fn.__wrapped__
-            db_globals = getattr(fn, "__globals__", None)
-            if isinstance(db_globals, dict):
-                candidates.append(db_globals)
-        for mod_name in ("main", "sbs_main"):
-            mod = sys.modules.get(mod_name)
-            if mod is not None:
-                candidates.append(mod)
-        for target in candidates:
+        for target in _host_candidates():
             if isinstance(target, dict):
                 publish_all = target.get("publish_all")
                 broadcast_fn = target.get("broadcast_content_updated") or target.get("_broadcast_content_event")
@@ -195,16 +199,157 @@ def _broadcast_polls_updated(poll_id: str = "", action: str = "update") -> None:
                     target, "_broadcast_content_event", None
                 )
             if callable(publish_all):
-                publish_all("content_updated", {"kind": "polls", "id": poll_id, "action": action})
+                publish_all("content_updated", {"kind": kind, "id": item_id, "action": action})
                 return
             if callable(broadcast_fn):
-                broadcast_fn("polls")
+                broadcast_fn(kind)
                 return
     except Exception:
         pass
 
 
+def _broadcast_polls_updated(poll_id: str = "", action: str = "update") -> None:
+    _broadcast_content_updated("polls", poll_id, action)
+
+
+def _log_admin_audit(
+    conn: sqlite3.Connection,
+    admin_user: dict,
+    action: str,
+    target_type: str,
+    target_id: str,
+    request: Request | None = None,
+    details: dict | None = None,
+) -> None:
+    """Append immutable admin audit log record for /admin/polls-api, /api/v1/admin/polls & session_qa (P1-17)."""
+    if not _table_exists(conn, "admin_audit_log"):
+        return
+    for target in _host_candidates():
+        log_fn = target.get("log_admin_audit") if isinstance(target, dict) else getattr(target, "log_admin_audit", None)
+        if callable(log_fn):
+            log_fn(
+                conn,
+                admin_user.get("id", ""),
+                admin_user.get("role", ""),
+                action,
+                target_type,
+                target_id,
+                request=request,
+                details=details or {},
+            )
+            return
+    ip = ""
+    if request is not None:
+        if request.client:
+            ip = str(request.client.host or "")[:120]
+        try:
+            request.state.audit_logged = True
+        except Exception:
+            pass
+    conn.execute(
+        "INSERT INTO admin_audit_log(created_at,actor_id,actor_role,action,target_type,target_id,ip,details_json) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (
+            _utcnow_iso(),
+            str(admin_user.get("id") or "")[:100],
+            str(admin_user.get("role") or "")[:40],
+            str(action or "")[:100],
+            str(target_type or "")[:60],
+            str(target_id or "")[:160],
+            ip,
+            json.dumps(details or {}, ensure_ascii=False),
+        ),
+    )
+
+
+def _is_forum_closed() -> bool:
+    """Check whether summit archive/read-only mode is active (matches main.forum_closed(), P1-17)."""
+    for target in _host_candidates():
+        fn = target.get("forum_closed") if isinstance(target, dict) else getattr(target, "forum_closed", None)
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:
+                pass
+    return os.getenv("SBS_FORUM_CLOSED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _has_questions_table(conn: sqlite3.Connection) -> bool:
+    return (
+        _table_exists(conn, "questions")
+        and _column_exists(conn, "questions", "status")
+        and _column_exists(conn, "questions", "response")
+    )
+
+
+def _qa_status_to_question_status(status: str) -> str:
+    if status == "answered":
+        return "answered"
+    if status == "hidden":
+        return "hidden"
+    return "pending"
+
+
+def _question_status_to_qa_status(status: str) -> str:
+    if status == "answered":
+        return "answered"
+    if status == "hidden":
+        return "hidden"
+    return "published"
+
+
+def _sync_session_qa_to_questions(conn: sqlite3.Connection) -> None:
+    """Ensure any existing `session_qa` rows are visible in `questions` (`/admin/api/questions`, P1-18)."""
+    if not _has_questions_table(conn):
+        return
+    rows = conn.execute(
+        "SELECT sq.id, sq.person_id, sq.session_id, sq.text, sq.status, sq.answer, sq.created_at "
+        "FROM session_qa sq "
+        "LEFT JOIN questions q ON q.id = sq.id "
+        "WHERE q.id IS NULL"
+    ).fetchall()
+    for r in rows:
+        q_status = _qa_status_to_question_status(r["status"])
+        ts = r["created_at"] or _utcnow_iso()
+        conn.execute(
+            "INSERT OR IGNORE INTO questions(id, person_id, session_id, text, status, response, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (r["id"], r["person_id"], r["session_id"], r["text"], q_status, r["answer"] or "", ts, ts),
+        )
+
+
+def _sync_questions_to_session_qa(conn: sqlite3.Connection, session_id: str | None = None) -> None:
+    """Pull moderation changes from `questions` (`/admin/api/questions/{id}`) into `session_qa` (P1-18)."""
+    if not _has_questions_table(conn):
+        return
+    if session_id is not None:
+        rows = conn.execute(
+            "SELECT sq.id, sq.status AS qa_status, sq.answer AS qa_answer, "
+            "       q.status AS q_status, q.response AS q_response "
+            "FROM session_qa sq "
+            "JOIN questions q ON q.id = sq.id "
+            "WHERE sq.session_id = ?",
+            (session_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT sq.id, sq.status AS qa_status, sq.answer AS qa_answer, "
+            "       q.status AS q_status, q.response AS q_response "
+            "FROM session_qa sq "
+            "JOIN questions q ON q.id = sq.id"
+        ).fetchall()
+    for r in rows:
+        desired_status = _question_status_to_qa_status(r["q_status"] or "pending")
+        desired_answer = r["q_response"] or ""
+        if r["qa_status"] != desired_status or (r["qa_answer"] or "") != desired_answer:
+            conn.execute(
+                "UPDATE session_qa SET status=?, answer=? WHERE id=?",
+                (desired_status, desired_answer, r["id"]),
+            )
+
+
 def _create_and_seed(conn: sqlite3.Connection) -> None:
+    was_in_tx = conn.in_transaction
     for stmt in _SCHEMA_STATEMENTS:
         conn.execute(stmt)
     existing = conn.execute("SELECT COUNT(*) FROM polls").fetchone()[0]
@@ -221,13 +366,29 @@ def _create_and_seed(conn: sqlite3.Connection) -> None:
                     "INSERT OR IGNORE INTO poll_options(id, poll_id, text, sort_order) VALUES(?, ?, ?, ?)",
                     (opt_id, poll["id"], opt_text, idx),
                 )
+    _sync_session_qa_to_questions(conn)
+    # P2-07: Commit implicit DML transaction opened by seed INSERTs before subsequent BEGIN IMMEDIATE
+    if not was_in_tx and conn.in_transaction:
+        conn.commit()
+
+
+_REQUIRED_TABLES: tuple[str, ...] = (
+    "polls",
+    "poll_options",
+    "poll_votes",
+    "session_qa",
+    "session_qa_upvotes",
+    "session_ratings",
+)
 
 
 def _ensure_tables(conn: sqlite3.Connection) -> None:
-    has_table = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='polls'"
-    ).fetchone()
-    if not has_table:
+    placeholders = ",".join("?" for _ in _REQUIRED_TABLES)
+    present = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+        _REQUIRED_TABLES,
+    ).fetchone()[0]
+    if int(present) < len(_REQUIRED_TABLES):
         _create_and_seed(conn)
 
 
@@ -343,12 +504,11 @@ def get_current_user(request: Request) -> dict:
 
 
 def require_admin(request: Request) -> dict:
-    auth = request.headers.get("authorization", "")
-    if auth.startswith("Bearer "):
-        user, _ = _lookup_token_user(auth[7:].strip(), "api")
-        if user["role"] not in ("admin", "organizer"):
-            raise HTTPException(status_code=403, detail="Organizer access required")
-        return user
+    """Unified admin/organizer/viewer auth matching main.py (P1-17):
+    - Checks `sbs_admin` web cookie FIRST (enforcing CSRF on writes & read-only for viewer).
+    - Accepts `Bearer` API token ONLY on non-`/admin/*` paths (e.g. `/api/v1/admin/*`), never `/admin/*`.
+    - Enforces `forum_closed` read-only archive mode identically on `/admin/*` and `/api/v1/admin/*`.
+    """
     cookie_token = request.cookies.get(COOKIE_NAME, "")
     if cookie_token:
         user, csrf = _lookup_token_user(cookie_token, "web")
@@ -360,6 +520,18 @@ def require_admin(request: Request) -> dict:
             header_csrf = request.headers.get("x-csrf-token", "")
             if not header_csrf or not hmac.compare_digest(_digest(header_csrf), csrf):
                 raise HTTPException(status_code=403, detail="CSRF token required")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and _is_forum_closed():
+            raise HTTPException(status_code=403, detail="Саммит завершён: доступен только архив")
+        return user
+    auth = request.headers.get("authorization", "")
+    if auth.startswith("Bearer ") and not request.url.path.startswith("/admin/"):
+        user, _ = _lookup_token_user(auth[7:].strip(), "api")
+        if user["role"] not in ("admin", "organizer", "viewer"):
+            raise HTTPException(status_code=403, detail="Organizer access required")
+        if user["role"] == "viewer" and request.method not in ("GET", "HEAD"):
+            raise HTTPException(status_code=403, detail="Read-only access")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and _is_forum_closed():
+            raise HTTPException(status_code=403, detail="Саммит завершён: доступен только архив")
         return user
     raise HTTPException(status_code=401, detail="Admin authentication required")
 
@@ -410,12 +582,22 @@ class PollCreateRequest(StrictModel):
         return cleaned
 
 
+class PollOptionInput(StrictModel):
+    id: str | None = Field(default=None, max_length=100)
+    text: str = Field(min_length=1, max_length=200)
+
+    @field_validator("text")
+    @classmethod
+    def clean_opt_text(cls, value: str) -> str:
+        return sanitize_text(value, 200)
+
+
 class PollUpdateRequest(StrictModel):
     question: str | None = Field(default=None, min_length=3, max_length=300)
     description: str | None = Field(default=None, max_length=1000)
     session_id: str | None = Field(default=None, max_length=100)
     status: Literal["active", "closed"] | None = None
-    options: list[str] | None = Field(default=None, min_length=2, max_length=12)
+    options: list[str | PollOptionInput] | None = Field(default=None, min_length=2, max_length=12)
 
     @field_validator("question")
     @classmethod
@@ -436,22 +618,39 @@ class PollUpdateRequest(StrictModel):
 
     @field_validator("options")
     @classmethod
-    def clean_options(cls, values: list[str] | None) -> list[str] | None:
+    def clean_options(cls, values: list[str | PollOptionInput] | None) -> list[PollOptionInput] | None:
         if values is None:
             return None
-        cleaned: list[str] = []
+        cleaned: list[PollOptionInput] = []
         seen: set[str] = set()
         for raw in values:
-            item = sanitize_text(raw, 200)
-            if not item:
+            if isinstance(raw, PollOptionInput):
+                item_text = sanitize_text(raw.text, 200)
+                item_id = (raw.id or "").strip() or None
+            else:
+                item_text = sanitize_text(str(raw), 200)
+                item_id = None
+            if not item_text:
                 continue
-            key = item.casefold()
+            key = item_text.casefold()
             if key not in seen:
                 seen.add(key)
-                cleaned.append(item)
+                cleaned.append(PollOptionInput(id=item_id, text=item_text))
         if len(cleaned) < 2:
             raise ValueError("At least 2 distinct non-empty poll options are required")
         return cleaned
+
+
+class SessionQAModerateRequest(StrictModel):
+    status: Literal["published", "answered", "hidden"] | None = None
+    answer: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("answer")
+    @classmethod
+    def clean_answer(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return sanitize_text(value, 2000)
 
 
 class SessionQACreateRequest(StrictModel):
@@ -629,6 +828,7 @@ def vote_poll(
 @router.post("/admin/polls-api", status_code=201)
 def create_poll(
     data: PollCreateRequest,
+    request: Request,
     admin_user: dict = Depends(require_admin),
 ):
     poll_id = "poll_" + secrets.token_hex(8)
@@ -647,6 +847,15 @@ def create_poll(
                 "INSERT INTO poll_options(id, poll_id, text, sort_order) VALUES(?, ?, ?, ?)",
                 (opt_id, poll_id, opt_text, idx),
             )
+        _log_admin_audit(
+            conn,
+            admin_user,
+            "poll.create",
+            "poll",
+            poll_id,
+            request=request,
+            details={"status": data.status, "options_count": len(data.options)},
+        )
         poll_row = conn.execute("SELECT * FROM polls WHERE id=?", (poll_id,)).fetchone()
         result = _build_poll_view(conn, poll_row, admin_user["id"])
     _broadcast_polls_updated(poll_id, "create")
@@ -676,7 +885,14 @@ def admin_list_polls(
     return {"polls": polls, "total": len(polls)}
 
 
-def _update_poll_impl(poll_id: str, data: PollUpdateRequest, admin_user: dict, *, action: str = "update") -> dict:
+def _update_poll_impl(
+    poll_id: str,
+    data: PollUpdateRequest,
+    admin_user: dict,
+    *,
+    request: Request | None = None,
+    action: str = "update",
+) -> dict:
     with _get_db() as conn:
         _ensure_tables(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -696,16 +912,54 @@ def _update_poll_impl(poll_id: str, data: PollUpdateRequest, admin_user: dict, *
                 "SELECT id, text FROM poll_options WHERE poll_id=? ORDER BY sort_order ASC, id ASC",
                 (poll_id,),
             ).fetchall()
+            old_ids = {r["id"] for r in old_opts}
             old_by_norm = {r["text"].strip().casefold(): r["id"] for r in old_opts}
+
+            # P1-16: Preserve votes when editing option text for BOTH structured `{id, text}` payloads
+            # AND plain `list[str]` payloads (as sent by admin.js):
+            #   Pass 1: explicit option ID match
+            #   Pass 2: exact normalized text match (preserves votes across reorders & deletions)
+            #   Pass 3: positional in-place update when caller sent plain strings without explicit IDs
+            has_explicit_ids = any(
+                isinstance(opt_item, PollOptionInput) and bool(opt_item.id)
+                for opt_item in data.options
+            )
+            assigned_ids: list[str | None] = [None] * len(data.options)
             kept_ids: set[str] = set()
-            for idx, opt_text in enumerate(data.options):
-                norm_key = opt_text.strip().casefold()
-                existing_opt_id = old_by_norm.get(norm_key)
+
+            # Pass 1: explicit option IDs
+            for idx, opt_item in enumerate(data.options):
+                opt_id = opt_item.id if isinstance(opt_item, PollOptionInput) else None
+                if opt_id and opt_id in old_ids and opt_id not in kept_ids:
+                    assigned_ids[idx] = opt_id
+                    kept_ids.add(opt_id)
+
+            # Pass 2: exact normalized text match
+            for idx, opt_item in enumerate(data.options):
+                if assigned_ids[idx] is not None:
+                    continue
+                opt_text = opt_item.text if isinstance(opt_item, PollOptionInput) else str(opt_item)
+                existing_opt_id = old_by_norm.get(opt_text.strip().casefold())
                 if existing_opt_id and existing_opt_id not in kept_ids:
+                    assigned_ids[idx] = existing_opt_id
                     kept_ids.add(existing_opt_id)
+
+            # Pass 3: positional in-place edit match for plain string lists (no explicit IDs sent)
+            if not has_explicit_ids:
+                for idx in range(min(len(data.options), len(old_opts))):
+                    if assigned_ids[idx] is not None:
+                        continue
+                    candidate_id = old_opts[idx]["id"]
+                    if candidate_id not in kept_ids:
+                        assigned_ids[idx] = candidate_id
+                        kept_ids.add(candidate_id)
+
+            for idx, opt_item in enumerate(data.options):
+                opt_text = opt_item.text if isinstance(opt_item, PollOptionInput) else str(opt_item)
+                if assigned_ids[idx] is not None:
                     conn.execute(
                         "UPDATE poll_options SET text=?, sort_order=? WHERE id=?",
-                        (opt_text, idx, existing_opt_id),
+                        (opt_text, idx, assigned_ids[idx]),
                     )
                 else:
                     new_opt_id = "opt_" + secrets.token_hex(6)
@@ -718,6 +972,15 @@ def _update_poll_impl(poll_id: str, data: PollUpdateRequest, admin_user: dict, *
                 if row["id"] not in kept_ids:
                     conn.execute("DELETE FROM poll_votes WHERE poll_id=? AND option_id=?", (poll_id, row["id"]))
                     conn.execute("DELETE FROM poll_options WHERE id=?", (row["id"],))
+        _log_admin_audit(
+            conn,
+            admin_user,
+            f"poll.{action}",
+            "poll",
+            poll_id,
+            request=request,
+            details={"status": new_status},
+        )
         updated = conn.execute("SELECT * FROM polls WHERE id=?", (poll_id,)).fetchone()
         result = _build_poll_view(conn, updated, admin_user["id"])
     _broadcast_polls_updated(poll_id, action)
@@ -731,26 +994,27 @@ def _update_poll_impl(poll_id: str, data: PollUpdateRequest, admin_user: dict, *
 def update_poll(
     poll_id: str,
     data: PollUpdateRequest,
+    request: Request,
     admin_user: dict = Depends(require_admin),
 ):
-    return _update_poll_impl(poll_id, data, admin_user, action="update")
+    return _update_poll_impl(poll_id, data, admin_user, request=request, action="update")
 
 
 @router.post("/api/v1/admin/polls/{poll_id}/close")
 @router.post("/admin/polls-api/{poll_id}/close")
-def close_poll(poll_id: str, admin_user: dict = Depends(require_admin)):
-    return _update_poll_impl(poll_id, PollUpdateRequest(status="closed"), admin_user, action="close")
+def close_poll(poll_id: str, request: Request, admin_user: dict = Depends(require_admin)):
+    return _update_poll_impl(poll_id, PollUpdateRequest(status="closed"), admin_user, request=request, action="close")
 
 
 @router.post("/api/v1/admin/polls/{poll_id}/reopen")
 @router.post("/admin/polls-api/{poll_id}/reopen")
-def reopen_poll(poll_id: str, admin_user: dict = Depends(require_admin)):
-    return _update_poll_impl(poll_id, PollUpdateRequest(status="active"), admin_user, action="reopen")
+def reopen_poll(poll_id: str, request: Request, admin_user: dict = Depends(require_admin)):
+    return _update_poll_impl(poll_id, PollUpdateRequest(status="active"), admin_user, request=request, action="reopen")
 
 
 @router.delete("/api/v1/admin/polls/{poll_id}")
 @router.delete("/admin/polls-api/{poll_id}")
-def delete_poll(poll_id: str, admin_user: dict = Depends(require_admin)):
+def delete_poll(poll_id: str, request: Request, admin_user: dict = Depends(require_admin)):
     with _get_db() as conn:
         _ensure_tables(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -760,8 +1024,170 @@ def delete_poll(poll_id: str, admin_user: dict = Depends(require_admin)):
         conn.execute("DELETE FROM poll_votes WHERE poll_id=?", (poll_id,))
         conn.execute("DELETE FROM poll_options WHERE poll_id=?", (poll_id,))
         conn.execute("DELETE FROM polls WHERE id=?", (poll_id,))
+        _log_admin_audit(conn, admin_user, "poll.delete", "poll", poll_id, request=request)
     _broadcast_polls_updated(poll_id, "delete")
     return {"ok": True, "deleted_id": poll_id}
+
+
+# ---------------------------------------------------------------------------
+# Admin Moderation for Mobile `session_qa` (P1-18)
+# ---------------------------------------------------------------------------
+
+def _serialize_admin_qa_row(r: sqlite3.Row) -> dict:
+    is_anon = bool(r["anonymous"])
+    if is_anon:
+        display_author = "Анонимный участник"
+    elif r["author_deleted"]:
+        display_author = "Удалённый участник"
+    else:
+        display_author = r["author_name"] or "Участник"
+    return {
+        "id": r["id"],
+        "session_id": r["session_id"],
+        "person_id": r["person_id"],
+        "author_name": r["author_name"] or "",
+        "display_author": display_author,
+        "anonymous": is_anon,
+        "text": r["text"],
+        "status": r["status"],
+        "answer": r["answer"] or "",
+        "upvotes": int(r["upvotes"]),
+        "created_at": r["created_at"],
+    }
+
+
+@router.get("/admin/session-qa-api")
+@router.get("/api/v1/admin/session-qa")
+def admin_list_session_qa(
+    response: Response,
+    session_id: str | None = Query(default=None, max_length=100),
+    status: Literal["published", "answered", "hidden"] | None = Query(default=None),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    admin_user: dict = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        _sync_questions_to_session_qa(conn, session_id)
+        clauses: list[str] = []
+        params: list = []
+        if session_id is not None:
+            clauses.append("q.session_id = ?")
+            params.append(session_id)
+        if status is not None:
+            clauses.append("q.status = ?")
+            params.append(status)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        total = int(
+            conn.execute(f"SELECT COUNT(*) FROM session_qa q {where}", params).fetchone()[0]
+        )
+        rows = conn.execute(
+            "SELECT q.*, COALESCE(p.deleted, 0) AS author_deleted, COALESCE(u.cnt, 0) AS upvotes "
+            "FROM session_qa q "
+            "LEFT JOIN people p ON p.id = q.person_id "
+            "LEFT JOIN (SELECT qa_id, COUNT(*) AS cnt FROM session_qa_upvotes GROUP BY qa_id) u "
+            "  ON u.qa_id = q.id "
+            f"{where} "
+            "ORDER BY q.created_at DESC, q.id DESC "
+            "LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+    items = [_serialize_admin_qa_row(r) for r in rows]
+    return {"items": items, "total": total}
+
+
+@router.patch("/admin/session-qa-api/{qa_id}")
+@router.patch("/api/v1/admin/session-qa/{qa_id}")
+def admin_moderate_session_qa(
+    qa_id: str,
+    data: SessionQAModerateRequest,
+    request: Request,
+    admin_user: dict = Depends(require_admin),
+):
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("SELECT * FROM session_qa WHERE id=?", (qa_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Question not found")
+        new_answer = data.answer if data.answer is not None else (existing["answer"] or "")
+        if data.status is not None:
+            new_status = data.status
+        elif data.answer is not None and new_answer and existing["status"] != "hidden":
+            new_status = "answered"
+        else:
+            new_status = existing["status"]
+        conn.execute(
+            "UPDATE session_qa SET status=?, answer=? WHERE id=?",
+            (new_status, new_answer, qa_id),
+        )
+        if _has_questions_table(conn):
+            now = _utcnow_iso()
+            q_status = _qa_status_to_question_status(new_status)
+            updated_q = conn.execute(
+                "UPDATE questions SET status=?, response=?, updated_at=? WHERE id=?",
+                (q_status, new_answer, now, qa_id),
+            ).rowcount
+            if not updated_q:
+                conn.execute(
+                    "INSERT OR IGNORE INTO questions("
+                    "id, person_id, session_id, text, status, response, created_at, updated_at"
+                    ") VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        qa_id,
+                        existing["person_id"],
+                        existing["session_id"],
+                        existing["text"],
+                        q_status,
+                        new_answer,
+                        existing["created_at"] or now,
+                        now,
+                    ),
+                )
+        _log_admin_audit(
+            conn,
+            admin_user,
+            "session_qa.moderate",
+            "session_qa",
+            qa_id,
+            request=request,
+            details={"status": new_status, "has_answer": bool(new_answer)},
+        )
+        row = conn.execute(
+            "SELECT q.*, COALESCE(p.deleted, 0) AS author_deleted, COALESCE(u.cnt, 0) AS upvotes "
+            "FROM session_qa q "
+            "LEFT JOIN people p ON p.id = q.person_id "
+            "LEFT JOIN (SELECT qa_id, COUNT(*) AS cnt FROM session_qa_upvotes GROUP BY qa_id) u "
+            "  ON u.qa_id = q.id "
+            "WHERE q.id = ?",
+            (qa_id,),
+        ).fetchone()
+        result = _serialize_admin_qa_row(row)
+    _broadcast_content_updated("session_qa", qa_id, "moderate")
+    return result
+
+
+@router.delete("/admin/session-qa-api/{qa_id}")
+@router.delete("/api/v1/admin/session-qa/{qa_id}")
+def admin_delete_session_qa(
+    qa_id: str,
+    request: Request,
+    admin_user: dict = Depends(require_admin),
+):
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("SELECT id FROM session_qa WHERE id=?", (qa_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Question not found")
+        conn.execute("DELETE FROM session_qa_upvotes WHERE qa_id=?", (qa_id,))
+        conn.execute("DELETE FROM session_qa WHERE id=?", (qa_id,))
+        if _has_questions_table(conn):
+            conn.execute("DELETE FROM questions WHERE id=?", (qa_id,))
+        _log_admin_audit(conn, admin_user, "session_qa.delete", "session_qa", qa_id, request=request)
+    _broadcast_content_updated("session_qa", qa_id, "delete")
+    return {"ok": True, "deleted_id": qa_id}
 
 
 @router.get("/api/v1/sessions/{session_id}/qa")
@@ -774,6 +1200,7 @@ def list_session_qa(
     with _get_db() as conn:
         _ensure_tables(conn)
         _require_published_session(conn, session_id)
+        _sync_questions_to_session_qa(conn, session_id)
         total = conn.execute(
             "SELECT COUNT(*) FROM session_qa WHERE session_id=? AND status!='hidden'",
             (session_id,),
@@ -831,11 +1258,20 @@ def submit_session_qa(
     with _get_db() as conn:
         _ensure_tables(conn)
         _require_published_session(conn, session_id)
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "INSERT INTO session_qa(id, session_id, person_id, author_name, text, anonymous, status, answer, created_at) "
             "VALUES(?, ?, ?, ?, ?, ?, 'published', '', ?)",
             (qa_id, session_id, user["id"], author_name, data.text, int(data.anonymous), now),
         )
+        # P1-18: Mirror into main.py `questions` table so mobile Q&A is visible & moderatable in `/admin/api/questions`.
+        if _has_questions_table(conn):
+            conn.execute(
+                "INSERT OR IGNORE INTO questions("
+                "id, person_id, session_id, text, status, response, created_at, updated_at"
+                ") VALUES(?, ?, ?, ?, 'pending', '', ?, ?)",
+                (qa_id, user["id"], session_id, data.text, now, now),
+            )
     return {
         "id": qa_id,
         "session_id": session_id,
@@ -861,6 +1297,7 @@ def toggle_session_qa_upvote(
         _ensure_tables(conn)
         _require_published_session(conn, session_id)
         conn.execute("BEGIN IMMEDIATE")
+        _sync_questions_to_session_qa(conn, session_id)
         qa_row = conn.execute(
             "SELECT id FROM session_qa WHERE id=? AND session_id=? AND status!='hidden'",
             (qa_id, session_id),

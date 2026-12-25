@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent)
 if _BACKEND_DIR not in sys.path:
@@ -123,6 +123,62 @@ def configure(
         _current_user_dep = current_user_dep
 
 
+_DDL_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS user_interest_profiles(
+        person_id TEXT PRIMARY KEY,
+        persona TEXT NOT NULL DEFAULT '',
+        seeking_intents TEXT NOT NULL DEFAULT '[]',
+        offering_intents TEXT NOT NULL DEFAULT '[]',
+        dev_stages TEXT NOT NULL DEFAULT '[]',
+        modalities TEXT NOT NULL DEFAULT '[]',
+        therapeutic_areas TEXT NOT NULL DEFAULT '[]',
+        skip_onboarding INTEGER NOT NULL DEFAULT 0,
+        scrutable_excludes TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL DEFAULT ''
+    )""",
+    """CREATE TABLE IF NOT EXISTS recsys_feedback(
+        id TEXT PRIMARY KEY,
+        person_id TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        target_kind TEXT NOT NULL DEFAULT 'person',
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        dwell_ms INTEGER,
+        meta TEXT NOT NULL DEFAULT '{}',
+        created_at REAL NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_recsys_fb_person_time ON recsys_feedback(person_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_recsys_fb_person_target ON recsys_feedback(person_id, target_id)",
+    """CREATE TABLE IF NOT EXISTS entity_vectors(
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        model_version TEXT NOT NULL DEFAULT 'fallback-v1',
+        dim INTEGER NOT NULL DEFAULT 128,
+        scale REAL NOT NULL,
+        vec_int8 BLOB NOT NULL,
+        text_hash TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (entity_type, entity_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_entity_vectors_type ON entity_vectors(entity_type, entity_id)",
+)
+
+
+def _ensure_tables(conn: sqlite3.Connection) -> None:
+    """Create RecSys tables only when missing (avoids write-lock DDL executescript on every read, P2-12)."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+        "AND name IN ('user_interest_profiles', 'recsys_feedback', 'entity_vectors')"
+    ).fetchone()
+    if row and int(row[0]) == 3:
+        return
+    was_in_tx = conn.in_transaction
+    for stmt in _DDL_STATEMENTS:
+        conn.execute(stmt)
+    if not was_in_tx and conn.in_transaction:
+        conn.commit()
+
+
 def init_tables(db_fn: Any = None) -> None:
     """Create RecSys tables idempotently.
 
@@ -133,21 +189,22 @@ def init_tables(db_fn: Any = None) -> None:
     """
     global _db_fn
     if isinstance(db_fn, sqlite3.Connection):
-        db_fn.executescript(TABLES_SQL)
+        for stmt in _DDL_STATEMENTS:
+            db_fn.execute(stmt)
         return
     if callable(db_fn):
         _db_fn = db_fn
     ctx_fn = _resolve_db_fn()
     with ctx_fn() as conn:
-        conn.executescript(TABLES_SQL)
+        for stmt in _DDL_STATEMENTS:
+            conn.execute(stmt)
 
 
 @contextmanager
 def _db_conn():
     ctx_fn = _resolve_db_fn()
     with ctx_fn() as conn:
-        # Ensure tables exist even when DB path rotates per pytest fixture
-        conn.executescript(TABLES_SQL)
+        _ensure_tables(conn)
         yield conn
 
 
@@ -245,19 +302,44 @@ class RecSysModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+_ALLOWED_PROFILE_DEV_STAGES: dict[str, str] = {
+    "discovery": "discovery",
+    "preclinical_ind": "preclinical_ind",
+    "phase_1_2": "phase_1_2",
+    "phase_3_gmp": "phase_3_gmp",
+    # Academia stages emitted by MicroOnboardingScreen.kt
+    "student_phd": "discovery",
+    "student_phd_cand": "discovery",
+    "postdoc_junior": "preclinical_ind",
+    "senior_pi": "phase_1_2",
+}
+
+
 class RecSysProfileUpdate(RecSysModel):
     persona: Literal[
         "pharma_bd", "biotech_startup", "investor_vc", "academia_talent", "cro_cdmo"
     ] | None = None
     seeking_intents: list[str] | None = Field(default=None, max_length=10)
     offering_intents: list[str] | None = Field(default=None, max_length=10)
-    dev_stages: list[Literal["discovery", "preclinical_ind", "phase_1_2", "phase_3_gmp"]] | None = Field(
-        default=None, max_length=4,
-    )
+    dev_stages: list[str] | None = Field(default=None, max_length=4)
     modalities: list[str] | None = Field(default=None, max_length=5)
     therapeutic_areas: list[str] | None = Field(default=None, max_length=5)
     skip_onboarding: bool | None = None
     scrutable_excludes: list[str] | None = Field(default=None, max_length=30)
+
+    @field_validator("dev_stages")
+    @classmethod
+    def validate_dev_stages(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        out: list[str] = []
+        for raw in values:
+            canon = _ALLOWED_PROFILE_DEV_STAGES.get(str(raw or "").strip().lower(), "")
+            if not canon:
+                raise ValueError(f"Unsupported dev_stage: {raw!r}")
+            if canon not in out:
+                out.append(canon)
+        return out[:4]
 
 
 class RecSysFeedbackCreate(RecSysModel):
@@ -338,13 +420,91 @@ def _load_all_saved_profiles(c: sqlite3.Connection) -> dict[str, dict[str, Any]]
     return result
 
 
-def _load_vectors(c: sqlite3.Connection) -> dict[tuple[str, str], tuple[bytes, float]]:
-    vecs: dict[tuple[str, str], tuple[bytes, float]] = {}
-    for row in c.execute("SELECT entity_type, entity_id, scale, vec_int8 FROM entity_vectors WHERE dim=?", (engine.VECTOR_DIM,)):
+def _load_vectors(c: sqlite3.Connection) -> dict[tuple[str, str], tuple[bytes, float, str]]:
+    """Load stored INT8 vectors WITH their `model_version` for strict space separation (P0-10)."""
+    vecs: dict[tuple[str, str], tuple[bytes, float, str]] = {}
+    for row in c.execute(
+        "SELECT entity_type, entity_id, model_version, scale, vec_int8 FROM entity_vectors WHERE dim=?",
+        (engine.VECTOR_DIM,),
+    ):
         blob = bytes(row["vec_int8"])
         if len(blob) == engine.VECTOR_DIM:
-            vecs[(row["entity_type"], row["entity_id"])] = (blob, float(row["scale"]))
+            mv = str(row["model_version"] or engine.FALLBACK_MODEL_VERSION)
+            vecs[(row["entity_type"], row["entity_id"])] = (blob, float(row["scale"]), mv)
     return vecs
+
+
+def _load_person_semantic_vector(c: sqlite3.Connection, person_id: str) -> tuple[bytes, float] | None:
+    """Return precomputed non-fallback semantic vector for a single person if available (P1-20)."""
+    for etype in ("person_offer", "person_seek"):
+        row = c.execute(
+            "SELECT model_version, scale, vec_int8 FROM entity_vectors "
+            "WHERE entity_type=? AND entity_id=? AND dim=?",
+            (etype, person_id, engine.VECTOR_DIM),
+        ).fetchone()
+        if row and str(row["model_version"] or engine.FALLBACK_MODEL_VERSION) != engine.FALLBACK_MODEL_VERSION:
+            blob = bytes(row["vec_int8"])
+            if len(blob) == engine.VECTOR_DIM:
+                return (blob, float(row["scale"]))
+    return None
+
+
+def _load_partners_for_recsys(c: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Use the authoritative `partners` table as single source of truth, supplemented by legacy content (P1-21)."""
+    items: list[dict[str, Any]] = []
+    if _table_exists(c, "partners"):
+        for r in c.execute("SELECT * FROM partners ORDER BY booth_number ASC, id ASC").fetchall():
+            items.append({
+                "id": r["id"],
+                "name": r["name"],
+                "category": r["category"],
+                "tier": r["tier"],
+                "booth_number": int(r["booth_number"]),
+                "floor2_place_id": r["floor2_place_id"],
+                "map_zone_id": r["map_zone_id"],
+                "description": r["description"],
+                "website": r["website"],
+                "modalities": _safe_json_list(r["modalities"]),
+                "therapeutic_areas": _safe_json_list(r["therapeutic_areas"]),
+                "seeking_tags": _safe_json_list(r["seeking_tags"]),
+                "offering_tags": _safe_json_list(r["offering_tags"]),
+            })
+    # Append any extra content(kind='partners') items without overriding official booths 9..31
+    items.extend(_load_content_items(c, "partners"))
+    return items
+
+
+def _explicit_profile_metadata(saved: dict[str, Any] | None) -> tuple[dict[str, bool], dict[str, Any]]:
+    """Build explicit vs auto-inferred field indicators so clients never confuse defaults with user choices (P1-22)."""
+    s = saved or {}
+    exp_persona = engine.canonicalize_persona(s.get("persona"))
+    exp_seeking, exp_offering = engine.canonicalize_intents(
+        s.get("seeking_intents") or [],
+        s.get("offering_intents") or [],
+        persona=exp_persona,
+    )
+    exp_stages = engine.canonicalize_dev_stages(s.get("dev_stages") or [])
+    exp_mods, exp_tas = engine.partition_modalities_and_tas(
+        s.get("modalities") or [],
+        s.get("therapeutic_areas") or [],
+    )
+    flags = {
+        "persona": bool(exp_persona),
+        "seeking_intents": bool(exp_seeking),
+        "offering_intents": bool(exp_offering),
+        "dev_stages": bool(exp_stages),
+        "modalities": bool(exp_mods),
+        "therapeutic_areas": bool(exp_tas),
+    }
+    raw_explicit = {
+        "persona": exp_persona,
+        "seeking_intents": exp_seeking,
+        "offering_intents": exp_offering,
+        "dev_stages": exp_stages,
+        "modalities": exp_mods,
+        "therapeutic_areas": exp_tas,
+    }
+    return flags, raw_explicit
 
 
 def _load_content_items(c: sqlite3.Connection, kind: str) -> list[dict[str, Any]]:
@@ -439,8 +599,9 @@ def _shared_sessions_map(
 
 
 def _upsert_person_fallback_vectors(c: sqlite3.Connection, person_row: dict[str, Any], saved: dict[str, Any] | None) -> None:
-    """Refresh deterministic 128D INT8 vectors for a person when not managed by ONNX."""
-    resolved = engine.resolve_profile(person_row, saved)
+    """Refresh deterministic 128D INT8 vectors for a person ONLY when not managed by ONNX/M2V (P0-10)."""
+    sem_vec = _load_person_semantic_vector(c, str(person_row.get("id") or ""))
+    resolved = engine.resolve_profile(person_row, saved, semantic_vector=sem_vec)
     seek_txt, offer_txt = engine.build_canonical_texts(resolved)
     now_iso = datetime.now(timezone.utc).isoformat()
     for etype, txt, pfx in (
@@ -452,8 +613,14 @@ def _upsert_person_fallback_vectors(c: sqlite3.Connection, person_row: dict[str,
             "SELECT model_version, text_hash FROM entity_vectors WHERE entity_type=? AND entity_id=?",
             (etype, resolved["id"]),
         ).fetchone()
-        if existing and existing["text_hash"] == thash:
-            continue
+        if existing:
+            existing_mv = str(existing["model_version"] or engine.FALLBACK_MODEL_VERSION)
+            # P0-10: NEVER overwrite ONNX/M2V vectors with fallback-v1!
+            # Leaving the row untouched lets embed_worker detect `text_hash != thash` and re-embed cleanly.
+            if existing_mv != engine.FALLBACK_MODEL_VERSION:
+                continue
+            if existing["text_hash"] == thash:
+                continue
         vec = engine.encode_text_128d(
             txt,
             prefix=pfx,
@@ -466,7 +633,7 @@ def _upsert_person_fallback_vectors(c: sqlite3.Connection, person_row: dict[str,
             "ON CONFLICT(entity_type,entity_id) DO UPDATE SET "
             "model_version=excluded.model_version, dim=excluded.dim, scale=excluded.scale, "
             "vec_int8=excluded.vec_int8, text_hash=excluded.text_hash, updated_at=excluded.updated_at",
-            (etype, resolved["id"], "fallback-v1", engine.VECTOR_DIM, scale, vec_bytes, thash, now_iso),
+            (etype, resolved["id"], engine.FALLBACK_MODEL_VERSION, engine.VECTOR_DIM, scale, vec_bytes, thash, now_iso),
         )
 
 
@@ -489,6 +656,7 @@ def _compute_people_slate(
     *,
     limit: int = 3,
     include_explore: bool = True,
+    include_icebreakers: bool = False,
     tau: float = 0.32,
     extra_exclude_ids: set[str] | None = None,
 ) -> dict[str, Any]:
@@ -534,6 +702,7 @@ def _compute_people_slate(
         limit=limit,
         tau=tau,
         include_explore=include_explore,
+        include_icebreakers=include_icebreakers,
     )
 
 
@@ -549,9 +718,11 @@ def get_recsys_profile(user: dict[str, Any] = Depends(get_current_user)) -> dict
         if not person_row:
             raise HTTPException(status_code=404, detail="Participant not found")
         saved = _load_saved_profile(c, user["id"])
+        sem_vec = _load_person_semantic_vector(c, user["id"])
         _, pending_out = _meeting_counts(c, user["id"])
 
-    resolved = engine.resolve_profile(person_row, saved)
+    resolved = engine.resolve_profile(person_row, saved, semantic_vector=sem_vec)
+    explicit_flags, explicit_prof = _explicit_profile_metadata(saved)
     return {
         "person_id": user["id"],
         "persona": resolved["persona"],
@@ -565,6 +736,8 @@ def get_recsys_profile(user: dict[str, Any] = Depends(get_current_user)) -> dict
         "skip_onboarding": resolved["skip_onboarding"],
         "scrutable_excludes": resolved["scrutable_excludes"],
         "auto_inferred": resolved["auto_inferred"],
+        "explicit_fields": explicit_flags,
+        "explicit_profile": explicit_prof,
         "endowed_progress_pct": resolved["endowed_progress_pct"],
         "inferred_defaults": resolved["inferred_defaults"],
         "outgoing_budget": engine.check_outgoing_budget(pending_out),
@@ -583,29 +756,56 @@ def put_recsys_profile(
         if not person_row:
             raise HTTPException(status_code=404, detail="Participant not found")
         existing = _load_saved_profile(c, user["id"]) or {}
+        sem_vec = _load_person_semantic_vector(c, user["id"])
 
-        persona = data.persona if data.persona is not None else (existing.get("persona") or "")
-        seeking = data.seeking_intents if data.seeking_intents is not None else existing.get("seeking_intents", [])
-        offering = data.offering_intents if data.offering_intents is not None else existing.get("offering_intents", [])
-        dev_stages = data.dev_stages if data.dev_stages is not None else existing.get("dev_stages", [])
-        modalities = data.modalities if data.modalities is not None else existing.get("modalities", [])
-        therapeutic_areas = (
-            data.therapeutic_areas if data.therapeutic_areas is not None else existing.get("therapeutic_areas", [])
-        )
         skip_onboarding = (
             bool(data.skip_onboarding) if data.skip_onboarding is not None else bool(existing.get("skip_onboarding", False))
         )
-        scrutable_excludes = (
+
+        # P1-22: When skip_onboarding=True is submitted, NEVER promote echoed auto-inferred
+        # defaults into explicit saved fields (prevents 55% -> 90% inflation and auto_inferred flip).
+        if data.skip_onboarding is True:
+            persona = engine.canonicalize_persona(existing.get("persona") or "")
+            raw_seeking = existing.get("seeking_intents", [])
+            raw_offering = existing.get("offering_intents", [])
+            dev_stages = engine.canonicalize_dev_stages(existing.get("dev_stages", []), limit=4)
+            modalities, therapeutic_areas = engine.partition_modalities_and_tas(
+                existing.get("modalities", []),
+                existing.get("therapeutic_areas", []),
+                mod_limit=5,
+                ta_limit=5,
+            )
+        else:
+            raw_persona = data.persona if data.persona is not None else (existing.get("persona") or "")
+            persona = engine.canonicalize_persona(raw_persona)
+            raw_seeking = data.seeking_intents if data.seeking_intents is not None else existing.get("seeking_intents", [])
+            raw_offering = data.offering_intents if data.offering_intents is not None else existing.get("offering_intents", [])
+            raw_stages = data.dev_stages if data.dev_stages is not None else existing.get("dev_stages", [])
+            raw_mods = data.modalities if data.modalities is not None else existing.get("modalities", [])
+            raw_tas = (
+                data.therapeutic_areas if data.therapeutic_areas is not None else existing.get("therapeutic_areas", [])
+            )
+            dev_stages = engine.canonicalize_dev_stages(raw_stages, limit=4)
+            modalities, therapeutic_areas = engine.partition_modalities_and_tas(
+                raw_mods,
+                raw_tas,
+                mod_limit=5,
+                ta_limit=5,
+            )
+
+        # P0-09: Canonicalize ALL client/MicroOnboardingScreen intents & scrutable excludes
+        effective_persona_for_intents = persona or engine.infer_profile_from_metadata(
+            person_row, semantic_vector=sem_vec,
+        )["persona"]
+        seeking, offering = engine.canonicalize_intents(
+            raw_seeking, raw_offering, persona=effective_persona_for_intents, limit=10,
+        )
+        raw_excludes = (
             data.scrutable_excludes if data.scrutable_excludes is not None else existing.get("scrutable_excludes", [])
         )
-
-        # Deduplicate while preserving order & max-5 limits
-        modalities = list(dict.fromkeys(str(x).strip() for x in modalities if str(x).strip()))[:5]
-        therapeutic_areas = list(dict.fromkeys(str(x).strip() for x in therapeutic_areas if str(x).strip()))[:5]
-        seeking = list(dict.fromkeys(str(x).strip() for x in seeking if str(x).strip()))[:10]
-        offering = list(dict.fromkeys(str(x).strip() for x in offering if str(x).strip()))[:10]
-        dev_stages = list(dict.fromkeys(str(x).strip() for x in dev_stages if str(x).strip()))[:4]
-        scrutable_excludes = list(dict.fromkeys(str(x).strip() for x in scrutable_excludes if str(x).strip()))[:30]
+        scrutable_excludes = engine.canonicalize_scrutable_excludes(
+            raw_excludes, persona=effective_persona_for_intents, limit=30,
+        )
 
         c.execute(
             "INSERT INTO user_interest_profiles("
@@ -635,7 +835,8 @@ def put_recsys_profile(
         _upsert_person_fallback_vectors(c, person_row, saved)
         _, pending_out = _meeting_counts(c, user["id"])
 
-    resolved = engine.resolve_profile(person_row, saved)
+    resolved = engine.resolve_profile(person_row, saved, semantic_vector=sem_vec)
+    explicit_flags, explicit_prof = _explicit_profile_metadata(saved)
     return {
         "person_id": user["id"],
         "persona": resolved["persona"],
@@ -649,6 +850,8 @@ def put_recsys_profile(
         "skip_onboarding": resolved["skip_onboarding"],
         "scrutable_excludes": resolved["scrutable_excludes"],
         "auto_inferred": resolved["auto_inferred"],
+        "explicit_fields": explicit_flags,
+        "explicit_profile": explicit_prof,
         "endowed_progress_pct": resolved["endowed_progress_pct"],
         "inferred_defaults": resolved["inferred_defaults"],
         "outgoing_budget": engine.check_outgoing_budget(pending_out),
@@ -659,16 +862,18 @@ def put_recsys_profile(
 def get_people_recommendations(
     limit: int = Query(3, ge=1, le=5),
     include_explore: bool = Query(True),
+    include_icebreakers: bool = Query(False),
     tau: float = Query(0.32, ge=0.0, le=1.0),
     user: dict[str, Any] = Depends(require_onboarded_user),
 ) -> dict[str, Any]:
-    """Top Mutual Matches Today (default 3, max 5) with XAI, icebreakers & abstention."""
+    """Top Mutual Matches Today (default 3, max 5) with XAI & abstention (icebreakers opt-in, P2-13)."""
     with _db_conn() as c:
         return _compute_people_slate(
             c,
             user["id"],
             limit=limit,
             include_explore=include_explore,
+            include_icebreakers=include_icebreakers,
             tau=tau,
         )
 
@@ -704,14 +909,21 @@ def post_recsys_feedback(
                 now_ts,
             ),
         )
-        # Keep compatibility with main.py's hidden_recommendations for permanent `already_know`
+        # P2-12: Sync ALL permanent hide reasons (`already_know`, `wrong_role_stage`, `not_my_topic`, `""`)
+        # to `hidden_recommendations` so users can inspect and restore them in UI (exclude temporary 24h `no_time_today`).
         if (
             data.action == "hide"
             and data.target_kind == "person"
-            and data.reason == "already_know"
+            and data.reason != "no_time_today"
             and _table_exists(c, "hidden_recommendations")
         ):
-            if c.execute("SELECT 1 FROM people WHERE id=? AND active=1 AND deleted=0", (data.target_id,)).fetchone():
+            if (
+                data.target_id not in _blocked_ids(c, user["id"])
+                and c.execute(
+                    f"SELECT 1 FROM people WHERE id=? AND {_eligible_people_where(c)}",
+                    (data.target_id,),
+                ).fetchone()
+            ):
                 c.execute(
                     "INSERT OR IGNORE INTO hidden_recommendations(person_id,target_id,created_at) VALUES(?,?,?)",
                     (user["id"], data.target_id, now_iso),
@@ -772,11 +984,21 @@ def get_icebreakers(
         shared_sess = _shared_sessions_map(c, user["id"], sessions).get(target_id, [])
         vectors = _load_vectors(c)
 
+    resolved_viewer = engine.resolve_profile(
+        viewer_row,
+        saved_viewer,
+        semantic_vector=engine._stored_semantic_vector_for_person(vectors, user["id"]),
+    )
+    resolved_target = engine.resolve_profile(
+        target_row,
+        saved_target,
+        semantic_vector=engine._stored_semantic_vector_for_person(vectors, target_id),
+    )
     compat = engine.compute_biotech_compatibility(
         viewer_row,
         target_row,
-        profile_a=saved_viewer,
-        profile_b=saved_target,
+        profile_a=resolved_viewer,
+        profile_b=resolved_target,
         vectors=vectors,
         shared_sessions_count=len(shared_sess),
         allow_same_company=True,
@@ -784,8 +1006,8 @@ def get_icebreakers(
     return engine.generate_icebreakers(
         viewer_row,
         target_row,
-        profile_a=saved_viewer,
-        profile_b=saved_target,
+        profile_a=resolved_viewer,
+        profile_b=resolved_target,
         shared_sessions=shared_sess,
         compat=compat,
     )
@@ -859,13 +1081,13 @@ def get_partner_recommendations(
     limit: int = Query(10, ge=1, le=30),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Complementary exhibitor/booth recommendations (booths 9-31 + content partners)."""
+    """Complementary exhibitor/booth recommendations (authoritative `partners` table + content fallback)."""
     with _db_conn() as c:
         viewer_row = _row_to_dict(c.execute("SELECT * FROM people WHERE id=?", (user["id"],)).fetchone())
         if not viewer_row:
             raise HTTPException(status_code=404, detail="Participant not found")
         saved = _load_saved_profile(c, user["id"])
-        db_partners = _load_content_items(c, "partners")
+        db_partners = _load_partners_for_recsys(c)
         vectors = _load_vectors(c)
 
     return engine.recommend_partners(
@@ -917,11 +1139,20 @@ def get_vector_pack(
     request: Request,
     user: dict[str, Any] = Depends(require_onboarded_user),
 ) -> Response:
-    """Serve compact SBSV 128D INT8 binary vector pack with private ETag caching."""
+    """Serve single-space SBSV 128D INT8 binary vector pack with private ETag caching (P0-10, P1-20, P1-34)."""
     with _db_conn() as c:
         blocked = _blocked_ids(c, user["id"])
         saved_profiles = _load_all_saved_profiles(c)
         stored_vectors = _load_vectors(c)
+
+        # P0-10: Pick ONE consistent model_version for the entire SBSV pack — NEVER mix vector spaces!
+        viewer_non_fallback_mv = ""
+        for etype in ("person_seek", "person_offer"):
+            entry = stored_vectors.get((etype, user["id"]))
+            if entry is not None and entry[2] != engine.FALLBACK_MODEL_VERSION:
+                viewer_non_fallback_mv = entry[2]
+                break
+        target_mv = viewer_non_fallback_mv or engine.FALLBACK_MODEL_VERSION
 
         records: list[dict[str, Any]] = []
 
@@ -935,58 +1166,81 @@ def get_vector_pack(
             if pid in blocked:
                 continue
             pdict = dict(row)
-            resolved = engine.resolve_profile(pdict, saved_profiles.get(pid))
-            seek_txt, offer_txt = engine.build_canonical_texts(resolved)
-            for etype, txt, pfx in (("person_seek", seek_txt, "seek"), ("person_offer", offer_txt, "offer")):
-                if (etype, pid) in stored_vectors:
-                    vb, sc = stored_vectors[(etype, pid)]
-                else:
-                    vf = engine.encode_text_128d(
-                        txt,
-                        prefix=pfx,
-                        extra_tags=resolved["modalities"] + resolved["therapeutic_areas"],
-                    )
-                    vb, sc = engine.quantize_int8(vf)
-                records.append({"entity_type": etype, "entity_id": pid, "scale": sc, "vec_int8": vb})
+            if target_mv != engine.FALLBACK_MODEL_VERSION:
+                for etype in ("person_seek", "person_offer"):
+                    entry = stored_vectors.get((etype, pid))
+                    if entry is not None and entry[2] == target_mv:
+                        records.append({"entity_type": etype, "entity_id": pid, "scale": entry[1], "vec_int8": entry[0]})
+            else:
+                sem_vec = engine._stored_semantic_vector_for_person(stored_vectors, pid)
+                resolved = engine.resolve_profile(pdict, saved_profiles.get(pid), semantic_vector=sem_vec)
+                seek_txt, offer_txt = engine.build_canonical_texts(resolved)
+                for etype, txt, pfx in (("person_seek", seek_txt, "seek"), ("person_offer", offer_txt, "offer")):
+                    entry = stored_vectors.get((etype, pid))
+                    if entry is not None and entry[2] == engine.FALLBACK_MODEL_VERSION:
+                        vb, sc = entry[0], entry[1]
+                    else:
+                        vf = engine.encode_text_128d(
+                            txt,
+                            prefix=pfx,
+                            extra_tags=resolved["modalities"] + resolved["therapeutic_areas"],
+                        )
+                        vb, sc = engine.quantize_int8(vf)
+                    records.append({"entity_type": etype, "entity_id": pid, "scale": sc, "vec_int8": vb})
 
         # 2. Sessions
         for sess in _load_content_items(c, "sessions"):
             sid = str(sess.get("id") or "")
             if not sid:
                 continue
-            if ("session", sid) in stored_vectors:
-                vb, sc = stored_vectors[("session", sid)]
+            entry = stored_vectors.get(("session", sid))
+            if target_mv != engine.FALLBACK_MODEL_VERSION:
+                if entry is not None and entry[2] == target_mv:
+                    records.append({"entity_type": "session", "entity_id": sid, "scale": entry[1], "vec_int8": entry[0]})
             else:
-                vf = engine.encode_text_128d(f"{sess.get('title', '')} {sess.get('description', '')}")
-                vb, sc = engine.quantize_int8(vf)
-            records.append({"entity_type": "session", "entity_id": sid, "scale": sc, "vec_int8": vb})
+                if entry is not None and entry[2] == engine.FALLBACK_MODEL_VERSION:
+                    vb, sc = entry[0], entry[1]
+                else:
+                    vf = engine.encode_text_128d(f"{sess.get('title', '')} {sess.get('description', '')}")
+                    vb, sc = engine.quantize_int8(vf)
+                records.append({"entity_type": "session", "entity_id": sid, "scale": sc, "vec_int8": vb})
 
-        # 3. Partners (booths 9-31 + DB partners)
-        for partner in engine.get_all_partners(_load_content_items(c, "partners")):
+        # 3. Partners (authoritative `partners` table booths 9-31 + content partners)
+        for partner in engine.get_all_partners(_load_partners_for_recsys(c)):
             pid = str(partner.get("id") or "")
             if not pid:
                 continue
-            if ("partner", pid) in stored_vectors:
-                vb, sc = stored_vectors[("partner", pid)]
+            entry = stored_vectors.get(("partner", pid))
+            if target_mv != engine.FALLBACK_MODEL_VERSION:
+                if entry is not None and entry[2] == target_mv:
+                    records.append({"entity_type": "partner", "entity_id": pid, "scale": entry[1], "vec_int8": entry[0]})
             else:
-                vf = engine.encode_text_128d(
-                    f"{partner.get('name', '')} {partner.get('description', '')}",
-                    extra_tags=list(partner.get("modalities") or []) + list(partner.get("therapeutic_areas") or []),
-                )
-                vb, sc = engine.quantize_int8(vf)
-            records.append({"entity_type": "partner", "entity_id": pid, "scale": sc, "vec_int8": vb})
+                if entry is not None and entry[2] == engine.FALLBACK_MODEL_VERSION:
+                    vb, sc = entry[0], entry[1]
+                else:
+                    vf = engine.encode_text_128d(
+                        f"{partner.get('name', '')} {partner.get('description', '')}",
+                        extra_tags=list(partner.get("modalities") or []) + list(partner.get("therapeutic_areas") or []),
+                    )
+                    vb, sc = engine.quantize_int8(vf)
+                records.append({"entity_type": "partner", "entity_id": pid, "scale": sc, "vec_int8": vb})
 
         # 4. News posts
         for post in _load_content_items(c, "posts"):
             nid = str(post.get("id") or "")
             if not nid:
                 continue
-            if ("news", nid) in stored_vectors:
-                vb, sc = stored_vectors[("news", nid)]
+            entry = stored_vectors.get(("news", nid))
+            if target_mv != engine.FALLBACK_MODEL_VERSION:
+                if entry is not None and entry[2] == target_mv:
+                    records.append({"entity_type": "news", "entity_id": nid, "scale": entry[1], "vec_int8": entry[0]})
             else:
-                vf = engine.encode_text_128d(f"{post.get('title', '')} {post.get('description', '')}")
-                vb, sc = engine.quantize_int8(vf)
-            records.append({"entity_type": "news", "entity_id": nid, "scale": sc, "vec_int8": vb})
+                if entry is not None and entry[2] == engine.FALLBACK_MODEL_VERSION:
+                    vb, sc = entry[0], entry[1]
+                else:
+                    vf = engine.encode_text_128d(f"{post.get('title', '')} {post.get('description', '')}")
+                    vb, sc = engine.quantize_int8(vf)
+                records.append({"entity_type": "news", "entity_id": nid, "scale": sc, "vec_int8": vb})
 
     pack_bytes = engine.build_sbsv_pack(records)
     etag = '"' + hashlib.sha256(pack_bytes).hexdigest()[:24] + '"'
@@ -996,6 +1250,9 @@ def get_vector_pack(
             headers={
                 "ETag": etag,
                 "Cache-Control": "private, max-age=60",
+                "X-SBSV-Version": str(engine.SBSV_VERSION),
+                "X-SBSV-Format": "compact-12b-u8id-1based",
+                "X-SBSV-Model-Version": target_mv,
             },
         )
     return Response(
@@ -1004,6 +1261,9 @@ def get_vector_pack(
         headers={
             "ETag": etag,
             "Cache-Control": "private, max-age=60",
+            "X-SBSV-Version": str(engine.SBSV_VERSION),
+            "X-SBSV-Format": "compact-12b-u8id-1based",
+            "X-SBSV-Model-Version": target_mv,
             "X-SBSV-Count": str(len(records)),
             "X-SBSV-Dim": str(engine.VECTOR_DIM),
         },

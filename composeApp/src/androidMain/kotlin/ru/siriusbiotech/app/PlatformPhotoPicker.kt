@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
@@ -16,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
@@ -31,8 +34,80 @@ import kotlin.math.roundToInt
 private const val MAX_PHOTO_SIDE_PX = 2048
 private const val TARGET_MAX_PHOTO_BYTES = 3_600_000
 private const val MAX_PICKED_FILE_BYTES = 10 * 1024 * 1024
+private const val MAX_PICKED_IMAGE_FILE_BYTES = 40 * 1024 * 1024
 private val JPEG_QUALITY_STEPS = intArrayOf(94, 90, 86, 82, 76, 70, 62, 55)
 private val DOWNSCALED_JPEG_QUALITY_STEPS = intArrayOf(76, 70, 62, 55)
+private val SUPPORTED_CHAT_IMAGE_MIMES = setOf("image/jpeg", "image/png", "image/webp")
+private val SUPPORTED_CHAT_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")
+
+private fun detectRasterImageMime(bytes: ByteArray): String? {
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() &&
+        bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    ) {
+        return "image/jpeg"
+    }
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() &&
+        bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte() &&
+        bytes[4] == 0x0D.toByte() &&
+        bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() &&
+        bytes[7] == 0x0A.toByte()
+    ) {
+        return "image/png"
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() &&
+        bytes[9] == 'E'.code.toByte() &&
+        bytes[10] == 'B'.code.toByte() &&
+        bytes[11] == 'P'.code.toByte()
+    ) {
+        return "image/webp"
+    }
+    return null
+}
+
+private fun isGifBytes(bytes: ByteArray): Boolean =
+    bytes.size >= 6 &&
+        bytes[0] == 'G'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == '8'.code.toByte() &&
+        (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+        bytes[5] == 'a'.code.toByte()
+
+private fun ensureJpgFileName(name: String): String {
+    val trimmed = name.trim().ifBlank { "photo.jpg" }
+    val dot = trimmed.lastIndexOf('.')
+    val base = if (dot > 0) trimmed.substring(0, dot) else trimmed
+    return "$base.jpg"
+}
+
+private fun isLikelySupportedImage(mime: String?, name: String): Boolean {
+    val normMime = mime?.substringBefore(';')?.trim()?.lowercase()?.let {
+        if (it == "image/jpg") "image/jpeg" else it
+    }.orEmpty()
+    if (normMime in SUPPORTED_CHAT_IMAGE_MIMES) return true
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in SUPPORTED_CHAT_IMAGE_EXTS
+}
+
+private fun flattenAlphaOnWhite(source: Bitmap): Bitmap {
+    if (!source.hasAlpha()) return source
+    val flattened = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(flattened)
+    canvas.drawColor(Color.WHITE)
+    canvas.drawBitmap(source, 0f, 0f, null)
+    return flattened
+}
 
 private fun applyExifTransform(bitmap: Bitmap, orientation: Int): Bitmap {
     val matrix = Matrix()
@@ -109,7 +184,7 @@ private fun finalizeDecodedPhoto(decoded: Bitmap, orientation: Int): PickedPhoto
     if (oriented !== decoded) decoded.recycle()
 
     val maxDim = maxOf(oriented.width, oriented.height)
-    val finalBitmap = if (maxDim > MAX_PHOTO_SIDE_PX) {
+    val scaledBitmap = if (maxDim > MAX_PHOTO_SIDE_PX) {
         val scale = MAX_PHOTO_SIDE_PX.toFloat() / maxDim.toFloat()
         val scaled = Bitmap.createScaledBitmap(
             oriented,
@@ -121,6 +196,12 @@ private fun finalizeDecodedPhoto(decoded: Bitmap, orientation: Int): PickedPhoto
         scaled
     } else {
         oriented
+    }
+
+    // P2-39: Composite transparent PNG/WebP onto white before JPEG compression (matching iOS).
+    val finalBitmap = flattenAlphaOnWhite(scaledBitmap)
+    if (finalBitmap !== scaledBitmap && !scaledBitmap.isRecycled) {
+        scaledBitmap.recycle()
     }
 
     return try {
@@ -225,12 +306,17 @@ actual fun rememberCameraPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val latestOnPicked by rememberUpdatedState(onPicked)
-    var pendingFile by remember { mutableStateOf<File?>(null) }
+    // P1-64: Persist temp camera file path across Activity recreation / config changes.
+    var pendingFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        val file = pendingFile
-        pendingFile = null
-        if (!success || file == null) {
+        val path = pendingFilePath
+        pendingFilePath = null
+        val file = path?.let(::File)
+        if (!success) {
             file?.delete()
+            return@rememberLauncherForActivityResult
+        }
+        if (file == null) {
             latestOnPicked(null)
             return@rememberLauncherForActivityResult
         }
@@ -249,13 +335,15 @@ actual fun rememberCameraPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
     }
     return {
         runCatching {
+            pendingFilePath?.let { File(it).delete() }
+            pendingFilePath = null
             val file = createTempCameraFile(context)
             val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
-            pendingFile = file
+            pendingFilePath = file.absolutePath
             launcher.launch(uri)
         }.onFailure {
-            pendingFile?.delete()
-            pendingFile = null
+            pendingFilePath?.let { File(it).delete() }
+            pendingFilePath = null
             latestOnPicked(null)
         }
     }
@@ -291,13 +379,51 @@ actual fun rememberFilePicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
                             }
                         }
                     }
+                    val rawMime = context.contentResolver.getType(uri)
+                    // P1-65: Compress oversized raster images (>3.6 MiB) before hitting the 4 MiB image endpoint.
+                    if (isLikelySupportedImage(rawMime, name) &&
+                        reportedSize > TARGET_MAX_PHOTO_BYTES &&
+                        reportedSize <= MAX_PICKED_IMAGE_FILE_BYTES
+                    ) {
+                        val compressed = runCatching { decodeHighQualityPhotoFromUri(context, uri) }.getOrNull()
+                        if (compressed != null) {
+                            return@runCatching PickedFile(
+                                bytes = compressed.bytes,
+                                name = ensureJpgFileName(name),
+                                mimeType = compressed.mimeType,
+                            )
+                        }
+                    }
                     if (reportedSize > MAX_PICKED_FILE_BYTES) error("file too large")
                     val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
                         readStreamBounded(stream, MAX_PICKED_FILE_BYTES)
                     } ?: error("empty file")
                     if (raw.isEmpty() || raw.size > MAX_PICKED_FILE_BYTES) error("file too large")
-                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                    PickedFile(raw, name, mime)
+                    val detectedImageMime = detectRasterImageMime(raw)
+                    if (detectedImageMime != null) {
+                        if (raw.size > TARGET_MAX_PHOTO_BYTES) {
+                            val compressed = decodeHighQualityPhotoFromUri(context, uri)
+                            PickedFile(
+                                bytes = compressed.bytes,
+                                name = ensureJpgFileName(name),
+                                mimeType = compressed.mimeType,
+                            )
+                        } else {
+                            // P1-65: Use magic-byte MIME so ContentResolver mismatches never cause HTTP 415.
+                            PickedFile(raw, name, detectedImageMime)
+                        }
+                    } else {
+                        val normalizedRawMime = rawMime?.substringBefore(';')?.trim()?.lowercase()?.let {
+                            if (it == "image/jpg") "image/jpeg" else it
+                        }.orEmpty()
+                        val safeMime = when {
+                            isGifBytes(raw) -> "image/gif"
+                            normalizedRawMime in SUPPORTED_CHAT_IMAGE_MIMES -> "application/octet-stream"
+                            normalizedRawMime.isNotBlank() -> normalizedRawMime
+                            else -> "application/octet-stream"
+                        }
+                        PickedFile(raw, name, safeMime)
+                    }
                 }.getOrNull()
             }
             latestOnPicked(picked)

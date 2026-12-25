@@ -108,7 +108,9 @@ import kotlinx.coroutines.delay
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.MssMenuLogo
 import ru.siriusbiotech.app.MssSplashArtwork
+import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.AuthCandidate
 import ru.siriusbiotech.app.data.LoginMethod
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAvatar
@@ -183,6 +185,11 @@ fun WelcomeScreen(state: AppState) {
     var transitionState by remember { mutableStateOf(WelcomeTransitionState.Initial) }
     var languageSheetOpen by remember { mutableStateOf(false) }
 
+    // P2-29: System Back from "About the Summit" sub-step returns to Welcome instead of exiting.
+    PlatformBackHandler(enabled = transitionState == WelcomeTransitionState.Onboarding) {
+        transitionState = WelcomeTransitionState.Welcome
+    }
+
     // Exact `WelcomeScreen$1$1$1`: 250ms initial pause -> Welcome
     LaunchedEffect(Unit) {
         delay(250L)
@@ -206,6 +213,7 @@ fun WelcomeScreen(state: AppState) {
         ) {
             MssLanguagePillButton(
                 langCode = if (ru) "RU" else "EN",
+                ru = ru,
                 onClick = { languageSheetOpen = true },
             )
         }
@@ -406,7 +414,10 @@ fun WelcomeScreen(state: AppState) {
 // =============================================================================
 
 @Composable
-fun LoginScreen(state: AppState) {
+fun LoginScreen(
+    state: AppState,
+    onAuthCandidateChosen: (AuthCandidate?) -> Unit = {},
+) {
     val ru = state.lang != "en"
     val dark = SiriusColors.isDark
     val canvasColor = SiriusColors.Background
@@ -437,6 +448,12 @@ fun LoginScreen(state: AppState) {
     val pinFocusRequester = remember { FocusRequester() }
     val isPinMode = state.loginMethod == LoginMethod.ParticipantCode
 
+    // P2-29: System Back in Email/Password mode returns to Participant ID (PIN) mode,
+    // matching the top-bar Back arrow instead of jumping straight back to Welcome.
+    PlatformBackHandler(enabled = !isPinMode) {
+        state.selectLoginMethod(LoginMethod.ParticipantCode)
+    }
+
     LaunchedEffect(isPinMode) {
         if (isPinMode) {
             delay(220)
@@ -458,6 +475,7 @@ fun LoginScreen(state: AppState) {
                 if (ru) "Вход по почте" else "Email sign in"
             },
             inkColor = inkColor,
+            ru = ru,
             onBack = {
                 if (isPinMode) {
                     state.backToWelcome()
@@ -468,6 +486,7 @@ fun LoginScreen(state: AppState) {
             actions = {
                 MssLanguagePillButton(
                     langCode = if (ru) "RU" else "EN",
+                    ru = ru,
                     onClick = { languageSheetOpen = true },
                 )
             },
@@ -550,6 +569,7 @@ fun LoginScreen(state: AppState) {
                                     hasError = !state.loginError.isNullOrBlank(),
                                     shakeTrigger = errorShakeTrigger,
                                     initiallyMasked = true,
+                                    ru = ru,
                                     focusRequester = pinFocusRequester,
                                     onComplete = {
                                         if (participantCode.length == 6 && !state.loginBusy) {
@@ -702,6 +722,7 @@ fun LoginScreen(state: AppState) {
                                                             .fillMaxWidth()
                                                             .mssMenuViewPress(enabled = !state.loginBusy)
                                                             .clickable(enabled = !state.loginBusy) {
+                                                                onAuthCandidateChosen(candidate)
                                                                 state.chooseAuthCandidate(candidate)
                                                             }
                                                             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -813,7 +834,10 @@ fun LoginScreen(state: AppState) {
                             if (state.loginMethod == LoginMethod.EmailCode) {
                                 MssPrimaryButton(
                                     text = if (ru) "Получить код" else "Send code",
-                                    onClick = { state.startEmailCode(email) },
+                                    onClick = {
+                                        onAuthCandidateChosen(null)
+                                        state.startEmailCode(email)
+                                    },
                                     enabled = email.isNotBlank() && '@' in email && consentChecked && !state.loginBusy,
                                     loading = state.loginBusy,
                                     background = ctaColor,
@@ -968,6 +992,7 @@ internal fun MssLanguagePillButton(
     langCode: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    ru: Boolean = langCode != "EN",
 ) {
     Row(
         modifier = modifier
@@ -983,7 +1008,7 @@ internal fun MssLanguagePillButton(
     ) {
         Icon(
             imageVector = WireIcons.Language,
-            contentDescription = "Language",
+            contentDescription = if (ru) "Язык" else "Language",
             tint = SiriusColors.Primary,
             modifier = Modifier.size(18.dp),
         )
@@ -1014,6 +1039,7 @@ internal fun MssPinCodeInput(
     hasError: Boolean = false,
     shakeTrigger: Int = 0,
     initiallyMasked: Boolean = true,
+    ru: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
     onComplete: (() -> Unit)? = null,
 ) {
@@ -1231,7 +1257,11 @@ internal fun MssPinCodeInput(
                 ) {
                     Icon(
                         imageVector = if (isMasked) WireIcons.Eye else WireIcons.EyeOff,
-                        contentDescription = if (isMasked) "Показать код" else "Скрыть код",
+                        contentDescription = if (isMasked) {
+                            if (ru) "Показать код" else "Show code"
+                        } else {
+                            if (ru) "Скрыть код" else "Hide code"
+                        },
                         tint = outline,
                         modifier = Modifier.size(24.dp),
                     )
@@ -1329,6 +1359,7 @@ internal fun MssAuthTopBar(
     title: String,
     inkColor: Color,
     onBack: () -> Unit,
+    ru: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -1348,7 +1379,7 @@ internal fun MssAuthTopBar(
         ) {
             Icon(
                 imageVector = WireIcons.Back,
-                contentDescription = "Назад",
+                contentDescription = if (ru) "Назад" else "Back",
                 tint = inkColor,
                 modifier = Modifier.size(24.dp),
             )

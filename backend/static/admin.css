@@ -1511,11 +1511,36 @@ main {
   gap: 3px;
   width: 248px;
   max-width: min(248px, calc(100vw - 32px));
+  max-height: min(360px, calc(100dvh - 96px));
+  overflow-y: auto;
   background: var(--mss-surface);
   border: 1px solid var(--mss-line);
   border-radius: var(--mss-radius-md);
   padding: 6px;
   box-shadow: 0 12px 32px rgba(37, 38, 80, 0.16), 0 2px 6px rgba(37, 38, 80, 0.06);
+}
+
+.participant-actions .participant-actions-menu.is-align-right {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.participant-actions .participant-actions-menu.is-align-left {
+  left: 0;
+  right: auto;
+  transform: none;
+}
+
+.participant-actions .participant-actions-menu.is-align-center {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+}
+
+.participant-actions .participant-actions-menu.is-open-up {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 
 .participant-actions-menu button {
@@ -2355,7 +2380,7 @@ progress.poll-bar::-moz-progress-bar {
   height: calc(100vh - 210px);
   max-height: 860px;
   border-radius: 16px;
-  overflow: hidden;
+  overflow: visible;
   background: #F5F7FA;
   border: 1px solid #E3E7F0;
   box-shadow: var(--mss-shadow-card);
@@ -2366,6 +2391,7 @@ progress.poll-bar::-moz-progress-bar {
   inset: 0;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   background: #F5F7FA;
   overflow: hidden;
   touch-action: none;
@@ -2396,7 +2422,7 @@ progress.poll-bar::-moz-progress-bar {
   bottom: 14px;
   z-index: 26;
   transform: translateX(-50%);
-  max-width: calc(100% - 220px);
+  max-width: calc(100% - 340px);
   padding: 7px 14px;
   border-radius: 999px;
   background: rgba(26, 29, 43, 0.9);
@@ -2408,6 +2434,13 @@ progress.poll-bar::-moz-progress-bar {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: left 200ms var(--mss-ease-spring), transform 200ms var(--mss-ease-spring), max-width 200ms var(--mss-ease-spring);
+}
+
+.map-stage-canvas-shell:has(#map-inspector-drawer:not([hidden])) .map-canvas-hint {
+  left: calc(50% - 130px);
+  transform: translateX(-50%);
+  max-width: calc(100% - 604px);
 }
 
 .map-loading-overlay {
@@ -2443,6 +2476,11 @@ progress.poll-bar::-moz-progress-bar {
   border: 1px solid #E3E7F0;
   box-shadow: 0 6px 24px rgba(18, 26, 46, 0.08);
   transition: left 200ms var(--mss-ease-spring), transform 200ms var(--mss-ease-spring), max-width 200ms var(--mss-ease-spring);
+}
+
+.map-floating-dock:has(#map-layers-popover:not([hidden])),
+.map-floating-dock.is-popover-open {
+  z-index: 42;
 }
 
 .map-stage-canvas-shell:has(#map-inspector-drawer:not([hidden])) .map-floating-dock {
@@ -2528,7 +2566,7 @@ progress.poll-bar::-moz-progress-bar {
   top: calc(100% + 8px);
   right: 0;
   z-index: 40;
-  width: 232px;
+  width: min(232px, calc(100vw - 32px));
   padding: 10px;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.98);
@@ -2539,6 +2577,17 @@ progress.poll-bar::-moz-progress-bar {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.map-stage-canvas-shell:has(#map-inspector-drawer:not([hidden])) .map-layers-popover,
+.map-layers-popover.is-align-left {
+  left: 0;
+  right: auto;
+}
+
+.map-layers-popover.is-align-right {
+  left: auto;
+  right: 0;
 }
 
 .map-popover-heading {
@@ -3105,7 +3154,7 @@ progress.poll-bar::-moz-progress-bar {
    MSS Dialog / Modal Sheet
    ========================================================================== */
 
-dialog {
+dialog:not(.avatar-crop) {
   width: min(620px, calc(100vw - 32px));
   border: 1px solid var(--mss-line);
   border-radius: var(--mss-radius-xl);
@@ -3116,7 +3165,7 @@ dialog {
   box-shadow: var(--mss-shadow-dialog);
 }
 
-dialog::backdrop {
+dialog:not(.avatar-crop)::backdrop {
   background: rgba(20, 24, 38, 0.50);
   backdrop-filter: blur(3px);
 }
@@ -3125,7 +3174,7 @@ dialog::backdrop {
   margin-bottom: 20px;
 }
 
-dialog h2 {
+dialog:not(.avatar-crop) h2 {
   font-size: 20px;
   font-weight: 600;
 }
@@ -3259,6 +3308,13 @@ footer {
     row-gap: 6px;
   }
 
+  .map-stage-canvas-shell:has(#map-inspector-drawer:not([hidden])) .map-canvas-hint {
+    left: 14px;
+    bottom: 52px;
+    transform: none;
+    max-width: calc(100% - 444px);
+  }
+
   .map-dock-search input {
     width: 160px;
   }
@@ -3288,7 +3344,7 @@ footer {
     justify-content: flex-start;
   }
 
-  .participant-actions-menu {
+  #records:not(.view-grid) .participant-actions-menu {
     left: 0;
     right: auto;
   }
@@ -3430,6 +3486,14 @@ footer {
     right: 14px;
   }
 
+  .map-canvas-hint,
+  .map-stage-canvas-shell:has(#map-inspector-drawer:not([hidden])) .map-canvas-hint {
+    left: 14px;
+    bottom: 52px;
+    transform: none;
+    max-width: calc(100% - 76px);
+  }
+
   .map-dock-tabs {
     flex-wrap: wrap;
   }
@@ -3452,7 +3516,7 @@ footer {
   }
 
   .participant-actions-menu {
-    width: min(232px, calc(100vw - 48px));
+    width: min(232px, calc(100vw - 32px));
   }
 
   footer {

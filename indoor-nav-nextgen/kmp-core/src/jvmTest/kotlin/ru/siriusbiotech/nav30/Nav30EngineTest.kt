@@ -176,42 +176,99 @@ class Nav30EngineTest {
         val onlineBiasDegMin = pdr.zuptZaru.onlineGyroBiasRadPerSec * 180.0 / PI * 60.0
         assertTrue(abs(onlineBiasDegMin - trueBiasDegPerMin) < 0.25, "Online ZARU bias=$onlineBiasDegMin")
 
-        // Verify NeuralInertialOdometryBackend SLERP window aligns gravity onto +Z even when phone is tilted 35 deg
+        // Verify NeuralInertialOdometryBackend defaults to 200-sample (2.0 s @ 100 Hz) contract,
+        // aligns gravity onto +Z even when phone is tilted 35 deg, and scales 2.0 s displacement/cov
+        // by dtSec / windowSec (0.5 / 2.0 = 0.25) so 0.5 s emissions never overshoot 4x!
         var inspectedGravityZ = 0.0
+        var inspectedSampleCount = -1
         var neuralCalls = 0
         val mockRunner = object : NeuralOdometryModelRunner {
             override val modelName = "MockTinyTCN"
             override val isLoaded = true
             override fun predict(gravityAlignedImu6xN: FloatArray, sampleCount: Int): NeuralDeltaPrediction {
                 neuralCalls++
+                inspectedSampleCount = sampleCount
                 // Channel 2 is gravity-aligned az across sampleCount frames
                 var sumZ = 0.0
                 for (k in 0 until sampleCount) sumZ += gravityAlignedImu6xN[2 * sampleCount + k]
                 inspectedGravityZ = sumZ / sampleCount
-                return NeuralDeltaPrediction(deltaX = 0.02, deltaY = 0.62, covXX = 0.002, covYY = 0.003, covXY = 0.0)
+                // Return a canonical 2.0 s window displacement (~2.48 m) + 2.0 s covariance
+                return NeuralOdometryContract.decodeLogCovariancePrediction(
+                    dx = 0.08,
+                    dy = 2.48,
+                    logVarX = 0.0,   // variance = exp(0) = 1.0 m^2 -> scaled to 0.25 m^2 per 0.5 s step
+                    logVarY = -2.0,  // variance = exp(-2) ~= 0.1353 -> scaled to 0.0338 m^2 per 0.5 s step
+                    rho = 0.5,
+                )!!
             }
         }
-        val nio = NeuralInertialOdometryBackend(modelRunner = mockRunner, windowSec = 1.0, strideSec = 0.5)
+        val nio = NeuralInertialOdometryBackend(modelRunner = mockRunner)
         var lastNioOut: InertialOdometryOutput? = null
-        // Simulate 2.2 s walking (1.9 Hz vertical bounce)
-        for (i in 0..220) {
-            val t = i * 0.01
+        // Simulate 3.2 s walking at 400 Hz (1,280 samples > old 512 ring cap) via zero-alloc pushImuRaw
+        val dt400Ns = 2_500_000L // 400 Hz
+        for (i in 0..1280) {
+            val t = i * 0.0025
             val bounce = 2.4 * sin(2.0 * PI * 1.9 * t)
-            val s = ImuSample(
-                timestampNs = i * dtNs,
+            val o = nio.pushImuRaw(
+                timestampNs = i * dt400Ns,
                 ax = (StationaryZuptZaruDetector.GRAVITY_MPS2 + bounce) * upBody[0],
                 ay = (StationaryZuptZaruDetector.GRAVITY_MPS2 + bounce) * upBody[1],
                 az = (StationaryZuptZaruDetector.GRAVITY_MPS2 + bounce) * upBody[2],
                 wx = 0.0, wy = 0.0, wz = 0.0,
-                attitude = qTilted,
+                qw = qTilted.w, qx = qTilted.x, qy = qTilted.y, qz = qTilted.z,
             )
-            val o = nio.pushImuSample(s)
             if (o != null) lastNioOut = o
         }
-        assertTrue(neuralCalls >= 2, "Neural runner should execute after 1.0 s window fills")
+        assertTrue(neuralCalls >= 2, "Neural runner should execute after 2.0 s window fills (400 Hz ring safe)")
+        assertEquals(NeuralOdometryContract.WINDOW_SAMPLES, inspectedSampleCount)
         assertNotNull(lastNioOut)
-        assertEquals(0.62, lastNioOut.deltaY, 1e-6)
+        assertEquals(0.02, lastNioOut.deltaX, 1e-3)
+        assertEquals(0.62, lastNioOut.deltaY, 1e-3)
+        assertEquals(0.25, lastNioOut.covXX, 1e-3)
+        assertEquals(kotlin.math.exp(-2.0) * 0.25, lastNioOut.covYY, 1e-3)
+        assertEquals(0.5 * sqrt(lastNioOut.covXX * lastNioOut.covYY), lastNioOut.covXY, 1e-3)
         assertTrue(abs(inspectedGravityZ - 9.80665) < 0.6, "Gravity-aligned az mean should be ~9.81, got $inspectedGravityZ")
+
+        // Verify decodeLogCovariancePrediction handles logVar = 0.0 -> 1.0 (NOT 1e-4) and clamping
+        val dec = NeuralOdometryContract.decodeLogCovariancePrediction(
+            dx = 1.0, dy = 2.0, logVarX = 0.0, logVarY = 10.0, rho = 2.0,
+        )!!
+        assertEquals(1.0, dec.covXX, 1e-9)
+        assertEquals(kotlin.math.exp(4.0), dec.covYY, 1e-9)
+        assertEquals(0.95 * sqrt(dec.covXX * dec.covYY), dec.covXY, 1e-9)
+
+        // Verify zero-alloc cwYawRad matches canonical CW yaw from +Y
+        val qEast = Quaternion.fromCwYaw(PI / 2.0)
+        assertEquals(PI / 2.0, qEast.cwYawRad(), 1e-6)
+
+        // Verify NeuralInertialOdometryBackend rotates window-start prediction into epoch-start frame on 90 deg turn
+        val turnRunner = object : NeuralOdometryModelRunner {
+            override val modelName = "TurnCheckTCN"
+            override val isLoaded = true
+            override fun predict(gravityAlignedImu6xN: FloatArray, sampleCount: Int): NeuralDeltaPrediction =
+                // In window-start frame (North = +Y, East = +X), user moved 2.0 m East (+X) over 2.0 s
+                NeuralDeltaPrediction(deltaX = 2.0, deltaY = 0.0, covXX = 0.04, covYY = 0.01, covXY = 0.0)
+        }
+        val turnNio = NeuralInertialOdometryBackend(modelRunner = turnRunner, windowSec = 2.0, strideSec = 0.5)
+        var turnOut: InertialOdometryOutput? = null
+        val qNorth = Quaternion.fromCwYaw(0.0)
+        // First 0.5 s facing North, then facing East for 2.0 s (so at t=2.5s, window start=0.5s was North, epoch start=2.0s was East)
+        for (i in 0..250) {
+            val t = i * 0.01
+            val bounce = 2.2 * sin(2.0 * PI * 1.9 * t)
+            val qCur = if (t < 0.6) qNorth else qEast
+            val out = turnNio.pushImuRaw(
+                timestampNs = i * dtNs,
+                ax = 0.0, ay = 0.0, az = StationaryZuptZaruDetector.GRAVITY_MPS2 + bounce,
+                wx = 0.0, wy = 0.0, wz = 0.0,
+                qw = qCur.w, qx = qCur.x, qy = qCur.y, qz = qCur.z,
+            )
+            if (out != null && i >= 245) turnOut = out
+        }
+        assertNotNull(turnOut)
+        // Rotating (+2.0 East, 0.0 North) from North frame into East frame (+90 deg CW) -> (+0.5 forward +Y, 0.0 right +X) after /4
+        assertEquals(0.0, turnOut.deltaX, 0.05)
+        assertEquals(0.5, turnOut.deltaY, 0.05)
     }
 
     @Test

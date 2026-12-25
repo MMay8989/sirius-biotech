@@ -70,11 +70,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -125,6 +128,8 @@ import ru.siriusbiotech.app.data.PendingAttachment
 import ru.siriusbiotech.app.data.Person
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.data.formatDayMonthYear
+import ru.siriusbiotech.app.data.isoMoscowClock
+import ru.siriusbiotech.app.data.isoMoscowDate
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.DialogActionButton
 import ru.siriusbiotech.app.design.MssAvatar
@@ -220,6 +225,66 @@ internal enum class MssChatInvitationStatus {
     Declined,
 }
 
+private data class HiddenChatSnapshot(
+    val lastMessageId: Long,
+    val updatedAt: String,
+)
+
+private object HiddenChatsSessionStore {
+    // P1-61: Account-scoped store that survives navigating away from ChatsScreen and auto-reopens on new messages.
+    val hiddenByAccount: SnapshotStateMap<String, Map<String, HiddenChatSnapshot>> = mutableStateMapOf()
+
+    fun hiddenMap(accountId: String): Map<String, HiddenChatSnapshot> =
+        if (accountId.isBlank()) emptyMap() else hiddenByAccount[accountId].orEmpty()
+
+    fun isHidden(accountId: String, chat: ChatSummary): Boolean {
+        val snap = hiddenMap(accountId)[chat.id] ?: return false
+        val hasNewerActivity = chat.lastMessageId > snap.lastMessageId ||
+            (chat.updatedAt.isNotBlank() && snap.updatedAt.isNotBlank() && chat.updatedAt > snap.updatedAt)
+        return !hasNewerActivity
+    }
+
+    fun hide(accountId: String, chat: ChatSummary) {
+        if (accountId.isBlank()) return
+        val current = hiddenByAccount[accountId].orEmpty()
+        hiddenByAccount[accountId] = current + (chat.id to HiddenChatSnapshot(chat.lastMessageId, chat.updatedAt))
+    }
+
+    fun unhide(accountId: String, chatId: String) {
+        if (accountId.isBlank() || chatId.isBlank()) return
+        val current = hiddenByAccount[accountId] ?: return
+        if (chatId in current) {
+            hiddenByAccount[accountId] = current - chatId
+        }
+    }
+
+    fun unhideAll(accountId: String) {
+        if (accountId.isBlank()) return
+        hiddenByAccount.remove(accountId)
+    }
+
+    fun pruneReopened(accountId: String, chats: List<ChatSummary>) {
+        if (accountId.isBlank()) return
+        val current = hiddenByAccount[accountId] ?: return
+        if (current.isEmpty()) return
+        val reopenedIds = chats.filter { chat ->
+            val snap = current[chat.id] ?: return@filter false
+            chat.lastMessageId > snap.lastMessageId ||
+                (chat.updatedAt.isNotBlank() && snap.updatedAt.isNotBlank() && chat.updatedAt > snap.updatedAt)
+        }.map { it.id }
+        if (reopenedIds.isNotEmpty()) {
+            hiddenByAccount[accountId] = current - reopenedIds.toSet()
+        }
+    }
+}
+
+private data class PendingSendAfterUnblock(
+    val forwardDraft: ForwardDraft?,
+    val attachments: List<PendingAttachment>,
+    val text: String,
+    val replyToId: Long?,
+)
+
 // ---------------------------------------------------------------------------
 // 1. Authentic MSS Chats List Screen (`chats_view.xml`)
 // ---------------------------------------------------------------------------
@@ -227,20 +292,25 @@ internal enum class MssChatInvitationStatus {
 @Composable
 fun ChatsScreen(state: AppState) {
     val ru = state.lang != "en"
+    val accountId = if (state.isGuest) "" else state.profile?.id.orEmpty()
     var newChatSheetOpen by remember { mutableStateOf(false) }
     var initialLoading by remember { mutableStateOf(!state.isGuest && state.chats.isEmpty()) }
-    var hiddenChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var hiddenSnackbarChat by remember { mutableStateOf<ChatSummary?>(null) }
     val listState = rememberLazyListState()
     val listScrolled by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 4 }
     }
 
-    val visibleChats = remember(state.chats, hiddenChatIds) {
+    val hiddenMap = HiddenChatsSessionStore.hiddenMap(accountId)
+    LaunchedEffect(accountId, state.chats) {
+        HiddenChatsSessionStore.pruneReopened(accountId, state.chats)
+    }
+    val visibleChats = remember(state.chats, accountId, hiddenMap) {
         state.chats
-            .filterNot { it.id in hiddenChatIds }
+            .filterNot { HiddenChatsSessionStore.isHidden(accountId, it) }
             .sortedByDescending { it.updatedAt }
     }
+    val hiddenCount = (state.chats.size - visibleChats.size).coerceAtLeast(0)
 
     LaunchedEffect(Unit) {
         if (!state.isGuest) {
@@ -406,6 +476,25 @@ fun ChatsScreen(state: AppState) {
                                                 softWrap = false,
                                             )
                                         }
+                                        if (hiddenCount > 0) {
+                                            Spacer(Modifier.height(10.dp))
+                                            WireText(
+                                                text = if (ru) "Показать скрытые ($hiddenCount)" else "Show hidden ($hiddenCount)",
+                                                size = 14.sp,
+                                                lineHeight = 20.sp,
+                                                weight = FontWeight.Medium,
+                                                color = SiriusColors.Accent,
+                                                letterSpacing = 0.sp,
+                                                modifier = Modifier
+                                                    .clip(MssShapes.Badge)
+                                                    .mssMenuViewPress()
+                                                    .clickable {
+                                                        HiddenChatsSessionStore.unhideAll(accountId)
+                                                        hiddenSnackbarChat = null
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -432,7 +521,7 @@ fun ChatsScreen(state: AppState) {
                                                 chatId = chat.id,
                                                 hideLabel = if (ru) "Скрыть" else "Hide",
                                                 onHide = {
-                                                    hiddenChatIds = hiddenChatIds + chat.id
+                                                    HiddenChatsSessionStore.hide(accountId, chat)
                                                     hiddenSnackbarChat = chat
                                                 },
                                             ) {
@@ -500,7 +589,7 @@ fun ChatsScreen(state: AppState) {
                             .clip(MssShapes.Badge)
                             .mssMenuViewPress()
                             .clickable {
-                                hiddenChatIds = hiddenChatIds - hidden.id
+                                HiddenChatsSessionStore.unhide(accountId, hidden.id)
                                 hiddenSnackbarChat = null
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1203,6 +1292,54 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
     var deleteTarget by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
     var initialUnreadSnapshot by remember(chatId) { mutableStateOf(chat?.unread ?: 0) }
     var firstUnreadMessageId by remember(chatId) { mutableStateOf<Long?>(null) }
+    var pendingSendAfterUnblock by remember(chatId) { mutableStateOf<PendingSendAfterUnblock?>(null) }
+    var unblockingToSend by remember(chatId) { mutableStateOf(false) }
+    var unblockToastSnapshot by remember(chatId) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(chatId, myId) {
+        HiddenChatsSessionStore.unhide(myId, chatId)
+    }
+
+    fun dispatchSend(payload: PendingSendAfterUnblock) {
+        if (payload.forwardDraft != null) {
+            state.sendForwardAndText(chatId, payload.forwardDraft, payload.text) {
+                draft = ""
+                replyTarget = null
+            }
+        } else if (payload.attachments.isNotEmpty()) {
+            state.sendChatAttachments(chatId, payload.attachments, payload.text, payload.replyToId) {
+                draft = ""
+                pendingAttachments = emptyList()
+                replyTarget = null
+            }
+        } else if (payload.text.isNotBlank()) {
+            state.sendMessage(chatId, payload.text, payload.replyToId) {
+                draft = ""
+                replyTarget = null
+            }
+        }
+    }
+
+    // P1-66: Serialize message send strictly AFTER repo.unblockPerson completes to avoid 403 race.
+    LaunchedEffect(peerBlocked, pendingSendAfterUnblock, state.toastId) {
+        val queued = pendingSendAfterUnblock ?: return@LaunchedEffect
+        if (!peerBlocked) {
+            pendingSendAfterUnblock = null
+            unblockingToSend = false
+            dispatchSend(queued)
+        } else if (unblockingToSend && state.toastId != unblockToastSnapshot && !state.toastMessage.isNullOrBlank()) {
+            pendingSendAfterUnblock = null
+            unblockingToSend = false
+        }
+    }
+    LaunchedEffect(unblockingToSend) {
+        if (!unblockingToSend) return@LaunchedEffect
+        delay(15_000)
+        if (unblockingToSend) {
+            pendingSendAfterUnblock = null
+            unblockingToSend = false
+        }
+    }
 
     val listState = rememberLazyListState()
     val forwardDraft = state.pendingForwards[chatId]
@@ -1271,7 +1408,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
         ru,
     ) {
         val groupedEntries = messages
-            .groupBy { it.createdAt.take(10) }
+            .groupBy { it.moscowDate }
             .entries
             .sortedBy { it.key }
         buildList<MssChatFeedRow> {
@@ -1684,28 +1821,29 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
                     },
                     pendingForward = forwardDraft,
                     onRemoveForward = { state.clearPendingForward(chatId) },
-                    sending = sending || attachmentBusy,
+                    sending = sending || attachmentBusy || unblockingToSend,
                     onAttach = { attachSheetOpen = true },
                     onSend = {
                         state.stopTyping(chatId)
-                        if (peerBlocked && peerId.isNotBlank()) {
-                            state.unblockPerson(peerId)
-                        }
-                        if (forwardDraft != null) {
-                            state.sendForwardAndText(chatId, forwardDraft, draft) {
-                                draft = ""
-                                replyTarget = null
-                            }
-                        } else if (pendingAttachments.isNotEmpty()) {
-                            state.sendChatAttachments(chatId, pendingAttachments, draft, replyTarget?.id) {
-                                draft = ""
-                                pendingAttachments = emptyList()
-                                replyTarget = null
-                            }
-                        } else if (draft.isNotBlank()) {
-                            state.sendMessage(chatId, draft, replyTarget?.id) {
-                                draft = ""
-                                replyTarget = null
+                        val payload = PendingSendAfterUnblock(
+                            forwardDraft = forwardDraft,
+                            attachments = pendingAttachments,
+                            text = draft,
+                            replyToId = replyTarget?.id,
+                        )
+                        val hasPayload = payload.forwardDraft != null ||
+                            payload.attachments.isNotEmpty() ||
+                            payload.text.isNotBlank()
+                        if (hasPayload) {
+                            if (peerBlocked && peerId.isNotBlank()) {
+                                if (!unblockingToSend) {
+                                    pendingSendAfterUnblock = payload
+                                    unblockingToSend = true
+                                    unblockToastSnapshot = state.toastId
+                                    state.unblockPerson(peerId)
+                                }
+                            } else {
+                                dispatchSend(payload)
                             }
                         }
                     },
@@ -1781,7 +1919,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
         }
         val bodyText = originalReplied?.text?.ifBlank { parentMsg.replyPreview } ?: parentMsg.replyPreview
         val dateText = originalReplied?.let {
-            val d = it.createdAt.take(10)
+            val d = it.moscowDate
             val datePart = formatMssDateDivider(d, todayMoscow, yesterdayMoscow, ru)
             "$datePart, ${it.timeLabel}"
         } ?: parentMsg.timeLabel
@@ -1797,6 +1935,9 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
             messageText = bodyText,
             dateText = dateText,
             imageBytes = originalImageAttachment?.let { state.attachmentBytes[it.id] },
+            imageName = originalImageAttachment?.name.orEmpty(),
+            imageMime = originalImageAttachment?.mime.orEmpty(),
+            ru = ru,
             onOpenPhoto = { bytes ->
                 replyDetailsTarget = null
                 fullscreenPhoto = bytes to bodyText
@@ -1874,6 +2015,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
                     state.blockPerson(chatPerson) { state.handleBack() }
                 },
                 onDismiss = { blockConfirm = false },
+                ru = ru,
             )
         }
     }
@@ -2015,6 +2157,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
             onSend = { reason, comment ->
                 state.submitReport("message", message.id.toString(), reason, comment) { reportSent = true }
             },
+            ru = ru,
         )
     }
 }
@@ -2732,20 +2875,57 @@ internal fun ChatMessageBubble(
                             attachmentItems.forEach { attachment ->
                                 val isImage = attachment.mime.startsWith("image/") ||
                                     attachment.name.equals("Фото", ignoreCase = true) ||
-                                    attachment.name.equals("Изображение", ignoreCase = true)
+                                    attachment.name.equals("Изображение", ignoreCase = true) ||
+                                    attachment.name.equals("Image", ignoreCase = true)
                                 val bytes = state.attachmentBytes[attachment.id]
+                                val isLoadingAttachment = state.attachmentLoading[attachment.id] == true
+                                val opener = rememberFileOpener()
+                                var openAfterLoad by remember(attachment.id) { mutableStateOf(false) }
+                                var openFailed by remember(attachment.id) { mutableStateOf(false) }
+
                                 LaunchedEffect(chatId, attachment.id) {
                                     state.loadAttachment(chatId, attachment.id, isImage)
+                                }
+                                LaunchedEffect(bytes, openAfterLoad) {
+                                    if (openAfterLoad && bytes != null) {
+                                        openAfterLoad = false
+                                        val opened = opener(
+                                            PickedFile(
+                                                bytes = bytes,
+                                                name = attachment.name.ifBlank { "file" },
+                                                mimeType = attachment.mime.ifBlank { "application/octet-stream" },
+                                            ),
+                                        )
+                                        openFailed = !opened
+                                    }
                                 }
                                 if (isImage) {
                                     MssBubbleImageAttachment(
                                         bytes = bytes,
+                                        loading = isLoadingAttachment,
+                                        openFailed = openFailed,
                                         contentDescription = attachment.name.ifBlank { if (ru) "Изображение" else "Image" },
                                         enabled = !message.pending,
+                                        ru = ru,
                                         onClick = { onOpenPhoto(bytes ?: ByteArray(0)) },
+                                        onRetry = {
+                                            openFailed = false
+                                            state.loadAttachment(chatId, attachment.id, isImage = true)
+                                        },
+                                        onOpenAsFile = {
+                                            if (bytes != null) {
+                                                val opened = opener(
+                                                    PickedFile(
+                                                        bytes = bytes,
+                                                        name = attachment.name.ifBlank { "image" },
+                                                        mimeType = attachment.mime.ifBlank { "image/jpeg" },
+                                                    ),
+                                                )
+                                                openFailed = !opened
+                                            }
+                                        },
                                     )
                                 } else {
-                                    val opener = rememberFileOpener()
                                     val fileCardBg = if (own) {
                                         Color.White.copy(alpha = 0.14f)
                                     } else {
@@ -2762,6 +2942,7 @@ internal fun ChatMessageBubble(
                                             .clip(MssChatSpec.PickedMediaShape)
                                             .background(fileCardBg)
                                             .clickable(enabled = !message.pending) {
+                                                openFailed = false
                                                 if (bytes != null) {
                                                     val opened = opener(
                                                         PickedFile(
@@ -2770,7 +2951,10 @@ internal fun ChatMessageBubble(
                                                             attachment.mime.ifBlank { "application/octet-stream" },
                                                         ),
                                                     )
-                                                    if (!opened) state.showShareUnavailable()
+                                                    openFailed = !opened
+                                                } else {
+                                                    openAfterLoad = true
+                                                    state.loadAttachment(chatId, attachment.id, isImage = false)
                                                 }
                                             }
                                             .padding(4.dp),
@@ -2783,12 +2967,20 @@ internal fun ChatMessageBubble(
                                                 .background(fileIconBg),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(
-                                                imageVector = WireIcons.FileText,
-                                                contentDescription = null,
-                                                tint = if (own) Color.White else SiriusColors.Ink.copy(alpha = 0.55f),
-                                                modifier = Modifier.size(22.dp),
-                                            )
+                                            if (isLoadingAttachment) {
+                                                CircularProgressIndicator(
+                                                    color = if (own) Color.White else SiriusColors.Accent,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = WireIcons.FileText,
+                                                    contentDescription = null,
+                                                    tint = if (own) Color.White else SiriusColors.Ink.copy(alpha = 0.55f),
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
                                         }
                                         Spacer(Modifier.width(10.dp))
                                         Column(
@@ -2806,14 +2998,25 @@ internal fun ChatMessageBubble(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            val fileStatusText = when {
+                                                openFailed -> if (ru) "Не удалось открыть файл" else "Unable to open file"
+                                                isLoadingAttachment -> if (ru) "Загрузка…" else "Downloading…"
+                                                bytes == null -> "${formatFileSize(attachment.size, ru = ru)} · ${if (ru) "Повторить" else "Retry"}"
+                                                else -> formatFileSize(attachment.size, ru = ru)
+                                            }
                                             WireText(
-                                                text = formatFileSize(attachment.size, ru = ru),
+                                                text = fileStatusText,
                                                 size = 10.sp,
                                                 lineHeight = 13.sp,
                                                 weight = FontWeight.Medium,
-                                                color = secondaryColor,
+                                                color = if (openFailed) {
+                                                    if (own) Color(0xFFFFD5D5) else SiriusColors.Danger
+                                                } else {
+                                                    secondaryColor
+                                                },
                                                 letterSpacing = 0.sp,
                                                 maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
@@ -2976,9 +3179,14 @@ internal fun ChatMessageBubble(
 @Composable
 private fun MssBubbleImageAttachment(
     bytes: ByteArray?,
+    loading: Boolean,
+    openFailed: Boolean,
     contentDescription: String,
     enabled: Boolean,
+    ru: Boolean,
     onClick: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenAsFile: () -> Unit,
 ) {
     val bitmap = rememberImageBitmap(bytes)
     val imageAlpha by animateFloatAsState(
@@ -2989,30 +3197,93 @@ private fun MssBubbleImageAttachment(
     val (boxWidth, boxHeight) = remember(bitmap?.width, bitmap?.height) {
         computeMssAttachmentSize(bitmap?.width, bitmap?.height)
     }
+    val canRetry = bytes == null && !loading
+    val undecodableBytes = bytes != null && bitmap == null
 
     Box(
         modifier = Modifier
             .size(width = boxWidth, height = boxHeight)
             .clip(MssChatSpec.AttachedImageShape)
             .background(SiriusColors.SurfaceDim)
-            .clickable(enabled = enabled && bitmap != null, onClick = onClick),
+            .clickable(enabled = enabled && (bitmap != null || canRetry || undecodableBytes)) {
+                when {
+                    bitmap != null -> onClick()
+                    canRetry -> onRetry()
+                    undecodableBytes -> onOpenAsFile()
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = imageAlpha },
-            )
-        } else {
-            CircularProgressIndicator(
-                color = SiriusColors.Muted,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(22.dp),
-            )
+        when {
+            bitmap != null -> {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = imageAlpha },
+                )
+            }
+            loading -> {
+                CircularProgressIndicator(
+                    color = SiriusColors.Muted,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            undecodableBytes -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    Icon(
+                        imageVector = WireIcons.FileText,
+                        contentDescription = null,
+                        tint = if (openFailed) SiriusColors.Danger else SiriusColors.Muted,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    WireText(
+                        text = if (openFailed) {
+                            if (ru) "Не удалось открыть файл" else "Unable to open file"
+                        } else {
+                            if (ru) "Открыть файл" else "Open file"
+                        },
+                        size = 12.sp,
+                        lineHeight = 16.sp,
+                        weight = FontWeight.Medium,
+                        color = if (openFailed) SiriusColors.Danger else SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                    )
+                }
+            }
+            else -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    Icon(
+                        imageVector = WireIcons.ImageError,
+                        contentDescription = null,
+                        tint = SiriusColors.Muted,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    WireText(
+                        text = if (ru) "Нажмите, чтобы повторить" else "Tap to retry",
+                        size = 12.sp,
+                        lineHeight = 16.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Muted,
+                        letterSpacing = 0.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                    )
+                }
+            }
         }
     }
 }
@@ -3143,10 +3414,15 @@ private fun MssMessageDetailsSheet(
     messageText: String,
     dateText: String,
     imageBytes: ByteArray?,
+    imageName: String = "",
+    imageMime: String = "",
+    ru: Boolean = true,
     onOpenPhoto: (ByteArray) -> Unit,
     onReply: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val opener = rememberFileOpener()
+    var openFailed by remember(imageBytes) { mutableStateOf(false) }
     MssBottomSheet(
         visible = true,
         onDismiss = onDismiss,
@@ -3172,9 +3448,23 @@ private fun MssMessageDetailsSheet(
             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                 MssBubbleImageAttachment(
                     bytes = imageBytes,
+                    loading = false,
+                    openFailed = openFailed,
                     contentDescription = authorName,
                     enabled = true,
+                    ru = ru,
                     onClick = { onOpenPhoto(imageBytes) },
+                    onRetry = {},
+                    onOpenAsFile = {
+                        val opened = opener(
+                            PickedFile(
+                                bytes = imageBytes,
+                                name = imageName.ifBlank { "image" },
+                                mimeType = imageMime.ifBlank { "image/jpeg" },
+                            ),
+                        )
+                        openFailed = !opened
+                    },
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -3887,50 +4177,40 @@ internal fun PhotoFullscreenDialog(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                when {
-                    bitmap != null -> {
-                        Image(
-                            bitmap = bitmap,
-                            contentDescription = if (ru) "Изображение" else "Image",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    alpha = imageAlpha
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = offsetX
-                                    translationY = offsetY + dismissDragY
-                                },
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = if (ru) "Изображение" else "Image",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = imageAlpha
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offsetX
+                                translationY = offsetY + dismissDragY
+                            },
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 36.dp),
+                    ) {
+                        Icon(
+                            imageVector = WireIcons.ImageError,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp),
                         )
-                    }
-                    bytes.isEmpty() -> {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(horizontal = 36.dp),
-                        ) {
-                            Icon(
-                                imageVector = WireIcons.ImageError,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp),
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            WireText(
-                                text = if (ru) "Не удалось загрузить изображение" else "Failed to load image",
-                                size = 14.sp,
-                                lineHeight = 20.sp,
-                                color = Color.White,
-                                letterSpacing = 0.sp,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                    else -> {
-                        CircularProgressIndicator(
+                        Spacer(Modifier.height(10.dp))
+                        WireText(
+                            text = if (ru) "Не удалось загрузить изображение" else "Failed to load image",
+                            size = 14.sp,
+                            lineHeight = 20.sp,
                             color = Color.White,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(34.dp),
+                            letterSpacing = 0.sp,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -4182,8 +4462,8 @@ private fun formatFileSize(bytes: Long, ru: Boolean = true): String = when {
 
 private fun formatMssChatListDate(iso: String, ru: Boolean): String {
     if (iso.isBlank()) return ""
-    val date = iso.take(10)
-    val time = iso.substringAfter('T', "").take(5)
+    val date = isoMoscowDate(iso)
+    val time = isoMoscowClock(iso)
     val today = currentMoscowDate()
     val yesterday = previousIsoDate(today)
     return when {

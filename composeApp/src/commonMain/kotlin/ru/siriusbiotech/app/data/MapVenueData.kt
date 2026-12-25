@@ -103,10 +103,10 @@ object MapVenueData {
         Floor2PoiMeta("atom", "atom", "Зал «Атом»", "Лекционный зал · 4277 м²", "А", 1165, 123.55f, 98.05f, 323.55, 208.05, colorHex = 0xFF0B7A6BL, priority = 4),
         Floor2PoiMeta("library", "library", "Библиотека", "Тихая зона · 294 м²", "Б", 1325, 82.45f, 98.05f, 282.45, 208.05, colorHex = 0xFF249BA0L, priority = 3),
         Floor2PoiMeta("shelter", "ukrytie", "Укрытие", "Безопасное помещение · 214 м²", "У", 1251, -103.25f, 140.95f, 96.75, 250.95, colorHex = 0xFF7C3AEDL, priority = 2),
-        // Entrances & Registration
+        // Entrances & Registration (registration anchor offset SE in open room 1108 toward KPP 1 to avoid 0 m collision with entrance-1)
         Floor2PoiMeta("entrance-1", "entrance_1", "Вход № 1", "Эскалатор · Главный вход", "В1", 1108, -51.95f, 2.65f, 148.05, 112.65, colorHex = 0xFF0F9D8AL, priority = 4),
         Floor2PoiMeta("entrance-2", "entrance_2", "Вход № 2", "Эскалатор · К залу «Атом»", "В2", 1108, 71.95f, 34.75f, 271.95, 144.75, colorHex = 0xFF0F9D8AL, priority = 4),
-        Floor2PoiMeta("registration", "kpp_1_registration", "КПП 1 · Регистрация", "1 этаж, входная площадь (спуск по эскалатору Вход № 1 / № 2)", "Р", 1108, -51.95f, 2.65f, 148.05, 112.65, visualAbsX = 217.0, visualAbsY = 66.5, colorHex = 0xFF0B7A6BL, priority = 3),
+        Floor2PoiMeta("registration", "kpp_1_registration", "КПП 1 · Регистрация", "1 этаж, входная площадь (спуск по эскалатору Вход № 1 / № 2)", "Р", 1108, -46.95f, -3.35f, 153.05, 106.65, visualAbsX = 217.0, visualAbsY = 66.5, colorHex = 0xFF0B7A6BL, priority = 3),
         // Core services & zones
         Floor2PoiMeta("partner", "partnering", "Партнеринг", "Зона деловых встреч", "П", 1108, 23.95f, 125.05f, 223.95, 235.05, colorHex = 0xFF1EA7E1L, priority = 3),
         Floor2PoiMeta("poster-1", "poster_session", "Постерная сессия", "Стендовые научные доклады", "ПС", 1108, -78.05f, 113.95f, 121.95, 223.95, colorHex = 0xFF1EA7E1L, priority = 2),
@@ -147,9 +147,34 @@ object MapVenueData {
             put(m.id, m.id)
             put(m.eventMapId, m.id)
         }
-        // Compatibility aliases for older references
+        boothSpecs.forEach { b ->
+            val standId = "stand-${b.number}"
+            put("partner-booth-${b.number}", standId)
+            put("partner_booth_${b.number}", standId)
+            put("booth-${b.number}", standId)
+            put("stand_${b.number}", standId)
+        }
+        // Compatibility & slug aliases for older / hyphenated references
         put("poster-2", "poster-1")
         put("evac", "info")
+        put("info-1", "info")
+        put("photozone-1", "photozone")
+        put("photo-zone", "photozone")
+        put("photo-zone-1", "photozone")
+        put("photo-zone-2", "photozone-2")
+        put("wc-1", "toilet-1")
+        put("wc-2", "toilet-2")
+        put("wc-3", "toilet-3")
+        put("toilet_1", "toilet-1")
+        put("toilet_2", "toilet-2")
+        put("toilet_3", "toilet-3")
+        put("coffee-break", "cafe")
+        put("kpp-1-registration", "registration")
+        put("kpp-1", "registration")
+        put("kpp_1", "registration")
+        put("escalator-mini", "escalator-poster")
+        put("escalator_poster", "escalator-poster")
+        put("dia-m", "stand-12")
     }
 
     // Maps sanitized Floor-2 nav2.u16 room IDs directly to their POI IDs for tap-anywhere room selection
@@ -272,7 +297,7 @@ object MapVenueData {
         MapZone(
             id = "registration", name = "КПП 1 · Регистрация", category = "service",
             description = "КПП 1 и стойки регистрации (1 этаж, входная площадь — спуск по эскалатору Входа № 1 / № 2). Выдача бейджей.",
-            point = normPoint(-51.95f, 2.65f),
+            point = normPoint(-46.95f, -3.35f),
             aliases = listOf("КПП 1", "КПП", "Регистрация", "КПП 1, Регистрация", "КПП 1 · Регистрация", "Бейджи", "Аккредитация"),
         ),
         MapZone(
@@ -377,11 +402,17 @@ object MapVenueData {
 
     fun poiByRoomId(roomId: Int): MapZone? = roomIdToPoiId[roomId]?.let(::zoneById)
 
-    private val boothNumberRegex = Regex("""(?:стенд|stand|booth|экспо|павильон)\s*(?:№|#)?\s*(\d{1,2})(?:\b|[^\d])""")
+    private val boothNumberRegex = Regex("""(?:^|[^a-zа-я0-9])(?:partner[-_\s]*)?(?:стенд|stand|booth|экспо|павильон)[-_\s]*(?:№|#)?[-_\s]*(\d{1,2})(?=$|[^\d])""")
     private val pureNumberRegex = Regex("""^(?:№|#)?\s*(\d{1,2})$""")
     private val hallNumberRegex = Regex("""(?:^|[^\d])(?:зал|hall|room|ауд\.?|аудитория|конференц[-\s]?зал)\s*(?:№|#)?\s*([1-8])(?:\b|[^\d])""")
     private val leadingHallNumRegex = Regex("""^([1-8])\.\s*""")
     private val atomRoomRegex = Regex("""(?:^|[^\d])816(?:\b|[^\d])""")
+    private val customServerPoiIdRegex = Regex("""^[A-Za-z][A-Za-z0-9]*(?:[_.:-][A-Za-z0-9]+)+$""")
+    private val photoWordRegex = Regex("""(?:^|[^a-zа-я0-9])(?:фото|photo)""")
+    private val wcWordRegex = Regex("""(?:^|[^a-zа-я0-9])wc(?=$|[^a-zа-я0-9])""")
+    private val infoWordRegex = Regex("""(?:^|[^a-zа-я0-9])(?:инфо|info(?=$|[^a-zа-я0-9]))""")
+    private val digit2Regex = Regex("""(?:^|[^\d])2(?=$|[^\d])""")
+    private val digit3Regex = Regex("""(?:^|[^\d])3(?=$|[^\d])""")
 
     private val extraBoothMatchTokens: Map<Int, List<String>> = mapOf(
         9 to listOf("химмед", "himmed", "chimmed"),
@@ -409,7 +440,13 @@ object MapVenueData {
         31 to listOf("информац. партнер", "информ. партнер", "информационный партнер"),
     )
 
-    private val boothSearchIndex: List<Pair<String, List<String>>> = boothSpecs.map { b ->
+    private fun boothTokenRegex(token: String): Regex = when {
+        token == "озон" -> Regex("""(?:^|[^a-zа-я0-9])озон(?:[ауе]|ом)?(?=$|[^a-zа-я0-9])""")
+        token.length <= 4 -> Regex("""(?:^|[^a-zа-я0-9])""" + Regex.escape(token) + """(?=$|[^a-zа-я0-9])""")
+        else -> Regex("""(?:^|[^a-zа-я0-9])""" + Regex.escape(token))
+    }
+
+    private val boothSearchIndex: List<Pair<String, List<Regex>>> = boothSpecs.map { b ->
         val tokens = buildList {
             val fullName = normRoom(b.name)
             if (fullName.isNotBlank()) add(fullName)
@@ -426,24 +463,48 @@ object MapVenueData {
                 if (t.isNotBlank()) add(t)
             }
         }.distinct()
-        "stand-${b.number}" to tokens
+        "stand-${b.number}" to tokens.map(::boothTokenRegex)
+    }
+
+    private val exactOfficialNameToId: Map<String, String> = buildMap {
+        allPoiMeta.forEach { m ->
+            val key = normRoom(m.shortName)
+            if (key.isNotEmpty() && key !in this) put(key, m.id)
+        }
+        zones.forEach { z ->
+            val key = normRoom(z.name)
+            if (key.isNotEmpty() && key !in this) put(key, z.id)
+        }
     }
 
     /**
-     * Resolves a venue/hall/booth/meeting location string into a canonical Floor-2 POI ID,
-     * or returns `null` if no deterministic venue token is present.
+     * Returns true when [raw] looks like an admin-defined custom server POI slug from `/api/v1/map/config`
+     * (e.g. `custom_coffee_vip`, `vip-lounge`, `press_center`) that is not a static built-in POI ID.
      */
-    private fun resolvePoiIdOrNull(location: String?, fallbackKind: String = "session"): String? {
+    fun isCustomServerPoiId(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.length !in 2..100) return false
+        val lower = clean.lowercase()
+        if (lower in legacyToCanonicalId) return false
+        if (lower.startsWith("pov_")) return false
+        return customServerPoiIdRegex.matches(clean)
+    }
+
+    /**
+     * Resolves a venue/hall/booth/meeting location string into a canonical Floor-2 POI ID
+     * (or preserves a custom server POI slug), returning `null` if no deterministic token is present.
+     */
+    fun resolvePoiIdOrNull(location: String?, fallbackKind: String = "session"): String? {
         val raw = location.orEmpty().trim()
         if (raw.isBlank()) return null
         val lowerRaw = raw.lowercase()
         val clean = normRoom(raw)
 
-        // 1. Direct canonical or legacy POI ID match (e.g. "hall-4", "booth_18", "partnering")
+        // 1. Direct canonical or legacy POI ID match (e.g. "hall-4", "booth_18", "partner-booth-18", "partnering")
         legacyToCanonicalId[lowerRaw]?.let { return it }
         legacyToCanonicalId[clean]?.let { return it }
 
-        // 2. Explicit exhibition booth number 9..31
+        // 2. Explicit exhibition booth number 9..31 (supports "Стенд 18", "booth-18", "partner-booth-18", "stand_18")
         boothNumberRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { num ->
             if (num in 9..31) return "stand-$num"
         }
@@ -454,12 +515,85 @@ object MapVenueData {
             }
         }
 
-        // 3. Exhibition company name / alias substring (booths 9..31)
-        boothSearchIndex.firstOrNull { (_, tokens) ->
-            tokens.any { token -> token.length >= 3 && clean.contains(token) }
+        // 3. Preserve admin-defined custom server POI IDs (e.g. "custom_coffee_vip", "vip-press-zone")
+        // so native navigators resolve them against live `/api/v1/map/config` overrides instead of overwriting.
+        if (isCustomServerPoiId(raw)) return raw
+
+        // 4. Exact match on official Floor-2 POI shortName / zone name (all 51 are unique)
+        exactOfficialNameToId[clean]?.let { return it }
+
+        // 5. Specific multi-location services BEFORE generic halls / library / entrances / booths
+        // 5a. Photozones (checked before booths & halls so "Фотозона" never matches "озон" or "Мишень")
+        if (clean.contains("фотозон") || photoWordRegex.containsMatchIn(clean)) {
+            return if (clean.contains("атриум") || clean.contains("вход") || digit2Regex.containsMatchIn(clean)) {
+                "photozone-2"
+            } else {
+                "photozone"
+            }
+        }
+
+        // 5b. Toilets (distinguishes Залы 1-8 / Выставка / Атом before "атом" or halls hijack them)
+        if (clean.contains("туалет") || clean.contains("санузел") || clean.contains("сан узел") ||
+            clean.contains("сан.узел") || clean.contains("уборн") || clean.contains("с/у") ||
+            wcWordRegex.containsMatchIn(clean)
+        ) {
+            return when {
+                clean.contains("атом") || clean.contains("atom") || clean.contains("1434") ||
+                    digit3Regex.containsMatchIn(clean) -> "toilet-3"
+                clean.contains("выстав") || clean.contains("стенд") || clean.contains("экспо") ||
+                    clean.contains("вектор") || clean.contains("1371") ||
+                    digit2Regex.containsMatchIn(clean) -> "toilet-2"
+                else -> "toilet-1"
+            }
+        }
+
+        // 5c. Escalators (distinguishes Entrance 1 / Entrance 2 / Poster escalator before "постер" hijacks it)
+        if (clean.contains("эскалатор") || clean.contains("escalator")) {
+            return when {
+                clean.contains("вход 2") || clean.contains("вход № 2") || clean.contains("вход №2") ||
+                    clean.contains("эскалатор 2") || clean.contains("атом") || clean.contains("восточн") -> "entrance-2"
+                clean.contains("вход 1") || clean.contains("вход № 1") || clean.contains("вход №1") ||
+                    clean.contains("эскалатор 1") || clean.contains("главн") -> "entrance-1"
+                else -> "escalator-poster"
+            }
+        }
+
+        // 5d. Info points (checked before "библиотек" and "вход 1", while not hijacking Stand 28/31)
+        val isInfoBooth = clean.contains("техноинфо") || clean.contains("technoinfo") ||
+            (clean.contains("информ") && clean.contains("партнер"))
+        if (!isInfoBooth && (
+                infoWordRegex.containsMatchIn(clean) ||
+                    clean.contains("экскурс") ||
+                    clean.contains("стойка информац")
+                )
+        ) {
+            return if (clean.contains("библиотек") || clean.contains("library") ||
+                clean.contains("вход 2") || clean.contains("вход № 2") || clean.contains("вход №2") ||
+                digit2Regex.containsMatchIn(clean)
+            ) {
+                "info-2"
+            } else {
+                "info"
+            }
+        }
+
+        // 5e. Registration, wardrobe, shelter, coffee break (before halls/entrances)
+        when {
+            clean.contains("регистрац") || clean.contains("кпп") || clean.contains("бейдж") ||
+                clean.contains("аккредитац") || clean.contains("registration") -> return "registration"
+            clean.contains("гардероб") || clean.contains("wardrobe") || clean.contains("раздевалк") -> return "wardrobe"
+            clean.contains("укрыти") || clean.contains("shelter") -> return "shelter"
+            clean.contains("кофе") || clean.contains("coffee") || clean.contains("фуршет") ||
+                clean.contains("обед") || clean.contains("lunch") || clean.contains("питани") ||
+                clean.contains("кафе") || clean.contains("cafe") -> return "cafe"
+        }
+
+        // 6. Exhibition company name / alias word-boundary match (booths 9..31)
+        boothSearchIndex.firstOrNull { (_, regexes) ->
+            regexes.any { it.containsMatchIn(clean) }
         }?.let { return it.first }
 
-        // 4. Conference halls 1..8 (Russian & English names, aliases, room numbers, nav IDs)
+        // 7. Conference halls 1..8 (Russian & English names, aliases, room numbers, nav IDs)
         val explicitHallNum = hallNumberRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
         when {
             explicitHallNum == 1 || clean.contains("мишен") || clean.contains("mishen") || clean.contains("target") ||
@@ -480,7 +614,7 @@ object MapVenueData {
                 clean.contains("1066") -> return "hall-8"
         }
 
-        // 5. Major halls & conference zones
+        // 8. Major halls, entrances & conference zones
         when {
             clean.contains("пленар") || clean.contains("plenary") || clean.contains("главн") ||
                 clean.contains("main hall") || clean.contains("большой зал") || clean.contains("1055") -> return "plenary"
@@ -491,39 +625,36 @@ object MapVenueData {
             clean.contains("постер") || clean.contains("poster") || clean.contains("стендов") -> return "poster-1"
             clean.contains("биопроцесс") || clean.contains("bioprocess") ||
                 clean.contains("консультац") || clean.contains("consult") -> return "consult"
-            clean.contains("кофе") || clean.contains("coffee") || clean.contains("фуршет") ||
-                clean.contains("обед") || clean.contains("lunch") || clean.contains("питани") ||
-                clean.contains("кафе") || clean.contains("cafe") -> return "cafe"
             clean.contains("партнер") || clean.contains("partner") || clean.contains("стол") ||
                 clean.contains("table") || clean.contains("переговор") || clean.contains("meeting") ||
                 clean.contains("1:1") || clean.contains("лаунж") || clean.contains("lounge") ||
                 clean.contains("биржа контакт") || clean.contains("нетворк") || clean.contains("network") -> return "partner"
-            clean.contains("регистрац") || clean.contains("кпп") || clean.contains("бейдж") ||
-                clean.contains("аккредитац") || clean.contains("registration") -> return "registration"
-            clean.contains("гардероб") || clean.contains("wardrobe") || clean.contains("раздевалк") -> return "wardrobe"
-            clean.contains("укрыти") || clean.contains("shelter") -> return "shelter"
             clean.contains("вход 2") || clean.contains("вход № 2") || clean.contains("вход №2") ||
                 clean.contains("entrance 2") || clean.contains("восточн") -> return "entrance-2"
             clean.contains("вход 1") || clean.contains("вход № 1") || clean.contains("вход №1") ||
                 clean.contains("entrance 1") -> return "entrance-1"
-            clean.contains("инфо") && clean.contains("библиотек") -> return "info-2"
-            clean.contains("инфо") || clean.contains("экскурс") -> return "info"
-            clean.contains("фото") && (clean.contains("атриум") || clean.contains("вход") || clean.contains("2")) -> return "photozone-2"
-            clean.contains("фото") || clean.contains("photo") -> return "photozone"
-            clean.contains("туалет") || clean.contains("санузел") || clean == "wc" || clean.contains("уборн") -> return "toilet-1"
         }
 
-        // 6. Exact name or alias match across all 51 Floor-2 zones
+        // 9. Exact alias match across all 51 Floor-2 zones
         zones.firstOrNull { zone ->
-            normRoom(zone.name) == clean || zone.aliases.any { normRoom(it) == clean }
+            zone.aliases.any { normRoom(it) == clean }
         }?.let { return it.id }
 
-        // 7. Numbered hall list prefix like "1. Мишень" / "4. Геном" (never matches "2 этаж")
+        // 10. Numbered hall list prefix like "1. Мишень" / "4. Геном" (never matches "2 этаж")
         leadingHallNumRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { num ->
             if (num in 1..8) return "hall-$num"
         }
 
         return null
+    }
+
+    /**
+     * Resolves known Floor-2 POI/venue strings to canonical IDs while preserving any custom server POI ID
+     * verbatim for native navigator resolution against `/api/v1/map/config`.
+     */
+    fun resolvePoiForLaunch(raw: String?): String? {
+        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return zoneById(clean)?.id ?: resolvePoiIdOrNull(clean) ?: clean
     }
 
     /**

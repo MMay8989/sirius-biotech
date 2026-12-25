@@ -44,10 +44,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -113,6 +115,35 @@ import ru.siriusbiotech.app.design.horizontalSwipe
 import ru.siriusbiotech.app.design.mssFadeTransition
 import ru.siriusbiotech.app.design.mssMenuViewPress
 import ru.siriusbiotech.app.rememberRemoteBitmap
+
+// =============================================================================
+// Attendee Favorite State Bridge (combines server `favorites(kind="people")` + `savedRecIds`)
+// =============================================================================
+
+private object PeopleFavoriteSessionOverlay {
+    val overridesByAccount: SnapshotStateMap<String, Map<String, Boolean>> = mutableStateMapOf()
+
+    fun isFavorite(state: AppState, personId: String): Boolean {
+        if (personId.isBlank() || state.isGuest) return false
+        val accountId = state.profile?.id.orEmpty()
+        if (accountId.isNotBlank()) {
+            overridesByAccount[accountId]?.get(personId)?.let { return it }
+        }
+        return state.favorites.any { it.kind == "people" && it.itemId == personId } ||
+            personId in state.savedRecIds
+    }
+
+    fun toggle(state: AppState, personId: String) {
+        if (personId.isBlank() || state.isGuest) return
+        val accountId = state.profile?.id.orEmpty()
+        val desired = !isFavorite(state, personId)
+        if (accountId.isNotBlank()) {
+            val current = overridesByAccount[accountId].orEmpty()
+            overridesByAccount[accountId] = current + (personId to desired)
+        }
+        state.submitRecFeedback(personId, "save")
+    }
+}
 
 // =============================================================================
 // Authentic MSS Attendees Screen (pager_view + attendees_view + attendee_item
@@ -365,8 +396,8 @@ private fun AttendeesDirectoryBody(
                         meId = me,
                         ru = ru,
                         showFavorite = !state.isGuest,
-                        isFavorite = person.id in state.savedRecIds,
-                        onToggleFavorite = { state.submitRecFeedback(person.id, "save") },
+                        isFavorite = PeopleFavoriteSessionOverlay.isFavorite(state, person.id),
+                        onToggleFavorite = { PeopleFavoriteSessionOverlay.toggle(state, person.id) },
                         onClick = { state.openPerson(person.id) },
                     )
                 }
@@ -447,8 +478,8 @@ private fun AttendeesSearchResultsBody(
                         meId = me,
                         ru = ru,
                         showFavorite = !state.isGuest,
-                        isFavorite = person.id in state.savedRecIds,
-                        onToggleFavorite = { state.submitRecFeedback(person.id, "save") },
+                        isFavorite = PeopleFavoriteSessionOverlay.isFavorite(state, person.id),
+                        onToggleFavorite = { PeopleFavoriteSessionOverlay.toggle(state, person.id) },
                         onClick = { state.openPerson(person.id) },
                     )
                 }
@@ -520,9 +551,9 @@ private fun AttendeesRecommendationsBody(
                         meId = me,
                         ru = ru,
                         compact = compact,
-                        isFavorite = card.personId in state.savedRecIds,
+                        isFavorite = PeopleFavoriteSessionOverlay.isFavorite(state, card.personId),
                         onOpenProfile = { state.openPerson(card.personId) },
-                        onToggleFavorite = { state.submitRecFeedback(card.personId, "save") },
+                        onToggleFavorite = { PeopleFavoriteSessionOverlay.toggle(state, card.personId) },
                         onBook = {
                             state.submitRecFeedback(card.personId, "like")
                             state.openBooking(card.personId)
@@ -918,7 +949,7 @@ private fun resolveInlineMeetingStatus(
     meeting: Meeting,
     meId: String,
     ru: Boolean,
-): InlineMeetingStatusUi = when (meeting.status) {
+): InlineMeetingStatusUi = when (meeting.status.lowercase()) {
     "accepted", "confirmed" -> InlineMeetingStatusUi(
         icon = WireIcons.CheckOutlined,
         iconTint = SiriusColors.Green,
@@ -940,11 +971,17 @@ private fun resolveInlineMeetingStatus(
             label = if (ru) "Встреча рассматривается" else "Awaiting confirmation",
         )
     }
-    "declined", "cancelled" -> InlineMeetingStatusUi(
+    "declined", "cancelled", "canceled" -> InlineMeetingStatusUi(
         icon = WireIcons.DeleteCircle,
         iconTint = SiriusColors.Danger,
         textColor = SiriusColors.Muted,
         label = if (ru) "Встреча отменена" else "Meeting cancelled",
+    )
+    "expired" -> InlineMeetingStatusUi(
+        icon = WireIcons.ClockSmall,
+        iconTint = SiriusColors.Muted,
+        textColor = SiriusColors.Muted,
+        label = if (ru) "Срок заявки истёк" else "Meeting expired",
     )
     else -> InlineMeetingStatusUi(
         icon = WireIcons.CheckOutlined,
@@ -956,7 +993,17 @@ private fun resolveInlineMeetingStatus(
 
 private fun buildLatestMeetingMap(meetings: List<Meeting>, meId: String): Map<String, Meeting> {
     if (meId.isBlank() || meetings.isEmpty()) return emptyMap()
-    val priority = mapOf("pending" to 0, "accepted" to 1, "confirmed" to 1, "declined" to 2, "cancelled" to 2)
+    val priority = mapOf(
+        "pending" to 0,
+        "accepted" to 1,
+        "confirmed" to 1,
+        "completed" to 2,
+        "finished" to 2,
+        "declined" to 3,
+        "cancelled" to 3,
+        "canceled" to 3,
+        "expired" to 3,
+    )
     val result = HashMap<String, Meeting>()
     for (m in meetings) {
         val peerId = when {
@@ -965,8 +1012,8 @@ private fun buildLatestMeetingMap(meetings: List<Meeting>, meId: String): Map<St
             else -> continue
         }
         val existing = result[peerId]
-        val newPrio = priority[m.status] ?: 3
-        val oldPrio = existing?.let { priority[it.status] ?: 3 } ?: 4
+        val newPrio = priority[m.status.lowercase()] ?: 4
+        val oldPrio = existing?.let { priority[it.status.lowercase()] ?: 4 } ?: 5
         if (existing == null || newPrio < oldPrio || (newPrio == oldPrio && m.startsAt > existing.startsAt)) {
             result[peerId] = m
         }
@@ -1127,7 +1174,8 @@ private fun MeetingsHubBody(
     }
     val history = remember(state.meetings, me) {
         state.meetings.filter {
-            (it.ownerId == me || it.personId == me) && it.status in listOf("declined", "cancelled")
+            (it.ownerId == me || it.personId == me) &&
+                it.status.lowercase() in setOf("declined", "cancelled", "canceled", "expired", "completed", "finished")
         }.sortedByDescending { it.startsAt }
     }
 
@@ -1423,10 +1471,14 @@ private fun MssAttendeeMeetingCard(
     onCancel: (() -> Unit)? = null,
 ) {
     val cardShape = MssShapes.Badge // exact 8dp cornerRadius from attendee_meeting_item_*.xml
-    val isIncomingPending = meeting.status == "pending" && meeting.isIncoming(meId)
-    val isOutgoingPending = meeting.status == "pending" && meeting.isOutgoing(meId)
-    val isConfirmed = meeting.status == "accepted" || meeting.status == "confirmed"
-    val isCanceled = meeting.status == "declined" || meeting.status == "cancelled"
+    val statusLower = meeting.status.lowercase()
+    val isIncomingPending = statusLower == "pending" && meeting.isIncoming(meId)
+    val isOutgoingPending = statusLower == "pending" && meeting.isOutgoing(meId)
+    val isConfirmed = statusLower == "accepted" || statusLower == "confirmed"
+    val isCompleted = statusLower == "completed" || statusLower == "finished"
+    val isExpired = statusLower == "expired"
+    val isDeclined = statusLower == "declined"
+    val isCanceled = statusLower == "declined" || statusLower == "cancelled" || statusLower == "canceled"
 
     if (isIncomingPending) {
         // Exact attendee_meeting_item_need_confirmation.xml (#356AFF primary card)
@@ -1645,6 +1697,58 @@ private fun MssAttendeeMeetingCard(
                     )
                 }
             }
+            isCompleted -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.CheckOutlined,
+                        contentDescription = null,
+                        tint = SiriusColors.Green,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    WireText(
+                        text = if (ru) "Встреча завершена" else "Meeting completed",
+                        size = 16.sp,
+                        lineHeight = 20.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                MssDivider(color = SiriusColors.SecondaryContainer)
+            }
+            isExpired -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.ClockSmall,
+                        contentDescription = null,
+                        tint = SiriusColors.Muted,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    WireText(
+                        text = if (ru) "Срок заявки истёк" else "Meeting expired",
+                        size = 16.sp,
+                        lineHeight = 20.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                MssDivider(color = SiriusColors.SecondaryContainer)
+            }
             else -> {
                 Row(
                     modifier = Modifier
@@ -1660,7 +1764,7 @@ private fun MssAttendeeMeetingCard(
                     )
                     Spacer(Modifier.width(12.dp))
                     WireText(
-                        text = if (meeting.status == "declined") {
+                        text = if (isDeclined) {
                             if (ru) "Встреча отклонена" else "Meeting declined"
                         } else {
                             if (ru) "Встреча отменена" else "Meeting cancelled"
@@ -1706,7 +1810,8 @@ private fun MssAttendeeMeetingCard(
                         text = meeting.location,
                     )
                 }
-            } else if (meeting.reason.isNotBlank()) {
+            }
+            if ((isCanceled || isExpired) && meeting.reason.isNotBlank()) {
                 MssMeetingMetaRow(
                     icon = WireIcons.Info,
                     text = meeting.reason,
@@ -1962,7 +2067,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
     )
 
     val isOnline = state.presence[person.id]?.online == true
-    val isFavorite = person.id in state.savedRecIds
+    val isFavorite = PeopleFavoriteSessionOverlay.isFavorite(state, person.id)
     val isMuted = state.isPersonMuted(person.id)
     val unreadChatCount = remember(state.chats, person.id) {
         state.chats.firstOrNull { it.personId == person.id }?.unread ?: 0
@@ -2048,7 +2153,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                 if (!state.isGuest && !isSelf) {
                     MssFavoriteToggle(
                         isFavorite = isFavorite,
-                        onToggle = { state.submitRecFeedback(person.id, "save") },
+                        onToggle = { PeopleFavoriteSessionOverlay.toggle(state, person.id) },
                     )
                 }
             }
@@ -2347,6 +2452,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                 }
             },
             onDismiss = { confirmBlock = false },
+            ru = ru,
         )
     }
     if (reportOpen) {
@@ -2364,6 +2470,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
             onSend = { reason, comment ->
                 state.submitReport("person", person.id, reason, comment) { reportSent = true }
             },
+            ru = ru,
         )
     }
 }

@@ -14,6 +14,7 @@ import platform.Foundation.NSURLComponents
 import platform.Foundation.NSUserDefaults
 import platform.UIKit.UIModalPresentationFullScreen
 import platform.UIKit.UIModalTransitionStyleCoverVertical
+import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
@@ -64,16 +65,25 @@ internal data class IosNavigatorLaunchPayload(
     val sequence: Int,
 )
 
+private data class PendingNavigatorLaunch(
+    val request: NativeNavigatorLaunchRequest,
+    val onReturned: () -> Unit,
+)
+
 /**
  * Manages the full-screen native iOS `mv/navigator` Floor-2 modal view controller so launching
  * from Sirius.Biotech MSS feels identical to Android's native `com.gmcnav.navi.MainActivity`:
- * zero bridge flash, full Metal/Skia frame budget while open, and in-place updates on repeat
- * launch requests while already visible.
+ * zero bridge flash, full Metal/Skia frame budget while open, in-place updates on repeat
+ * launch requests while already visible, and queued relaunch if requested while dismissal
+ * animation is still in progress.
  */
 private object IosNavigatorHost {
     private var presentedVc: UIViewController? = null
     private var activeOnReturned: (() -> Unit)? = null
     private var dismissalPending = false
+    private var presentationPending = false
+    private var dismissAfterPresentation = false
+    private var pendingLaunch: PendingNavigatorLaunch? = null
     private val launchSeq = mutableIntStateOf(0)
     private val payloadState = mutableStateOf<IosNavigatorLaunchPayload?>(null)
 
@@ -81,6 +91,21 @@ private object IosNavigatorHost {
         request: NativeNavigatorLaunchRequest,
         onReturned: () -> Unit,
     ): Boolean {
+        dispatch_async(dispatch_get_main_queue()) {
+            if (dismissalPending) {
+                // Queue the latest launch request until UIKit finishes dismissing the previous modal.
+                pendingLaunch = PendingNavigatorLaunch(request = request, onReturned = onReturned)
+                return@dispatch_async
+            }
+            launchOnMain(request, onReturned)
+        }
+        return true
+    }
+
+    private fun launchOnMain(
+        request: NativeNavigatorLaunchRequest,
+        onReturned: () -> Unit,
+    ) {
         val apiBaseUrl = resolveIosNavigatorApiBaseUrl(request.apiBaseUrl)
         val nextSeq = launchSeq.intValue + 1
         launchSeq.intValue = nextSeq
@@ -90,48 +115,59 @@ private object IosNavigatorHost {
             sequence = nextSeq,
         )
         activeOnReturned = onReturned
+        dismissAfterPresentation = false
 
-        dispatch_async(dispatch_get_main_queue()) {
-            val existing = presentedVc
-            if (existing != null && existing.presentingViewController != null && !dismissalPending) {
-                // Already visible: Compose state observation handles the updated payload like onNewIntent.
-                return@dispatch_async
-            }
-            presentedVc = null
-            dismissalPending = false
-
-            val presenter = findTopIosViewController()
-            if (presenter == null) {
-                val cb = activeOnReturned
-                activeOnReturned = null
-                cb?.invoke()
-                return@dispatch_async
-            }
-
-            val navVc = ComposeUIViewController(
-                configure = {
-                    enforceStrictPlistSanityCheck = false
-                },
-            ) {
-                val current = payloadState.value
-                if (current != null) {
-                    IosFloor2NavigatorScreen(
-                        payload = current,
-                        onExit = { dismissCurrent() },
-                    )
-                }
-            }
-            navVc.modalPresentationStyle = UIModalPresentationFullScreen
-            navVc.modalTransitionStyle = UIModalTransitionStyleCoverVertical
-            presentedVc = navVc
-            presenter.presentViewController(navVc, animated = true, completion = null)
+        val existing = presentedVc
+        if (existing != null && (existing.presentingViewController != null || presentationPending)) {
+            // Already visible or mid-presentation: Compose state observation handles the updated payload like onNewIntent.
+            return
         }
-        return true
+        presentedVc = null
+        presentationPending = false
+
+        val presenter = findTopIosViewController()
+        if (presenter == null || presenter.isBeingDismissed()) {
+            val cb = activeOnReturned
+            activeOnReturned = null
+            cb?.invoke()
+            return
+        }
+
+        val navVc = ComposeUIViewController(
+            configure = {
+                enforceStrictPlistSanityCheck = false
+            },
+        ) {
+            val current = payloadState.value
+            if (current != null) {
+                IosFloor2NavigatorScreen(
+                    payload = current,
+                    onExit = { dismissCurrent() },
+                )
+            }
+        }
+        navVc.modalPresentationStyle = UIModalPresentationFullScreen
+        navVc.modalTransitionStyle = UIModalTransitionStyleCoverVertical
+        navVc.modalPresentationCapturesStatusBarAppearance = true
+        navVc.overrideUserInterfaceStyle = UIUserInterfaceStyle.UIUserInterfaceStyleLight
+        presentedVc = navVc
+        presentationPending = true
+        presenter.presentViewController(navVc, animated = true) {
+            presentationPending = false
+            if (dismissAfterPresentation) {
+                dismissAfterPresentation = false
+                dismissCurrent()
+            }
+        }
     }
 
     private fun dismissCurrent() {
         dispatch_async(dispatch_get_main_queue()) {
             if (dismissalPending) return@dispatch_async
+            if (presentationPending) {
+                dismissAfterPresentation = true
+                return@dispatch_async
+            }
             dismissalPending = true
             val vc = presentedVc
             val cb = activeOnReturned
@@ -141,12 +177,21 @@ private object IosNavigatorHost {
             // Restore the underlying MSS tab immediately so the menu is ready as the map dismisses.
             cb?.invoke()
 
+            val finishDismissal = {
+                dismissalPending = false
+                val queued = pendingLaunch
+                pendingLaunch = null
+                if (queued != null) {
+                    launchOnMain(queued.request, queued.onReturned)
+                }
+            }
+
             if (vc != null && vc.presentingViewController != null) {
                 vc.dismissViewControllerAnimated(true) {
-                    dismissalPending = false
+                    finishDismissal()
                 }
             } else {
-                dismissalPending = false
+                finishDismissal()
             }
         }
     }

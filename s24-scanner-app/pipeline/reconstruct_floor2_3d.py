@@ -940,8 +940,16 @@ def write_colmap_text_model(
         R_w2c = R_c2w_cv.T
         t_w2c = -R_w2c @ t_c2w
         q = rotmat_to_quat_wxyz(R_w2c)
+        # COLMAP / gsplat resolve image names relative to `<data_dir>/images/`.
+        # Strip leading `frames/` or `images/` prefix so `aligned_session/images/<name>` resolves
+        # cleanly through `aligned_session/images -> frames`.
+        colmap_img_name = fr.file_path
+        if colmap_img_name.startswith("frames/"):
+            colmap_img_name = colmap_img_name[len("frames/"):]
+        elif colmap_img_name.startswith("images/"):
+            colmap_img_name = colmap_img_name[len("images/"):]
         img_lines.append(
-            f"{i} {q[0]:.9f} {q[1]:.9f} {q[2]:.9f} {q[3]:.9f} {t_w2c[0]:.9f} {t_w2c[1]:.9f} {t_w2c[2]:.9f} {cid} {fr.file_path}"
+            f"{i} {q[0]:.9f} {q[1]:.9f} {q[2]:.9f} {q[3]:.9f} {t_w2c[0]:.9f} {t_w2c[1]:.9f} {t_w2c[2]:.9f} {cid} {colmap_img_name}"
         )
         img_lines.append("")
 
@@ -2429,7 +2437,7 @@ def run_gpu_3dgs_training_if_available(
                     str(trainer),
                     "mcmc",
                     "--data_dir",
-                    str(colmap_dir.parent),
+                    str(colmap_dir.parent.parent),
                     "--result_dir",
                     str(gs_out),
                     "--max_steps",
@@ -2529,6 +2537,25 @@ def build_scan_manifest(
     }
 
 
+def _ensure_dir_symlink(link_path: Path, target: Path) -> None:
+    """Idempotently create a directory symlink (falls back to copy if symlinks are unsupported)."""
+    if link_path.is_symlink():
+        try:
+            if Path(os.readlink(link_path)) == target:
+                return
+        except OSError:
+            pass
+        link_path.unlink()
+    elif link_path.exists():
+        return
+    try:
+        link_path.symlink_to(target, target_is_directory=True)
+    except OSError:
+        resolved = target if target.is_absolute() else (link_path.parent / target).resolve()
+        if resolved.is_dir():
+            shutil.copytree(resolved, link_path, dirs_exist_ok=True)
+
+
 def run_pipeline(
     session_dir: Path,
     out_dir: Path,
@@ -2602,14 +2629,33 @@ def run_pipeline(
         "scale_sane": 0.85 <= sim3_zup.scale <= 1.15,
     }
 
+    aligned_dir = out_dir / "aligned_session"
+    aligned_dir.mkdir(parents=True, exist_ok=True)
+    # Symlink raw session media dirs into aligned_session/ so Nerfstudio (`--data aligned_session`)
+    # and gsplat (`--data_dir aligned_session`, expecting `sparse/0` + `images/`) find all assets.
+    for sub in ("frames", "depth", "conf"):
+        src_sub = (session_dir / sub).resolve()
+        if src_sub.is_dir():
+            _ensure_dir_symlink(aligned_dir / sub, src_sub)
+    if (aligned_dir / "frames").exists():
+        _ensure_dir_symlink(aligned_dir / "images", Path("frames"))
+    elif (session_dir / "images").is_dir():
+        _ensure_dir_symlink(aligned_dir / "images", (session_dir / "images").resolve())
+
+    aligned_ns_transforms = write_nerfstudio_transforms(
+        aligned_dir / "transforms.json",
+        frames,
+        pose_transform_zup,
+        extra_meta={"originPlanAbs": [meta.center[0], meta.center[1], meta.elev_m], "floor": 2},
+    )
     aligned_ns_zup = write_nerfstudio_transforms(
-        out_dir / "aligned_session" / "transforms_floor2_zup.json",
+        aligned_dir / "transforms_floor2_zup.json",
         frames,
         pose_transform_zup,
         extra_meta={"originPlanAbs": [meta.center[0], meta.center[1], meta.elev_m], "floor": 2},
     )
     aligned_ns_yup = write_nerfstudio_transforms(
-        out_dir / "aligned_session" / "transforms_gltf_yup.json",
+        aligned_dir / "transforms_gltf_yup.json",
         frames,
         pose_transform_yup,
         extra_meta={"originPlanAbs": [meta.center[0], meta.center[1], meta.elev_m], "floor": 2},
@@ -2621,10 +2667,10 @@ def run_pipeline(
     dense_rgb = np.zeros((0, 3), dtype=np.uint8)
     glb_info: Optional[Dict[str, Any]] = None
 
-    colmap_dir = write_colmap_text_model(out_dir / "aligned_session" / "sparse" / "0", frames, pose_transform_zup)
+    colmap_dir = write_colmap_text_model(aligned_dir / "sparse" / "0", frames, pose_transform_zup)
 
     if paths in ("both", "mesh", "path1"):
-        gpu_ply = run_gpu_mesh_backend_if_available(mesh_backend, aligned_ns_zup, colmap_dir, out_dir / "work")
+        gpu_ply = run_gpu_mesh_backend_if_available(mesh_backend, aligned_ns_transforms, colmap_dir, out_dir / "work")
         if gpu_ply is not None:
             mesh = load_mesh_from_ply_open3d(gpu_ply, max_tris=max_tris)
         if mesh is None:
@@ -2682,7 +2728,7 @@ def run_pipeline(
     if paths in ("both", "3dgs", "path2"):
         cloud = run_gpu_3dgs_training_if_available(
             backend=gs_backend,
-            aligned_transforms_path=aligned_ns_zup,
+            aligned_transforms_path=aligned_ns_transforms,
             colmap_dir=colmap_dir,
             work_dir=out_dir / "work",
             max_splats=max_splats,
@@ -2723,6 +2769,7 @@ def run_pipeline(
         "alignment_zup": sim3_zup.to_dict(),
         "alignment_gltf_yup": sim3_yup.to_dict(),
         "gates": gates,
+        "aligned_transforms": str(aligned_ns_transforms),
         "aligned_transforms_zup": str(aligned_ns_zup),
         "aligned_transforms_yup": str(aligned_ns_yup),
         "colmap_dir": str(colmap_dir),
@@ -3045,16 +3092,28 @@ def run_synthetic_self_test(out_dir: Optional[Path] = None) -> None:
         assert abs(sim_gl.scale - s_true) < 1e-6 and sim_gl.rmse_m < 1e-6
         print(f"[PASS 3/7] Gravity-Locked 4-DOF Sim(3): scale={sim_gl.scale:.6f}, RMSE={sim_gl.rmse_m:.2e} m")
 
-        # 4. Verify COLMAP text model round-trip parse
+        # 4. Verify COLMAP text model round-trip parse & GPU dataset layout (Nerfstudio + gsplat)
         colmap_dir = Path(report["colmap_dir"])
+        aligned_root = colmap_dir.parent.parent
+        assert (aligned_root / "transforms.json").is_file(), "Missing aligned_session/transforms.json for ns-train"
+        assert (aligned_root / "frames").is_dir(), "Missing aligned_session/frames symlink"
+        assert (aligned_root / "depth").is_dir(), "Missing aligned_session/depth symlink"
+        assert (aligned_root / "conf").is_dir(), "Missing aligned_session/conf symlink"
+        assert (aligned_root / "images").is_dir(), "Missing aligned_session/images -> frames symlink"
         cams, imgs = parse_colmap_text_model(colmap_dir)
         assert len(cams) == 1 and len(imgs) == n_views
-        ns_frames, _ = parse_transforms_json(Path(report["aligned_transforms_zup"]))
+        ns_frames, _ = parse_transforms_json(aligned_root / "transforms.json")
         max_pose_diff = 0.0
-        for (_, c2w_cm, _, _), fr_ns in zip(imgs, ns_frames):
+        for (_, c2w_cm, _, img_name), fr_ns in zip(imgs, ns_frames):
+            assert (aligned_root / "images" / img_name).is_file(), f"gsplat image missing: {aligned_root / 'images' / img_name}"
+            assert (aligned_root / fr_ns.file_path).is_file(), f"ns-train frame missing: {aligned_root / fr_ns.file_path}"
+            if fr_ns.depth_file_path:
+                assert (aligned_root / fr_ns.depth_file_path).is_file()
+            if fr_ns.conf_file_path:
+                assert (aligned_root / fr_ns.conf_file_path).is_file()
             max_pose_diff = max(max_pose_diff, float(np.max(np.abs(c2w_cm - fr_ns.c2w))))
         assert max_pose_diff < 1e-5, f"COLMAP <-> Nerfstudio pose mismatch: {max_pose_diff}"
-        print(f"[PASS 4/7] COLMAP <-> Nerfstudio transforms round-trip: max_diff={max_pose_diff:.2e}")
+        print(f"[PASS 4/7] COLMAP <-> Nerfstudio transforms & GPU layout round-trip: max_diff={max_pose_diff:.2e}")
 
         # 5. Inspect & verify exported glTF 2.0 `.glb`
         glb_path = Path(report["path1_glb"]["path"])

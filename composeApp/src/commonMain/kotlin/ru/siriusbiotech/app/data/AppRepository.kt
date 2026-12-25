@@ -121,6 +121,22 @@ interface AppRepository {
         message: String = "",
         tableId: String = "",
     ): Meeting
+    suspend fun createMeeting(
+        personId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String = "",
+        tableId: String = "",
+        customLocation: Boolean,
+    ): Meeting = createMeeting(
+        personId = personId,
+        startsAt = startsAt,
+        location = location,
+        title = title,
+        message = message,
+        tableId = if (customLocation) "custom" else tableId,
+    )
     suspend fun counterMeeting(
         meetingId: String,
         startsAt: String,
@@ -129,6 +145,22 @@ interface AppRepository {
         message: String = "",
         tableId: String = "",
     ): Meeting
+    suspend fun counterMeeting(
+        meetingId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String = "",
+        tableId: String = "",
+        customLocation: Boolean,
+    ): Meeting = counterMeeting(
+        meetingId = meetingId,
+        startsAt = startsAt,
+        location = location,
+        title = title,
+        message = message,
+        tableId = if (customLocation) "custom" else tableId,
+    )
 
     // ---------------------------------------------------------------------
     // Recommendations, Interest Profiling & Hybrid Vector Pack
@@ -182,6 +214,7 @@ interface AppRepository {
     // ---------------------------------------------------------------------
 
     suspend fun getMyQrBadge(): QrBadgePayload = QrBadgePayload(token = "")
+    suspend fun getQrToken(): QrBadgePayload = getMyQrBadge()
     suspend fun scanQrToken(token: String, context: String = "networking", meetingId: String? = null): QrScanResult =
         QrScanResult(status = "invalid", message = "Сканирование временно недоступно")
     suspend fun getQrContacts(): List<QrContactItem> = emptyList()
@@ -192,5 +225,25 @@ interface AppRepository {
 
     suspend fun getMyAvailability(): List<AvailabilitySlot> = emptyList()
     suspend fun updateMyAvailability(slots: List<AvailabilitySlot>): List<AvailabilitySlot> = slots
+    suspend fun getMyAvailabilitySettings(): AvailabilitySettings {
+        val slots = getMyAvailability()
+        val explicitUnavailable = slots.isNotEmpty() && slots.none { it.available }
+        return AvailabilitySettings(
+            slots = slots.filter { it.available },
+            dailyCap = null,
+            unavailableAll = explicitUnavailable,
+        )
+    }
+    suspend fun updateMyAvailabilitySettings(
+        slots: List<AvailabilitySlot>,
+        dailyCap: Int?,
+    ): AvailabilitySettings {
+        val updated = updateMyAvailability(slots)
+        return AvailabilitySettings(
+            slots = updated.filter { it.available },
+            dailyCap = dailyCap,
+            unavailableAll = slots.none { it.available },
+        )
+    }
     suspend fun getEventComponents(): List<EventComponentFlag> = emptyList()
 }

@@ -59,7 +59,8 @@ def test_own_profile_password_login_and_demo_otp(client, monkeypatch):
     assert client.post('/api/v1/auth/password-login', json={'email': 'ivan.test@example.org', 'password': 'wrong-password'}).status_code == 401
 
     monkeypatch.setenv('SBS_DEMO_MAIL', '1')
-    found = client.post('/api/v1/auth/search', json={'last_name': 'Тестов'})
+    assert client.post('/api/v1/auth/search', json={'last_name': 'Тестов'}).json() == {'items': []}
+    found = client.post('/api/v1/auth/search', json={'last_name': 'Тестов', 'email': 'ivan.test@example.org'})
     assert found.status_code == 200
     selection = found.json()['items'][0]['selection_id']
     pin = client.post('/api/v1/auth/send-pin', json={'selection_id': selection})

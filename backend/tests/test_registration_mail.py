@@ -66,9 +66,14 @@ def test_changed_code_or_email_cancels_queued(client,monkeypatch):
     assert updated.status_code==200
     with m.db() as c:assert c.execute('SELECT status FROM mail_outbox').fetchone()[0]=='cancelled'
     assert client.post(f'/admin/api/participants/{pid}/invitation',headers=headers,json={}).status_code==202
-    client.patch(f'/admin/api/participants/{pid}',headers=headers,json={'recovery_email':'changed@example.org'})
+    assert client.patch(f'/admin/api/participants/{pid}',headers=headers,json={'recovery_email':'changed@example.org'}).status_code==200
     monkeypatch.setattr(m.mail,'delivery_ready',lambda:True)
     monkeypatch.setattr(m.mail,'deliver',lambda message:(_ for _ in ()).throw(AssertionError('Must not send stale recipient')))
+    with m.db() as c:assert all(r[0]=='cancelled' and r[1]=='' for r in c.execute('SELECT status,payload FROM mail_outbox'))
+    assert not m.mail.process_one(m.db)
+    with m.db() as c:
+        stale_id = c.execute('SELECT id FROM mail_outbox ORDER BY created_at DESC LIMIT 1').fetchone()[0]
+        c.execute("UPDATE mail_outbox SET status='queued',next_attempt=0 WHERE id=?", (stale_id,))
     assert m.mail.process_one(m.db)
     with m.db() as c:assert all(r[0]=='cancelled' for r in c.execute('SELECT status FROM mail_outbox'))
 

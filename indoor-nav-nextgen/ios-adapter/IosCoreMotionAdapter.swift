@@ -133,19 +133,19 @@ public struct Nav30InitialCompassHint: Sendable {
 ///     let engine: MapConstrainedRBPF
 ///     init(engine: MapConstrainedRBPF) { self.engine = engine }
 ///     func onImuSample(_ s: Nav30ImuSample) {
-///         let q = Quaternion(w: s.attitude.w, x: s.attitude.x, y: s.attitude.y, z: s.attitude.z)
-///         let sample = ImuSample(timestampNs: s.timestampNs, ax: s.ax, ay: s.ay, az: s.az,
-///                                wx: s.wx, wy: s.wy, wz: s.wz, attitude: q)
-///         if let est = engine.updateImu(sample: sample) { onEstimate?(est) }
+///         if let est = engine.updateImuRaw(
+///             timestampNs: s.timestampNs,
+///             ax: s.ax, ay: s.ay, az: s.az,
+///             wx: s.wx, wy: s.wy, wz: s.wz,
+///             qw: s.attitude.w, qx: s.attitude.x, qy: s.attitude.y, qz: s.attitude.z
+///         ) { onEstimate?(est) }
 ///     }
 ///     func onMagnetometerSample(_ m: Nav30MagnetometerSample) {
-///         let up = KotlinDoubleArray(size: 3)
-///         up.set(index: 0, value: m.upBodyX)
-///         up.set(index: 1, value: m.upBodyY)
-///         up.set(index: 2, value: m.upBodyZ)
-///         _ = engine.updateMagnetometer(timestampNs: m.timestampNs,
-///                                       bxBodyUt: m.bxUt, byBodyUt: m.byUt, bzBodyUt: m.bzUt,
-///                                       upVectorInBody: up)
+///         _ = engine.updateMagnetometer(
+///             timestampNs: m.timestampNs,
+///             bxBodyUt: m.bxUt, byBodyUt: m.byUt, bzBodyUt: m.bzUt,
+///             upBodyX: m.upBodyX, upBodyY: m.upBodyY, upBodyZ: m.upBodyZ
+///         )
 ///     }
 ///     func onBarometerSample(_ b: Nav30BarometerSample) {
 ///         _ = engine.updateBarometer(timestampNs: b.timestampNs,
@@ -164,12 +164,23 @@ public protocol Nav30EngineSink: AnyObject {
 // MARK: - CoreML Pluggable Neural Inertial Odometry Runner (< 1 MB FP16)
 
 /// Pluggable CoreML runner for `< 1 MB` RoNIN / TLIO / Tiny-TCN 1D-ResNet models predicting
-/// gravity-aligned `(deltaX, deltaY, covXX, covYY, covXY)` from a `[1, 6, N]` float32 IMU tensor.
+/// gravity-aligned `(deltaX, deltaY, covXX, covYY, covXY)` from a `[1, 6, 200]` float32 IMU tensor
+/// (`2.0 s @ 100 Hz`, `+X` right, `+Y` forward, `+Z` up).
 ///
 /// Runs on Apple Neural Engine / GPU (`computeUnits = .all`, `< 1.0 ms` inference).
 /// If the `.mlmodelc` asset is not bundled or prediction fails, returns `nil` so KMP's
 /// `NeuralInertialOdometryBackend` seamlessly falls back to `GravityAlignedPdrWithZupt`.
 public final class CoreMLInertialOdometryRunner {
+    public static let defaultInputFeatureName = "imu_window"
+    public static let defaultOutputDisplacementName = "displacement"
+    public static let defaultOutputLogCovarianceName = "log_covariance"
+    public static let expectedSampleCount = 200
+    public static let expectedWindowSec = 2.0
+    public static let expectedStrideSec = 0.5
+    public static let logVarMin = -8.0
+    public static let logVarMax = 4.0
+    public static let rhoMax = 0.95
+
     public let modelName: String
     private let model: MLModel?
     private let inputFeatureName: String
@@ -181,9 +192,9 @@ public final class CoreMLInertialOdometryRunner {
     public init(
         compiledModelURL: URL?,
         modelName: String = "TinyTCN-NIO-FP16",
-        inputFeatureName: String = "imu_gravity_aligned",
-        outputDeltaName: String = "delta_xy",
-        outputCovName: String? = "cov_diag_xy"
+        inputFeatureName: String = CoreMLInertialOdometryRunner.defaultInputFeatureName,
+        outputDeltaName: String = CoreMLInertialOdometryRunner.defaultOutputDisplacementName,
+        outputCovName: String? = CoreMLInertialOdometryRunner.defaultOutputLogCovarianceName
     ) {
         self.modelName = modelName
         self.inputFeatureName = inputFeatureName
@@ -200,8 +211,21 @@ public final class CoreMLInertialOdometryRunner {
         self.model = try? MLModel(contentsOf: url, configuration: cfg)
     }
 
-    /// Runs CoreML inference on a channel-first `[6 * sampleCount]` gravity-aligned IMU buffer.
-    public func predict(gravityAlignedImu6xN: [Float], sampleCount: Int) -> Nav30NeuralDeltaPrediction? {
+    /// Decodes canonical TLIO `[log_var_x, log_var_y, rho]` outputs into strictly SPD `(covXX, covYY, covXY)`.
+    public static func decodeLogCovariance(
+        rawLogVarX: Double,
+        rawLogVarY: Double,
+        rawRho: Double = 0.0
+    ) -> (covXX: Double, covYY: Double, covXY: Double) {
+        let covXX = rawLogVarX.isFinite ? exp(min(logVarMax, max(logVarMin, rawLogVarX))) : 0.0025
+        let covYY = rawLogVarY.isFinite ? exp(min(logVarMax, max(logVarMin, rawLogVarY))) : 0.0025
+        let rho = rawRho.isFinite ? min(rhoMax, max(-rhoMax, rawRho)) : 0.0
+        let covXY = rho * sqrt(covXX * covYY)
+        return (covXX, covYY, covXY)
+    }
+
+    /// Runs CoreML inference on a channel-first `[6 * sampleCount]` gravity-aligned IMU buffer (default `sampleCount = 200`).
+    public func predict(gravityAlignedImu6xN: [Float], sampleCount: Int = CoreMLInertialOdometryRunner.expectedSampleCount) -> Nav30NeuralDeltaPrediction? {
         guard let model = model, sampleCount > 0, gravityAlignedImu6xN.count == 6 * sampleCount else {
             return nil
         }
@@ -232,7 +256,7 @@ public final class CoreMLInertialOdometryRunner {
         let dy = deltaArr[1].doubleValue
         guard dx.isFinite && dy.isFinite else { return nil }
 
-        // Default heteroscedastic covariance if model outputs only [dx, dy] or [dx, dy, logVarX, logVarY, covXY]
+        // Default heteroscedastic covariance if model outputs only [dx, dy]
         var covXX = 0.0025
         var covYY = 0.0025
         var covXY = 0.0
@@ -240,22 +264,23 @@ public final class CoreMLInertialOdometryRunner {
         if let covName = outputCovName,
            let covArr = out.featureValue(for: covName)?.multiArrayValue,
            covArr.count >= 2 {
-            // Interpret outputs as log-variances (standard TLIO/RoNIN NLL parameterization) or positive variances
+            // Canonical TinyResNet1DTCN TLIO parameterization: [log_var_x, log_var_y, rho]
             let raw0 = covArr[0].doubleValue
             let raw1 = covArr[1].doubleValue
-            covXX = raw0 < 0.0 ? exp(raw0) : max(1e-4, raw0)
-            covYY = raw1 < 0.0 ? exp(raw1) : max(1e-4, raw1)
-            if covArr.count >= 3 {
-                covXY = covArr[2].doubleValue
-            }
+            let raw2 = covArr.count >= 3 ? covArr[2].doubleValue : 0.0
+            let decoded = Self.decodeLogCovariance(rawLogVarX: raw0, rawLogVarY: raw1, rawRho: raw2)
+            covXX = decoded.covXX
+            covYY = decoded.covYY
+            covXY = decoded.covXY
         } else if deltaArr.count >= 4 {
-            // Single-head 5-output model: [dx, dy, logVarX, logVarY, (optional) rho]
-            covXX = exp(min(2.0, max(-9.0, deltaArr[2].doubleValue)))
-            covYY = exp(min(2.0, max(-9.0, deltaArr[3].doubleValue)))
-            if deltaArr.count >= 5 {
-                let rho = max(-0.9, min(0.9, tanh(deltaArr[4].doubleValue)))
-                covXY = rho * sqrt(covXX * covYY)
-            }
+            // Single-head 5-output model fallback: [dx, dy, log_var_x, log_var_y, (optional) rho]
+            let raw0 = deltaArr[2].doubleValue
+            let raw1 = deltaArr[3].doubleValue
+            let raw2 = deltaArr.count >= 5 ? deltaArr[4].doubleValue : 0.0
+            let decoded = Self.decodeLogCovariance(rawLogVarX: raw0, rawLogVarY: raw1, rawRho: raw2)
+            covXX = decoded.covXX
+            covYY = decoded.covYY
+            covXY = decoded.covXY
         }
 
         return Nav30NeuralDeltaPrediction(

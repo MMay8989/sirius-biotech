@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -191,6 +192,7 @@ class LocalRecSysEngine {
         hiddenIds: Set<String>,
         limit: Int = 3,
         nowMs: Long = 0L,
+        ru: Boolean = true,
     ): RecPeopleResponse {
         if (serverResponse.abstained && serverResponse.items.isEmpty()) return serverResponse
         val personById = people.associateBy { it.id }
@@ -210,18 +212,20 @@ class LocalRecSysEngine {
             .filter { it.personId.isNotBlank() && it.personId != me?.id && it.personId !in excluded }
             .map { card ->
                 val resolvedPerson = card.person ?: personById[card.personId]
-                val icebreakers = card.icebreakers.ifEmpty {
-                    resolvedPerson?.let { buildIcebreakers(me, interestProfile, it, card) }.orEmpty()
-                }
-                card.copy(
+                val localizedMatchedTags = normalizeInterestTags(card.matchedTags, ru = ru)
+                val normalizedCard = card.copy(
                     name = card.name.ifBlank { resolvedPerson?.name.orEmpty() },
                     company = card.company.ifBlank { resolvedPerson?.company.orEmpty() },
                     position = card.position.ifBlank { resolvedPerson?.position.orEmpty() },
                     category = card.category.ifBlank { resolvedPerson?.categoryLabel.orEmpty() },
                     avatarUrl = card.avatarUrl.ifBlank { resolvedPerson?.avatarUrl.orEmpty() },
+                    matchedTags = localizedMatchedTags,
                     person = resolvedPerson,
-                    icebreakers = icebreakers,
                 )
+                val icebreakers = card.icebreakers.ifEmpty {
+                    resolvedPerson?.let { buildIcebreakers(me, interestProfile, it, normalizedCard, ru = ru) }.orEmpty()
+                }
+                normalizedCard.copy(icebreakers = icebreakers)
             }
         val active = kept.take(limit)
         val reserve = kept.drop(limit)
@@ -246,6 +250,7 @@ class LocalRecSysEngine {
         hiddenIds: Set<String>,
         limit: Int = 3,
         nowMs: Long = 0L,
+        ru: Boolean = true,
     ): RecPeopleResponse {
         val myId = me?.id.orEmpty()
         val myCompany = me?.company.orEmpty().trim()
@@ -264,7 +269,15 @@ class LocalRecSysEngine {
                 interestProfile.customTags +
                 me?.interests.orEmpty()
             ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        val userTagNorms = userTagsRaw.map(::normalizeTopic).toSet()
+        val userTagNorms = buildSet {
+            userTagsRaw.forEach { raw ->
+                add(normalizeTopic(raw))
+                val localizedRu = normalizeInterestTag(raw, ru = true)
+                if (localizedRu.isNotBlank()) add(normalizeTopic(localizedRu))
+                val localizedEn = normalizeInterestTag(raw, ru = false)
+                if (localizedEn.isNotBlank()) add(normalizeTopic(localizedEn))
+            }
+        }
         val mySeekVec = vectorByKey["${SbsvEntityType.PERSON_SEEK.code}:$myId"]?.vector
         val myOfferVec = vectorByKey["${SbsvEntityType.PERSON_OFFER.code}:$myId"]?.vector
 
@@ -278,13 +291,23 @@ class LocalRecSysEngine {
             val candPersona = inferPersona(person)
             val candStage = inferStage(person)
             val candIntent = inferIntent(candPersona)
-            val candTags = person.interestList
-            val candTagNorms = candTags.map(::normalizeTopic).toSet()
+            val candTags = person.localizedInterests(ru = ru)
+            val candTagNorms = buildSet {
+                candTags.forEach { tag -> add(normalizeTopic(tag)) }
+                person.interests.forEach { raw ->
+                    add(normalizeTopic(raw))
+                    val localizedRu = normalizeInterestTag(raw, ru = true)
+                    if (localizedRu.isNotBlank()) add(normalizeTopic(localizedRu))
+                }
+            }
 
             val shared = candTags.filter { tag ->
                 val norm = normalizeTopic(tag)
-                norm in userTagNorms || userTagNorms.any { u -> u.length >= 3 && (norm.contains(u) || u.contains(norm)) }
-            }.distinct()
+                val ruNorm = normalizeTopic(normalizeInterestTag(tag, ru = true))
+                norm in userTagNorms ||
+                    ruNorm in userTagNorms ||
+                    userTagNorms.any { u -> u.length >= 3 && (norm.contains(u) || u.contains(norm) || ruNorm.contains(u) || u.contains(ruNorm)) }
+            }.let { normalizeInterestTags(it, ru = ru) }
             matchedTagsByPerson[person.id] = shared
 
             val topicOverlap = if (userTagNorms.isEmpty() || candTagNorms.isEmpty()) {
@@ -360,7 +383,7 @@ class LocalRecSysEngine {
         val cards = ranked.mapNotNull { item ->
             val person = personById[item.candidate.id] ?: return@mapNotNull null
             val sharedTags = matchedTagsByPerson[person.id].orEmpty()
-            val displayTags = (sharedTags.ifEmpty { person.interestList }).take(3)
+            val displayTags = normalizeInterestTags(sharedTags.ifEmpty { person.localizedInterests(ru = ru) }, ru = ru).take(3)
             val roleHeadline = if (item.isExploratory) {
                 "Смежное направление: ${personaTitleRu(item.candidate.persona)}"
             } else if (sharedTags.isNotEmpty()) {
@@ -400,7 +423,7 @@ class LocalRecSysEngine {
                 scrutabilityTag = if (item.isExploratory) "Новое направление" else "Взаимный подбор",
                 person = person,
             )
-            cardDraft.copy(icebreakers = buildIcebreakers(me, interestProfile, person, cardDraft))
+            cardDraft.copy(icebreakers = buildIcebreakers(me, interestProfile, person, cardDraft, ru = ru))
         }
 
         return RecPeopleResponse(
@@ -418,9 +441,13 @@ class LocalRecSysEngine {
         interestProfile: InterestProfile,
         target: Person,
         matchCard: RecMatchCard? = null,
+        ru: Boolean = true,
     ): List<IcebreakerDraft> {
         val firstName = target.firstName.ifBlank { target.name.substringBefore(' ').ifBlank { "коллега" } }
-        val sharedTopics = matchCard?.matchedTags.orEmpty().ifEmpty { target.interestList }.take(2)
+        val sharedTopics = normalizeInterestTags(
+            matchCard?.matchedTags.orEmpty().ifEmpty { target.localizedInterests(ru = ru) },
+            ru = ru,
+        ).take(2)
         val topicPhrase = sharedTopics.joinToString(" и ").ifBlank { "биотехнологические проекты" }
         val orgContext = target.company.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
         val myOrg = me?.company?.takeIf { it.isNotBlank() }?.let { " из $it" }.orEmpty()
@@ -551,6 +578,10 @@ class AppState(private val repo: AppRepository) {
         private set
     var onboardingNotice by mutableStateOf<String?>(null)
         private set
+    var onboardingEmailVerificationRequired by mutableStateOf(false)
+        private set
+    val needsEmailVerificationForOnboarding: Boolean
+        get() = onboardingEmailVerificationRequired || profile?.emailVerified == false
     var draftEmail by mutableStateOf("")
     var draftSurname by mutableStateOf("")
     var draftGivenName by mutableStateOf("")
@@ -714,7 +745,9 @@ class AppState(private val repo: AppRepository) {
         private set
     var reportError by mutableStateOf<String?>(null)
         private set
-    private var nextTempMessageId = -1L
+    private var nextTempMessageId = -(currentMoscowMillis().coerceAtLeast(1L) * 1000L)
+    private var recLoadJob: Job? = null
+    private var recLoadSeq = 0L
 
     // ---------------------------------------------------------------------
     // 2027 Unified MSS & RecSys Reactive State
@@ -752,6 +785,12 @@ class AppState(private val repo: AppRepository) {
         private set
     var qrBadge by mutableStateOf<QrBadgePayload?>(null)
         private set
+    val qrBadgeToken: String
+        get() = qrBadge?.token.orEmpty()
+    val qrBadgeExpiresAt: String
+        get() = qrBadge?.expiresAt.orEmpty()
+    var qrBadgeError by mutableStateOf<String?>(null)
+        private set
     var qrContacts by mutableStateOf<List<QrContactItem>>(emptyList())
         private set
     var qrLoading by mutableStateOf(false)
@@ -760,7 +799,13 @@ class AppState(private val repo: AppRepository) {
         private set
     var availabilityDailyCap by mutableStateOf(6)
         private set
+    var availabilityUnavailableAll by mutableStateOf(false)
+        private set
     var availabilitySaving by mutableStateOf(false)
+        private set
+    var sessionRatingSubmitting by mutableStateOf(false)
+        private set
+    var sessionQaSubmitting by mutableStateOf(false)
         private set
     var selectedMapPoiId by mutableStateOf<String?>(null)
         private set
@@ -807,12 +852,12 @@ class AppState(private val repo: AppRepository) {
             }
             val unreadList = chats.filter { it.unread > 0 }
             val notificationChat = unreadList.firstOrNull {
-                it.personId == "maria-kim" && it.updatedAt.take(10) == todayMoscow
-            } ?: unreadList.firstOrNull { it.updatedAt.take(10) == todayMoscow }
+                it.personId == "maria-kim" && isoMoscowDate(it.updatedAt) == todayMoscow
+            } ?: unreadList.firstOrNull { isoMoscowDate(it.updatedAt) == todayMoscow }
                 ?: unreadList.firstOrNull()
             notificationChat?.let { chat ->
-                val chatDate = chat.updatedAt.take(10)
-                val chatTime = chat.updatedAt.substringAfter('T', "").take(5).ifBlank { "09:13" }
+                val chatDate = isoMoscowDate(chat.updatedAt)
+                val chatTime = isoMoscowClock(chat.updatedAt).ifBlank { "09:13" }
                 val id = "chat:${chat.id}:${chat.lastMessageId}"
                 items += AppNotification(
                     id = id,
@@ -896,9 +941,9 @@ class AppState(private val repo: AppRepository) {
             "post" -> AppNotificationTarget.Post(item.targetId)
             else -> return null
         }
-        val date = item.createdAt.take(10)
+        val date = isoMoscowDate(item.createdAt)
         val today = date == currentMoscowDate()
-        val time = item.createdAt.substringAfter('T', "").take(5)
+        val time = isoMoscowClock(item.createdAt)
         return AppNotification(
             id = "server:${item.id}",
             kind = kind,
@@ -1072,9 +1117,67 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun dispose() {
+        recLoadSeq += 1
+        recLoadJob?.cancel()
+        recLoadJob = null
         stopAllTyping()
         repo.stopNetworkMonitoring()
         scope.cancel()
+    }
+
+    private fun normalizeUserProfile(user: UserProfile): UserProfile =
+        user.copy(interests = normalizeInterestTags(user.interests, ru = lang != "en"))
+
+    private fun allocateTempMessageId(): Long {
+        val minExisting = outgoingQueue.minOfOrNull { it.tempId } ?: 0L
+        if (nextTempMessageId >= minExisting) {
+            nextTempMessageId = minExisting - 1L
+        }
+        return nextTempMessageId--
+    }
+
+    private fun reconcileRestoredOutbox() {
+        val deduped = ArrayList<PendingOutgoing>(outgoingQueue.size)
+        val seenClientIds = HashSet<String>()
+        val usedTempIds = HashSet<Long>()
+        var floor = minOf(
+            nextTempMessageId,
+            (outgoingQueue.minOfOrNull { it.tempId } ?: 0L) - 1L,
+            -(currentMoscowMillis().coerceAtLeast(1L) * 1000L),
+        )
+        for (raw in outgoingQueue) {
+            val clientId = raw.clientMessageId.ifBlank { newClientMessageId() }
+            if (!seenClientIds.add(clientId)) continue
+            var resolvedTempId = if (raw.tempId < 0L && raw.tempId !in usedTempIds) {
+                raw.tempId
+            } else {
+                floor--
+            }
+            while (resolvedTempId in usedTempIds) {
+                resolvedTempId = floor--
+            }
+            usedTempIds.add(resolvedTempId)
+            val resolvedAttIds = raw.attachments.mapIndexed { index, pending ->
+                val attId = raw.tempAttachmentIds.getOrNull(index)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "temp-${-resolvedTempId}-$index"
+                if (pending.bytes.isNotEmpty() && !attachmentBytes.containsKey(attId)) {
+                    attachmentBytes[attId] = pending.bytes
+                }
+                attId
+            }
+            deduped.add(
+                raw.copy(
+                    tempId = resolvedTempId,
+                    clientMessageId = clientId,
+                    tempAttachmentIds = resolvedAttIds,
+                ),
+            )
+        }
+        outgoingQueue.clear()
+        outgoingQueue.addAll(deduped)
+        val minExisting = outgoingQueue.minOfOrNull { it.tempId } ?: 0L
+        nextTempMessageId = minOf(floor, minExisting - 1L)
     }
 
     private fun restoreSession() {
@@ -1086,12 +1189,14 @@ class AppState(private val repo: AppRepository) {
                 if (restored == null) {
                     stage = AppStage.Welcome
                 } else {
-                    profile = restored
+                    val normalized = normalizeUserProfile(restored)
+                    profile = normalized
                     isGuest = false
                     outgoingQueue.clear()
                     outgoingQueue.addAll(runCatching { repo.loadCachedOutbox() }.getOrDefault(emptyList()))
-                    if (isProfileMarkedOnboardingRequired(restored)) {
-                        beginServerOnboardingFlow(restored)
+                    reconcileRestoredOutbox()
+                    if (isProfileMarkedOnboardingRequired(normalized)) {
+                        beginServerOnboardingFlow(normalized)
                         return@launch
                     }
                     stage = AppStage.Splash
@@ -1105,7 +1210,7 @@ class AppState(private val repo: AppRepository) {
                         flushOutgoingQueue()
                     } catch (e: Exception) {
                         if (isOnboardingRequiredError(e)) {
-                            val current = runCatching { repo.getProfile() }.getOrNull() ?: restored
+                            val current = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile) ?: normalized
                             beginServerOnboardingFlow(current)
                         } else {
                             stage = AppStage.Welcome
@@ -1114,7 +1219,7 @@ class AppState(private val repo: AppRepository) {
                 }
             } catch (e: Exception) {
                 if (isOnboardingRequiredError(e)) {
-                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    val partial = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile) ?: profile
                     beginServerOnboardingFlow(partial)
                 } else {
                     stage = AppStage.Welcome
@@ -1142,7 +1247,7 @@ class AppState(private val repo: AppRepository) {
     private suspend fun loadRemoteData() {
         refreshSystemConfig()
         val boot = repo.loadBootstrap()
-        val currentProfile = repo.getProfile()
+        val currentProfile = normalizeUserProfile(repo.getProfile())
         val fav = repo.getFavorites()
         val loadedChats = repo.getChats()
         val loadedMeetings = repo.getMeetings()
@@ -1161,12 +1266,10 @@ class AppState(private val repo: AppRepository) {
         sessions = boot.sessions
         posts = boot.posts
         people = boot.people
-        if (boot.partners.isNotEmpty()) {
-            partners = boot.partners
-            bookmarkedPartnerIds = (
-                boot.partners.filter { it.bookmarked }.map { it.id } +
-                    fav.filter { it.kind == "partners" }.map { it.itemId }
-                ).toSet()
+        val bootExhibitors = boot.partners.filter { it.hasBoothAssignment }
+        if (bootExhibitors.isNotEmpty() && partners.isEmpty()) {
+            partners = bootExhibitors
+            bookmarkedPartnerIds = bootExhibitors.filter { it.bookmarked }.map { it.id }.toSet()
         }
         favorites = fav
         chats = loadedChats
@@ -1254,13 +1357,15 @@ class AppState(private val repo: AppRepository) {
 
     private fun isOnboardingRequiredError(error: Throwable): Boolean {
         val msg = error.message.orEmpty().lowercase()
+        val is403 = error is ApiException && error.code == 403
         return "onboarding_required" in msg ||
             "onboarding required" in msg ||
             "завершите заполнение профиля" in msg ||
             "verify_email" in msg ||
             "email_verification_required" in msg ||
             "profile_completed" in msg ||
-            "email_verified" in msg
+            "email_verified" in msg ||
+            (is403 && "onboarding" in msg)
     }
 
     private fun isProfileMarkedOnboardingRequired(user: UserProfile): Boolean =
@@ -1270,25 +1375,62 @@ class AppState(private val repo: AppRepository) {
 
     private fun beginServerOnboardingFlow(user: UserProfile?, notice: String? = null) {
         if (user != null) {
-            profile = user
-            onboardingRequiresConsent = true
-            initOnboarding(user)
-            onboardingConsentAccepted = user.consentAcceptedAt.isNotBlank()
-            onboardingNotice = notice ?: if (!user.emailVerified) {
-                "Подтвердите электронную почту (вход по коду), заполните профиль и подтвердите согласие"
-            } else {
-                "Заполните обязательные данные профиля и подтвердите согласие"
+            val normalized = normalizeUserProfile(user)
+            profile = normalized
+            onboardingEmailVerificationRequired = !normalized.emailVerified
+            if (!normalized.emailVerified) {
+                // P0-13: Avoid deadlocking in AuthScreen.Onboarding when email_verified=0.
+                // Offer / launch the email OTP verification path first; once verified,
+                // verifyOtp() seamlessly transitions to Onboarding (if profile incomplete) or Main.
+                initOnboarding(normalized)
+                onboardingRequiresConsent = !normalized.profileCompleted || normalized.consentAcceptedAt.isBlank()
+                onboardingConsentAccepted = normalized.consentAcceptedAt.isNotBlank()
+                val verifyNotice = notice ?: if (lang == "en") {
+                    "Verify your email with a one-time code to continue"
+                } else {
+                    "Подтвердите электронную почту одноразовым кодом для завершения входа"
+                }
+                onboardingNotice = verifyNotice
+                startOnboardingEmailVerification(normalized.email)
+                return
             }
+            onboardingRequiresConsent = true
+            initOnboarding(normalized)
+            onboardingConsentAccepted = normalized.consentAcceptedAt.isNotBlank()
+            onboardingNotice = notice ?: "Заполните обязательные данные профиля и подтвердите согласие"
             onboardingStep = 0
             onboardingError = null
             loginError = null
             stage = AppStage.Login
             authScreen = AuthScreen.Onboarding
         } else {
+            onboardingEmailVerificationRequired = true
             loginMethod = LoginMethod.EmailCode
             authScreen = AuthScreen.Login
             stage = AppStage.Login
             loginError = notice ?: "Для первого входа подтвердите почту и согласие на обработку данных"
+        }
+    }
+
+    fun startOnboardingEmailVerification(emailOverride: String = "") {
+        val targetEmail = emailOverride.trim()
+            .ifBlank { draftEmail.trim() }
+            .ifBlank { profile?.email.orEmpty().trim() }
+        onboardingError = null
+        loginError = null
+        onboardingEmailVerificationRequired = true
+        loginMethod = LoginMethod.EmailCode
+        stage = AppStage.Login
+        if (targetEmail.isNotBlank() && '@' in targetEmail) {
+            draftEmail = targetEmail
+            launchEmailCode(targetEmail, ignoreBusy = true)
+        } else {
+            authScreen = AuthScreen.Login
+            loginError = if (lang == "en") {
+                "Enter your registration email to verify your account with a one-time code"
+            } else {
+                "Введите почту, указанную при регистрации, чтобы подтвердить её кодом из письма"
+            }
         }
     }
 
@@ -1303,7 +1445,7 @@ class AppState(private val repo: AppRepository) {
             loginBusy = true
             loginError = null
             try {
-                val loggedIn = repo.loginByCode(code)
+                val loggedIn = normalizeUserProfile(repo.loginByCode(code))
                 profile = loggedIn
                 loginBusy = false
                 if (isProfileMarkedOnboardingRequired(loggedIn)) {
@@ -1320,7 +1462,7 @@ class AppState(private val repo: AppRepository) {
                     stack = emptyList()
                 } catch (e: Exception) {
                     if (isOnboardingRequiredError(e)) {
-                        val current = runCatching { repo.getProfile() }.getOrNull() ?: loggedIn
+                        val current = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile) ?: loggedIn
                         beginServerOnboardingFlow(current)
                     } else {
                         repo.logout()
@@ -1332,7 +1474,7 @@ class AppState(private val repo: AppRepository) {
             } catch (e: Exception) {
                 loginBusy = false
                 if (isOnboardingRequiredError(e)) {
-                    val partial = runCatching { repo.getProfile() }.getOrNull()
+                    val partial = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile)
                     beginServerOnboardingFlow(partial)
                 } else {
                     loginError = userErrorMessage(e, "Не удалось войти")
@@ -1353,12 +1495,16 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun startEmailCode(email: String) {
+        launchEmailCode(email, ignoreBusy = false)
+    }
+
+    private fun launchEmailCode(email: String, ignoreBusy: Boolean) {
         val clean = email.trim()
         if (clean.isEmpty() || '@' !in clean) {
             loginError = "Введите почту, указанную при регистрации"
             return
         }
-        if (loginBusy) return
+        if (loginBusy && !ignoreBusy) return
         scope.launch {
             loginBusy = true
             loginError = null
@@ -1369,9 +1515,13 @@ class AppState(private val repo: AppRepository) {
                 when {
                     items.isEmpty() -> authScreen = AuthScreen.NoAccess
                     items.size == 1 -> requestPinNow(items.first().selectionId)
-                    else -> authCandidates = items
+                    else -> {
+                        authScreen = AuthScreen.Login
+                        authCandidates = items
+                    }
                 }
             } catch (e: Exception) {
+                authScreen = AuthScreen.Login
                 loginError = userErrorMessage(e, "Не удалось найти участника")
             } finally {
                 loginBusy = false
@@ -1442,10 +1592,12 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             loginBusy = true
             loginError = null
+            var delegated = false
             try {
                 repo.verifyPin(otpChallengeId, clean)
-                val details = repo.getProfile()
+                val details = normalizeUserProfile(repo.getProfile())
                 profile = details
+                onboardingEmailVerificationRequired = !details.emailVerified
                 otpChallengeId = ""
                 otpEmail = ""
                 otpDemoCode = ""
@@ -1461,6 +1613,8 @@ class AppState(private val repo: AppRepository) {
                         authScreen = AuthScreen.Login
                     } catch (e: Exception) {
                         if (isOnboardingRequiredError(e)) {
+                            delegated = true
+                            loginBusy = false
                             beginServerOnboardingFlow(details)
                         } else {
                             repo.logout()
@@ -1480,13 +1634,15 @@ class AppState(private val repo: AppRepository) {
                 }
             } catch (e: Exception) {
                 if (isOnboardingRequiredError(e)) {
-                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    val partial = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile) ?: profile
+                    delegated = true
+                    loginBusy = false
                     beginServerOnboardingFlow(partial)
                 } else {
                     loginError = userErrorMessage(e, "Неверный или просроченный код")
                 }
             } finally {
-                loginBusy = false
+                if (!delegated) loginBusy = false
             }
         }
     }
@@ -1510,7 +1666,7 @@ class AppState(private val repo: AppRepository) {
             loginBusy = true
             loginError = null
             try {
-                val loggedIn = repo.passwordLogin(email, password)
+                val loggedIn = normalizeUserProfile(repo.passwordLogin(email, password))
                 profile = loggedIn
                 loginBusy = false
                 if (isProfileMarkedOnboardingRequired(loggedIn)) {
@@ -1528,7 +1684,7 @@ class AppState(private val repo: AppRepository) {
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
                     if (isOnboardingRequiredError(e)) {
-                        val current = runCatching { repo.getProfile() }.getOrNull() ?: loggedIn
+                        val current = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile) ?: loggedIn
                         beginServerOnboardingFlow(current)
                     } else {
                         repo.logout()
@@ -1540,13 +1696,34 @@ class AppState(private val repo: AppRepository) {
             } catch (e: Exception) {
                 loginBusy = false
                 if (isOnboardingRequiredError(e)) {
-                    val partial = runCatching { repo.getProfile() }.getOrNull()
+                    val partial = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile)
                     beginServerOnboardingFlow(partial)
                 } else {
                     loginError = userErrorMessage(e, "Не удалось войти")
                 }
             }
         }
+    }
+
+    private fun clearOnboardingDrafts() {
+        onboardingStep = 0
+        onboardingBusy = false
+        onboardingError = null
+        onboardingDone = false
+        onboardingConsentAccepted = false
+        onboardingRequiresConsent = false
+        onboardingNotice = null
+        onboardingEmailVerificationRequired = false
+        draftEmail = ""
+        draftSurname = ""
+        draftGivenName = ""
+        draftPatronymic = ""
+        draftCategory = ""
+        draftCompany = ""
+        draftPosition = ""
+        draftPhone = ""
+        draftBio = ""
+        draftInterests = emptyList()
     }
 
     private fun initOnboarding(profile: UserProfile) {
@@ -1560,7 +1737,7 @@ class AppState(private val repo: AppRepository) {
         draftPosition = profile.position
         draftPhone = profile.phone
         draftBio = profile.bio
-        draftInterests = profile.interests
+        draftInterests = normalizeInterestTags(profile.interests, ru = lang != "en")
         onboardingConsentAccepted = !onboardingRequiresConsent
         onboardingNotice = null
         onboardingDone = false
@@ -1578,6 +1755,11 @@ class AppState(private val repo: AppRepository) {
                     } ?: false
                     if (!completed) runCatching { repo.logout() }
                     profile = null
+                    clearOnboardingDrafts()
+                    otpContact = ""
+                    otpDemoCode = ""
+                    otpChallengeId = ""
+                    otpEmail = ""
                     authScreen = AuthScreen.Login
                     authCandidates = emptyList()
                 }
@@ -1627,9 +1809,10 @@ class AppState(private val repo: AppRepository) {
     fun finishOnboarding(password: String?) {
         if (onboardingBusy) return
         val passwordAlreadySet = profile?.passwordSet == true
-        val cleanPassword = if (passwordAlreadySet) "" else password?.trim().orEmpty()
-        if (cleanPassword.isNotEmpty() && cleanPassword.length < 12) {
-            onboardingError = "Пароль должен быть не короче 12 символов"
+        // P3-06: Preserve leading/trailing whitespace in non-empty passwords to match passwordLogin & backend
+        val cleanPassword = if (passwordAlreadySet || password.isNullOrEmpty()) "" else password
+        if (cleanPassword.isNotEmpty() && (cleanPassword.length < 12 || cleanPassword.length > 128)) {
+            onboardingError = "Пароль должен содержать 12–128 символов"
             return
         }
         if (onboardingRequiresConsent && !onboardingConsentAccepted) {
@@ -1642,28 +1825,42 @@ class AppState(private val repo: AppRepository) {
             onboardingError = null
             try {
                 val consentFlag = if (onboardingConsentAccepted) true else null
-                var updated = repo.patchOwnProfile(
-                    OwnProfilePatch(
-                        surname = draftSurname.trim(),
-                        givenName = draftGivenName.trim(),
-                        patronymic = draftPatronymic.trim(),
-                        category = draftCategory.trim(),
-                        company = draftCompany.trim(),
-                        position = draftPosition.trim(),
-                        phone = draftPhone.trim(),
-                        bio = draftBio.trim(),
-                        interests = draftInterests,
-                        consent = consentFlag,
+                val normalizedInterests = normalizeInterestTags(draftInterests, ru = lang != "en")
+                var updated = normalizeUserProfile(
+                    repo.patchOwnProfile(
+                        OwnProfilePatch(
+                            surname = draftSurname.trim(),
+                            givenName = draftGivenName.trim(),
+                            patronymic = draftPatronymic.trim(),
+                            category = draftCategory.trim(),
+                            company = draftCompany.trim(),
+                            position = draftPosition.trim(),
+                            phone = draftPhone.trim(),
+                            bio = draftBio.trim(),
+                            interests = normalizedInterests,
+                            consent = consentFlag,
+                        ),
                     ),
                 )
                 if (cleanPassword.isNotEmpty() && !updated.passwordSet) {
-                    updated = repo.setPassword(cleanPassword)
+                    updated = normalizeUserProfile(repo.setPassword(cleanPassword))
                 }
                 profile = updated
                 onboardingDone = true
                 onboardingRequiresConsent = false
                 onboardingNotice = null
                 onboardingBusy = false
+                // P0-13: If email is still unverified, transition cleanly into email OTP verification instead of deadlocking
+                if (!updated.emailVerified) {
+                    onboardingEmailVerificationRequired = true
+                    onboardingNotice = if (lang == "en") {
+                        "Profile saved. Verify your email with a one-time code to continue."
+                    } else {
+                        "Профиль сохранён. Подтвердите почту одноразовым кодом из письма для входа."
+                    }
+                    startOnboardingEmailVerification(updated.email.ifBlank { draftEmail })
+                    return@launch
+                }
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
                 delay(1600)
@@ -1674,10 +1871,21 @@ class AppState(private val repo: AppRepository) {
                     stack = emptyList()
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
-                    stage = AppStage.Login
-                    authScreen = AuthScreen.Onboarding
-                    onboardingStep = if (updated.passwordSet) 3 else 4
-                    onboardingError = userErrorMessage(e, "Не удалось загрузить данные")
+                    if (isOnboardingRequiredError(e)) {
+                        val current = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile) ?: updated
+                        if (!current.emailVerified) {
+                            onboardingEmailVerificationRequired = true
+                            onboardingNotice = "Профиль сохранён. Подтвердите почту одноразовым кодом из письма для входа."
+                            startOnboardingEmailVerification(current.email.ifBlank { draftEmail })
+                        } else {
+                            beginServerOnboardingFlow(current)
+                        }
+                    } else {
+                        stage = AppStage.Login
+                        authScreen = AuthScreen.Onboarding
+                        onboardingStep = if (updated.passwordSet) 3 else 4
+                        onboardingError = userErrorMessage(e, "Не удалось загрузить данные")
+                    }
                 }
             } catch (e: Exception) {
                 onboardingError = userErrorMessage(e, "Не удалось сохранить профиль")
@@ -1759,6 +1967,42 @@ class AppState(private val repo: AppRepository) {
         }
     }
 
+    fun submitRecovery(surname: String, contact: String) {
+        val cleanSurname = surname.trim()
+        val cleanContact = contact.trim()
+        if (cleanSurname.isBlank() || cleanContact.isBlank()) {
+            recoveryError = if (lang == "en") {
+                "Enter your surname and contact details"
+            } else {
+                "Укажите фамилию и контакт для связи"
+            }
+            return
+        }
+        if (recoveryBusy) return
+        scope.launch {
+            recoveryBusy = true
+            recoveryError = null
+            try {
+                val raw = repo.submitRecovery(cleanSurname, cleanContact)
+                val localized = localizeServerStatusMessage(
+                    raw = raw,
+                    ru = lang != "en",
+                    fallback = if (lang == "en") {
+                        "Organizer review requested"
+                    } else {
+                        "Запрос отправлен организаторам на проверку"
+                    },
+                )
+                recoveryMessage = localized
+                recoveryStage = 2
+            } catch (e: Exception) {
+                recoveryError = userErrorMessage(e, "Не удалось отправить запрос на восстановление")
+            } finally {
+                recoveryBusy = false
+            }
+        }
+    }
+
     fun showAuthUnavailableHint() {
         showToast("Этот способ входа пока недоступен. Используйте «Код участника».")
     }
@@ -1787,17 +2031,23 @@ class AppState(private val repo: AppRepository) {
                 sessions = boot.sessions
                 posts = boot.posts
                 people = boot.people
-                partners = boot.partners
+                // P1-36: Never overwrite 23 exhibitor booths with archival 2026 media records from boot.partners
+                partners = boot.partners.filter { it.hasBoothAssignment }
+                bookmarkedPartnerIds = emptySet()
                 recommendedMatches = emptyList()
                 recResponse = RecPeopleResponse()
                 showOnboarding = false
+                clearOnboardingDrafts()
                 qrBadge = null
+                qrBadgeError = null
                 qrContacts = emptyList()
                 availabilitySlots = emptyList()
+                availabilityUnavailableAll = false
                 selectedMapPoiId = null
                 _pendingAutoRoutePoiId.value = null
                 bookedPartnerSlots = emptyList()
                 polls = emptyList()
+                loadPartners()
                 threads.clear()
                 groupInfo.clear()
                 pendingForwards.clear()
@@ -1847,8 +2097,7 @@ class AppState(private val repo: AppRepository) {
         authCandidates = emptyList()
         otpContact = ""
         otpDemoCode = ""
-        onboardingRequiresConsent = false
-        onboardingNotice = null
+        clearOnboardingDrafts()
         authScreen = AuthScreen.Login
         stage = AppStage.Login
     }
@@ -2050,6 +2299,9 @@ class AppState(private val repo: AppRepository) {
         selectedMapPoiId = null
         _pendingAutoRoutePoiId.value = null
         bookedPartnerSlots = emptyList()
+        recLoadSeq += 1
+        recLoadJob?.cancel()
+        recLoadJob = null
         showOnboarding = false
         interestProfile = InterestProfile()
         recommendedMatches = emptyList()
@@ -2062,9 +2314,14 @@ class AppState(private val repo: AppRepository) {
         partners = emptyList()
         bookmarkedPartnerIds = emptySet()
         qrBadge = null
+        qrBadgeError = null
         qrContacts = emptyList()
         availabilitySlots = emptyList()
         availabilityDailyCap = 6
+        availabilityUnavailableAll = false
+        availabilitySaving = false
+        sessionRatingSubmitting = false
+        sessionQaSubmitting = false
         sessionQaMap.clear()
         sessionRatingsMap.clear()
         localRecSys.reset()
@@ -2075,14 +2332,7 @@ class AppState(private val repo: AppRepository) {
         otpDemoCode = ""
         otpChallengeId = ""
         otpEmail = ""
-        onboardingStep = 0
-        onboardingBusy = false
-        onboardingError = null
-        onboardingDone = false
-        onboardingConsentAccepted = false
-        onboardingRequiresConsent = false
-        onboardingNotice = null
-        draftEmail = ""
+        clearOnboardingDrafts()
         loginMethod = LoginMethod.ParticipantCode
         recoveryBusy = false
         recoveryError = null
@@ -2516,7 +2766,12 @@ class AppState(private val repo: AppRepository) {
             profileSaving = true
             profileError = null
             try {
-                profile = repo.patchOwnProfile(patch)
+                val normalizedPatch = if (patch.interests != null) {
+                    patch.copy(interests = normalizeInterestTags(patch.interests, ru = lang != "en"))
+                } else {
+                    patch
+                }
+                profile = normalizeUserProfile(repo.patchOwnProfile(normalizedPatch))
                 refreshPeopleQuietly()
                 showToast(successMessage)
                 onSuccess()
@@ -2549,7 +2804,12 @@ class AppState(private val repo: AppRepository) {
         stack = stack + Route.BlockedUsers
         scope.launch { runCatching { blockedUsers = repo.getBlockedUsers() } }
     }
-    fun openHiddenRecommendations() { stack = stack + Route.HiddenRecommendations }
+    fun openHiddenRecommendations() {
+        stack = stack + Route.HiddenRecommendations
+        if (!isGuest && profile != null) {
+            scope.launch { runCatching { hiddenRecommendations = repo.getHiddenRecommendations() } }
+        }
+    }
     fun openPrivacyPolicy() { stack = stack + Route.PrivacyPolicy }
     fun openSupport() { stack = stack + Route.Support }
     fun openNotificationSettings() { stack = stack + Route.NotificationSettings }
@@ -2825,18 +3085,36 @@ class AppState(private val repo: AppRepository) {
         stack = stack + Route.GroupInfo(groupId)
         loadGroup(groupId)
     }
+    fun isChatReadOnly(chatId: String): Boolean =
+        chats.firstOrNull { it.id == chatId }?.readOnly == true
+
+    private fun ensureChatWritable(chatId: String): Boolean {
+        if (!isChatReadOnly(chatId)) return true
+        val isGroup = chats.firstOrNull { it.id == chatId }?.isGroup == true
+        showToast(
+            if (lang == "en") {
+                if (isGroup) "You left this group — chat history is read-only" else "This chat is read-only"
+            } else {
+                if (isGroup) "Вы покинули эту группу — чат доступен только для чтения" else "Чат доступен только для чтения"
+            },
+        )
+        return false
+    }
+
     fun openGroupEditor(groupId: String? = null) {
         if (!requireAccount() || !ensureWritable()) return
+        if (groupId != null && !ensureChatWritable(groupId)) return
         groupError = null
         stack = stack + Route.GroupEditor(groupId)
         if (groupId != null) loadGroup(groupId)
     }
     fun openGroupSettings(groupId: String) {
+        if (!ensureChatWritable(groupId)) return
         stack = stack + Route.GroupSettings(groupId)
         loadGroup(groupId)
     }
     fun openGroupAddMembers(groupId: String) {
-        if (!requireAccount() || !ensureWritable()) return
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         groupError = null
         stack = stack + Route.GroupAddMembers(groupId)
         loadGroup(groupId)
@@ -2844,6 +3122,10 @@ class AppState(private val repo: AppRepository) {
     fun clearGroupError() { groupError = null }
 
     fun loadGroup(groupId: String) {
+        if (isChatReadOnly(groupId)) {
+            groupLoading[groupId] = false
+            return
+        }
         scope.launch {
             groupLoading[groupId] = true
             try {
@@ -2883,7 +3165,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun updateGroup(groupId: String, title: String, description: String, photo: PickedPhoto?, onUpdated: () -> Unit) {
-        if (!requireAccount() || !ensureWritable()) return
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         if (groupActionBusy) return
         scope.launch {
             groupActionBusy = true
@@ -2908,7 +3190,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun updateGroupPermissions(groupId: String, permissions: GroupPermissions) {
-        if (!requireAccount() || !ensureWritable()) return
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         if (groupActionBusy) return
         scope.launch {
             groupActionBusy = true
@@ -2928,7 +3210,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun addGroupMembers(groupId: String, personIds: List<String>, onUpdated: () -> Unit = {}) {
-        if (!requireAccount() || !ensureWritable()) return
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         if (groupActionBusy || personIds.isEmpty()) return
         scope.launch {
             groupActionBusy = true
@@ -2950,6 +3232,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun updateGroupMemberRole(groupId: String, personId: String, role: String) {
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         if (groupActionBusy) return
         scope.launch {
             groupActionBusy = true
@@ -2965,6 +3248,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun removeGroupMember(groupId: String, personId: String) {
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         if (groupActionBusy) return
         scope.launch {
             groupActionBusy = true
@@ -2982,6 +3266,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun leaveGroup(groupId: String) {
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         if (groupActionBusy) return
         scope.launch {
             groupActionBusy = true
@@ -2998,6 +3283,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun deleteGroup(groupId: String) {
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(groupId)) return
         if (groupActionBusy) return
         scope.launch {
             groupActionBusy = true
@@ -3038,7 +3324,8 @@ class AppState(private val repo: AppRepository) {
                     if (isGuest || profile == null) {
                         sessions = boot.sessions
                         posts = boot.posts
-                        if (boot.partners.isNotEmpty()) partners = boot.partners
+                        val bootExhibitors = boot.partners.filter { it.hasBoothAssignment }
+                        if (bootExhibitors.isNotEmpty() && partners.isEmpty()) partners = bootExhibitors
                         loadPartners()
                         val usedCache = repo.consumeCacheFallback() || !repo.isNetworkAvailable()
                         isOffline = usedCache
@@ -3050,7 +3337,7 @@ class AppState(private val repo: AppRepository) {
                     return@launch
                 }
                 val boot = repo.loadBootstrap()
-                val currentProfile = repo.getProfile()
+                val currentProfile = normalizeUserProfile(repo.getProfile())
                 val fav = runCatching { repo.getFavorites() }.getOrNull()
                 val loadedChats = runCatching { repo.getChats() }.getOrNull()
                 val loadedMeetings = runCatching { repo.getMeetings() }.getOrNull()
@@ -3062,7 +3349,8 @@ class AppState(private val repo: AppRepository) {
                 sessions = boot.sessions
                 posts = boot.posts
                 people = boot.people
-                if (boot.partners.isNotEmpty()) partners = boot.partners
+                val bootExhibitors = boot.partners.filter { it.hasBoothAssignment }
+                if (bootExhibitors.isNotEmpty() && partners.isEmpty()) partners = bootExhibitors
                 if (fav != null) favorites = fav
                 if (loadedChats != null) chats = loadedChats.sortedByDescending { it.updatedAt }
                 if (loadedMeetings != null) meetings = loadedMeetings
@@ -3077,7 +3365,7 @@ class AppState(private val repo: AppRepository) {
                     isOffline = true
                 } else {
                     val openGroup = currentRoute
-                    if (openGroup is Route.GroupChat && groupInfo.containsKey(openGroup.groupId)) {
+                    if (openGroup is Route.GroupChat && groupInfo.containsKey(openGroup.groupId) && !isChatReadOnly(openGroup.groupId)) {
                         runCatching { repo.getGroup(openGroup.groupId) }.getOrNull()?.let { groupInfo[openGroup.groupId] = it }
                     }
                     isOffline = false
@@ -3093,6 +3381,11 @@ class AppState(private val repo: AppRepository) {
                         handleUnauthorizedSession()
                         if (showToast) showToast("Сессия завершена. Войдите снова.")
                     }
+                    return@launch
+                }
+                if (isOnboardingRequiredError(e)) {
+                    val current = runCatching { repo.getProfile() }.getOrNull()?.let(::normalizeUserProfile) ?: profile
+                    beginServerOnboardingFlow(current)
                     return@launch
                 }
                 if (e is ApiException && e.code == 0) isOffline = true
@@ -3401,6 +3694,30 @@ class AppState(private val repo: AppRepository) {
     fun availableTablesFor(date: String, time: String): List<MeetingTableSlot>? =
         availableTablesBySlot[availableTablesSlotKey(date, time)]
 
+    private fun normalizeServerTables(slots: List<MeetingTableSlot>): List<MeetingTableSlot> {
+        if (slots.any { !it.available }) {
+            return slots.sortedBy { it.tableNumber ?: Int.MAX_VALUE }
+        }
+        val byNumber = slots.mapNotNull { slot ->
+            slot.tableNumber?.let { it to slot }
+        }.toMap()
+        val maxTable = maxOf(BOOKING_TABLE_COUNT, byNumber.keys.maxOrNull() ?: BOOKING_TABLE_COUNT)
+        return (1..maxTable).map { num ->
+            val freeSlot = byNumber[num]
+            if (freeSlot != null) {
+                freeSlot.copy(available = true)
+            } else {
+                MeetingTableSlot(
+                    tableId = "table-$num",
+                    label = "Стол $num",
+                    zone = "Партнёринг",
+                    capacity = 4,
+                    available = false,
+                )
+            }
+        }
+    }
+
     fun loadAvailableTables(date: String, time: String, force: Boolean = false) {
         val cleanDate = date.take(10)
         val cleanTime = time.take(5)
@@ -3412,21 +3729,21 @@ class AppState(private val repo: AppRepository) {
                 .filter { it.available }
                 .mapNotNull { it.tableNumber }
                 .toSet()
-                .takeIf { cached.isNotEmpty() }
             return
         }
         if (availableTablesLoading[key] == true) return
         scope.launch {
             availableTablesLoading[key] = true
             try {
-                val slots = repo.getAvailableTables(cleanDate, cleanTime)
-                if (slots.isNotEmpty()) {
-                    availableTablesBySlot[key] = slots
-                    activeAvailableTableNumbers = slots
-                        .filter { it.available }
-                        .mapNotNull { it.tableNumber }
-                        .toSet()
-                }
+                // P1-37: Normalize even when server returns 0 free tables (`emptyList()`),
+                // so UI renders 0/20 instead of falling back to all 20 free.
+                val rawSlots = repo.getAvailableTables(cleanDate, cleanTime)
+                val normalized = normalizeServerTables(rawSlots)
+                availableTablesBySlot[key] = normalized
+                activeAvailableTableNumbers = normalized
+                    .filter { it.available }
+                    .mapNotNull { it.tableNumber }
+                    .toSet()
             } catch (_: Exception) {
                 // Gracefully fall back to local meeting table filtering when offline or unsupported
             } finally {
@@ -3492,14 +3809,24 @@ class AppState(private val repo: AppRepository) {
             bookingError = "Укажите тему встречи"
             return
         }
+        val cleanCustomLocation = customLocation.trim()
+        val isCustomLocation = cleanCustomLocation.isNotBlank()
+        if (!isCustomLocation && table <= 0) {
+            bookingError = if (lang == "en") {
+                "Select an available table or enter your own location"
+            } else {
+                "Выберите свободный стол или укажите своё место"
+            }
+            return
+        }
         if (bookingSubmitting) return
         scope.launch {
             bookingSubmitting = true
             bookingError = null
             val startClock = slotRange.substringBefore('–')
-            val cleanCustomLocation = customLocation.trim()
             val resolvedLocation = cleanCustomLocation.ifBlank { "Стол $table, партнёринг" }
-            val resolvedTableId = if (cleanCustomLocation.isBlank() && table > 0) "table-$table" else ""
+            // P1-37: Pass customLocation=true & tableId="custom" so backend skips partnering table allocation
+            val resolvedTableId = if (isCustomLocation) "custom" else "table-$table"
             try {
                 val created = repo.createMeeting(
                     personId = personId,
@@ -3508,6 +3835,7 @@ class AppState(private val repo: AppRepository) {
                     title = cleanTitle,
                     message = message.trim(),
                     tableId = resolvedTableId,
+                    customLocation = isCustomLocation,
                 )
                 meetings = meetings + created
                 meetingOptions.remove(personId)
@@ -3543,14 +3871,23 @@ class AppState(private val repo: AppRepository) {
         }
         val otherId = if (original.ownerId == me) original.personId else original.ownerId
         val cleanTitle = title.trim().ifBlank { original.title }
+        val cleanCustomLocation = customLocation.trim()
+        val isCustomLocation = cleanCustomLocation.isNotBlank()
+        if (!isCustomLocation && table <= 0) {
+            bookingError = if (lang == "en") {
+                "Select an available table or enter your own location"
+            } else {
+                "Выберите свободный стол или укажите своё место"
+            }
+            return
+        }
         if (bookingSubmitting) return
         scope.launch {
             bookingSubmitting = true
             bookingError = null
             val startClock = slotRange.substringBefore('–')
-            val cleanCustomLocation = customLocation.trim()
             val resolvedLocation = cleanCustomLocation.ifBlank { "Стол $table, партнёринг" }
-            val resolvedTableId = if (cleanCustomLocation.isBlank() && table > 0) "table-$table" else ""
+            val resolvedTableId = if (isCustomLocation) "custom" else "table-$table"
             try {
                 val created = repo.counterMeeting(
                     meetingId = meetingId,
@@ -3559,6 +3896,7 @@ class AppState(private val repo: AppRepository) {
                     title = cleanTitle,
                     message = message.trim(),
                     tableId = resolvedTableId,
+                    customLocation = isCustomLocation,
                 )
                 val closedStatus = if (original.ownerId == me) "cancelled" else "declined"
                 val closed = original.copy(status = closedStatus, reason = "Предложено другое время")
@@ -3583,8 +3921,14 @@ class AppState(private val repo: AppRepository) {
         val me = profile?.id.orEmpty()
         return outgoingQueue.filter { it.chatId == chatId }.map { item ->
             val tempAttachments = item.attachments.mapIndexed { index, pending ->
+                val tempAttId = item.tempAttachmentIds.getOrNull(index)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "temp-${-item.tempId}-$index"
+                if (pending.bytes.isNotEmpty() && !attachmentBytes.containsKey(tempAttId)) {
+                    attachmentBytes[tempAttId] = pending.bytes
+                }
                 ChatAttachment(
-                    id = "temp-${-item.tempId}-$index",
+                    id = tempAttId,
                     name = pending.name.trim().ifBlank { if (pending.mime.startsWith("image/")) "Фото" else "Файл" },
                     mime = pending.mime.ifBlank { "application/octet-stream" },
                     size = pending.bytes.size.toLong(),
@@ -3594,7 +3938,7 @@ class AppState(private val repo: AppRepository) {
                 id = item.tempId,
                 senderId = me,
                 text = item.text,
-                createdAt = pendingCreatedAt(),
+                createdAt = item.createdAt.ifBlank { pendingCreatedAt() },
                 attachmentId = tempAttachments.firstOrNull()?.id.orEmpty(),
                 read = false,
                 pending = true,
@@ -3681,17 +4025,18 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun sendMessage(chatId: String, text: String, replyToId: Long? = null, onSent: () -> Unit) {
-        if (!requireAccount() || !ensureWritable()) return
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(chatId)) return
         val clean = text.trim()
         if (clean.isEmpty() || threadSending[chatId] == true) return
         val me = profile?.id.orEmpty()
-        val tempId = nextTempMessageId--
+        val tempId = allocateTempMessageId()
+        val createdAt = pendingCreatedAt()
         val (replyPreview, replySender) = replyPreviewFor(chatId, replyToId, me)
         val pending = ChatMessage(
             id = tempId,
             senderId = me,
             text = clean,
-            createdAt = pendingCreatedAt(),
+            createdAt = createdAt,
             attachmentId = "",
             read = false,
             pending = true,
@@ -3711,9 +4056,12 @@ class AppState(private val repo: AppRepository) {
             replyToId = replyToId,
             replyPreview = replyPreview,
             replySender = replySender,
+            createdAt = createdAt,
         )
         if (isOffline) {
-            outgoingQueue.add(item)
+            if (outgoingQueue.none { it.clientMessageId == item.clientMessageId }) {
+                outgoingQueue.add(item)
+            }
             persistOutbox()
             showToast("Нет соединения. Сообщение отправится позже")
             return
@@ -3725,7 +4073,9 @@ class AppState(private val repo: AppRepository) {
             } catch (e: Exception) {
                 if (isConnectivityFailure(e)) {
                     isOffline = true
-                    if (outgoingQueue.none { it.tempId == tempId }) outgoingQueue.add(item)
+                    if (outgoingQueue.none { it.clientMessageId == item.clientMessageId }) {
+                        outgoingQueue.add(item)
+                    }
                     persistOutbox()
                     showToast("Нет соединения. Сообщение отправится позже")
                 } else {
@@ -3735,6 +4085,13 @@ class AppState(private val repo: AppRepository) {
             } finally {
                 threadSending[chatId] = false
             }
+        }
+    }
+
+    private fun clearTempAttachmentCache(item: PendingOutgoing) {
+        item.tempAttachmentIds.forEach { attachmentBytes.remove(it) }
+        item.attachments.indices.forEach { index ->
+            attachmentBytes.remove("temp-${-item.tempId}-$index")
         }
     }
 
@@ -3754,7 +4111,7 @@ class AppState(private val repo: AppRepository) {
         val finalized = sent.copy(read = false, pending = false)
         val current = threads[item.chatId].orEmpty().filterNot { it.id == item.tempId || it.id == finalized.id }
         threads[item.chatId] = current + finalized
-        item.tempAttachmentIds.forEach { attachmentBytes.remove(it) }
+        clearTempAttachmentCache(item)
         refreshChatsQuietly()
         runCatching { repo.getMessages(item.chatId) }
     }
@@ -3767,7 +4124,8 @@ class AppState(private val repo: AppRepository) {
         onSent: () -> Unit,
     ) {
         val me = profile?.id.orEmpty()
-        val tempId = nextTempMessageId--
+        val tempId = allocateTempMessageId()
+        val createdAt = pendingCreatedAt()
         val tempAttachments = attachments.mapIndexed { index, pending ->
             val tempAttachmentId = "temp-${-tempId}-$index"
             attachmentBytes[tempAttachmentId] = pending.bytes
@@ -3783,7 +4141,7 @@ class AppState(private val repo: AppRepository) {
             id = tempId,
             senderId = me,
             text = text.trim(),
-            createdAt = pendingCreatedAt(),
+            createdAt = createdAt,
             attachmentId = tempAttachments.firstOrNull()?.id.orEmpty(),
             read = false,
             pending = true,
@@ -3795,19 +4153,21 @@ class AppState(private val repo: AppRepository) {
             senderAvatarUrl = profile?.avatarUrl.orEmpty(),
         )
         threads[chatId] = threads[chatId].orEmpty() + pending
-        outgoingQueue.add(
-            PendingOutgoing(
-                chatId = chatId,
-                tempId = tempId,
-                clientMessageId = newClientMessageId(),
-                text = text.trim(),
-                replyToId = replyToId,
-                attachments = attachments,
-                tempAttachmentIds = tempAttachments.map { it.id },
-                replyPreview = replyPreview,
-                replySender = replySender,
-            ),
+        val item = PendingOutgoing(
+            chatId = chatId,
+            tempId = tempId,
+            clientMessageId = newClientMessageId(),
+            text = text.trim(),
+            replyToId = replyToId,
+            attachments = attachments,
+            tempAttachmentIds = tempAttachments.map { it.id },
+            replyPreview = replyPreview,
+            replySender = replySender,
+            createdAt = createdAt,
         )
+        if (outgoingQueue.none { it.clientMessageId == item.clientMessageId }) {
+            outgoingQueue.add(item)
+        }
         persistOutbox()
         onSent()
         showToast("Нет соединения. Сообщение отправится позже")
@@ -3824,15 +4184,15 @@ class AppState(private val repo: AppRepository) {
                     threadSending[item.chatId] = true
                     try {
                         deliverOutgoing(item)
-                        outgoingQueue.remove(item)
+                        outgoingQueue.removeAll { it.clientMessageId == item.clientMessageId }
                     } catch (e: Exception) {
                         if (isConnectivityFailure(e)) {
                             isOffline = true
                             break
                         } else {
                             threads[item.chatId] = threads[item.chatId].orEmpty().filterNot { it.id == item.tempId }
-                            item.tempAttachmentIds.forEach { attachmentBytes.remove(it) }
-                            outgoingQueue.remove(item)
+                            clearTempAttachmentCache(item)
+                            outgoingQueue.removeAll { it.clientMessageId == item.clientMessageId }
                             showErrorToast(e, "Сообщение не отправлено")
                         }
                     } finally {
@@ -3857,7 +4217,7 @@ class AppState(private val repo: AppRepository) {
         replyToId: Long? = null,
         onSent: () -> Unit = {},
     ) {
-        if (!requireAccount() || !ensureWritable()) return
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(chatId)) return
         if (chatAttachmentSending[chatId] == true || attachments.isEmpty()) return
         if (attachments.size > 10) {
             showToast("Можно прикрепить не больше 10 файлов")
@@ -3926,6 +4286,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun sendForwardAndText(chatId: String, draft: ForwardDraft, text: String, onSent: () -> Unit) {
+        if (!requireAccount() || !ensureWritable() || !ensureChatWritable(chatId)) return
         if (chatAttachmentSending[chatId] == true) return
         scope.launch {
             chatAttachmentSending[chatId] = true
@@ -3962,7 +4323,12 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun loadAttachment(chatId: String, attachmentId: String, isImage: Boolean) {
-        if (attachmentId.isBlank() || attachmentBytes.containsKey(attachmentId) || attachmentLoading[attachmentId] == true) return
+        if (
+            attachmentId.isBlank() ||
+            attachmentId.startsWith("temp-") ||
+            attachmentBytes.containsKey(attachmentId) ||
+            attachmentLoading[attachmentId] == true
+        ) return
         scope.launch {
             attachmentLoading[attachmentId] = true
             try {
@@ -4153,7 +4519,7 @@ class AppState(private val repo: AppRepository) {
             stageFocus = listOfNotNull(normalizedStage.takeIf { it.isNotBlank() }),
             modalities = selectedModalities,
             therapeuticAreas = selectedTherapeuticAreas,
-            interests = topicIds,
+            interests = normalizeInterestTags(topicIds, ru = lang != "en"),
             onboardingCompleted = true,
             onboardingSkipped = false,
             inferredFromMetadata = false,
@@ -4211,20 +4577,27 @@ class AppState(private val repo: AppRepository) {
     fun loadRecommendations(force: Boolean = false) {
         if (isGuest || profile == null) return
         if (recLoading && !force) return
-        scope.launch {
+        // P2-12: Cancel any in-flight recommendation load before starting a forced reload
+        val seq = ++recLoadSeq
+        if (force) {
+            recLoadJob?.cancel()
+        }
+        recLoadJob = scope.launch {
             recLoading = true
             val nowMs = currentMoscowMillis()
             val hiddenIds = hiddenRecommendations.map { it.id }.toSet()
+            val ru = lang != "en"
             try {
                 // Background-ingest compact INT8 SBSV vector pack if available
                 runCatching { repo.downloadVectorPack() }.getOrNull()?.let { bytes ->
                     if (bytes.isNotEmpty()) localRecSys.ingestVectorPack(bytes)
                 }
                 val fetchedProfile = runCatching { repo.getInterestProfile() }.getOrNull()
-                if (fetchedProfile != null) {
+                if (fetchedProfile != null && recLoadSeq == seq) {
                     interestProfile = fetchedProfile
                 }
                 val server = repo.getRecommendedPeople(limit = 3)
+                if (recLoadSeq != seq || isGuest || profile == null) return@launch
                 val resolved = if (server.items.isNotEmpty() || server.abstained) {
                     localRecSys.applyLocalFilters(
                         serverResponse = server,
@@ -4234,6 +4607,7 @@ class AppState(private val repo: AppRepository) {
                         hiddenIds = hiddenIds,
                         limit = 3,
                         nowMs = nowMs,
+                        ru = ru,
                     )
                 } else {
                     localRecSys.rankPeopleOffline(
@@ -4243,11 +4617,15 @@ class AppState(private val repo: AppRepository) {
                         hiddenIds = hiddenIds,
                         limit = 3,
                         nowMs = nowMs,
+                        ru = ru,
                     )
                 }
                 recResponse = resolved
                 recommendedMatches = resolved.items
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
+                if (recLoadSeq != seq || isGuest || profile == null) return@launch
                 val offline = localRecSys.rankPeopleOffline(
                     me = profile,
                     interestProfile = interestProfile,
@@ -4255,11 +4633,14 @@ class AppState(private val repo: AppRepository) {
                     hiddenIds = hiddenIds,
                     limit = 3,
                     nowMs = nowMs,
+                    ru = ru,
                 )
                 recResponse = offline
                 recommendedMatches = offline.items
             } finally {
-                recLoading = false
+                if (recLoadSeq == seq) {
+                    recLoading = false
+                }
             }
         }
     }
@@ -4267,9 +4648,24 @@ class AppState(private val repo: AppRepository) {
     fun submitRecFeedback(targetId: String, action: String, reason: String = "") {
         if (targetId.isBlank()) return
         val normAction = action.trim().lowercase()
+        val matchCard = recommendedMatches.firstOrNull { it.personId == targetId }
         val person = people.firstOrNull { it.id == targetId }
-            ?: recommendedMatches.firstOrNull { it.personId == targetId }?.person
+            ?: matchCard?.person
+            ?: matchCard?.let { card ->
+                Person(
+                    id = card.personId,
+                    name = card.name,
+                    role = card.personaRole,
+                    company = card.company,
+                    position = card.position,
+                    bio = "",
+                    avatarUrl = card.avatarUrl,
+                    category = card.category,
+                    interests = card.matchedTags,
+                )
+            }
         val nowMs = currentMoscowMillis()
+        val ru = lang != "en"
         localRecSys.recordFeedback(
             targetId = targetId,
             action = normAction,
@@ -4304,6 +4700,7 @@ class AppState(private val repo: AppRepository) {
                     hiddenIds = hiddenIds,
                     limit = 3,
                     nowMs = nowMs,
+                    ru = ru,
                 )
                 val finalResponse = if (nextResponse.items.isNotEmpty()) {
                     nextResponse
@@ -4315,6 +4712,7 @@ class AppState(private val repo: AppRepository) {
                         hiddenIds = hiddenIds,
                         limit = 3,
                         nowMs = nowMs,
+                        ru = ru,
                     )
                 }
                 recResponse = finalResponse
@@ -4355,7 +4753,7 @@ class AppState(private val repo: AppRepository) {
         val targetPerson = card?.person ?: people.firstOrNull { it.id == targetId }
         if (icebreakersCache[targetId].isNullOrEmpty()) {
             val seed = card?.icebreakers.orEmpty().ifEmpty {
-                targetPerson?.let { localRecSys.buildIcebreakers(profile, interestProfile, it, card) }.orEmpty()
+                targetPerson?.let { localRecSys.buildIcebreakers(profile, interestProfile, it, card, ru = lang != "en") }.orEmpty()
             }
             if (seed.isNotEmpty()) {
                 icebreakersCache[targetId] = seed
@@ -4425,6 +4823,14 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun votePoll(pollId: String, optionId: String) {
+        if (!requireAccount() || !ensureWritable()) return
+        if (isOffline) {
+            showToast(
+                if (lang == "en") "No connection. Reconnect to submit your vote."
+                else "Нет соединения. Подключитесь к сети, чтобы проголосовать",
+            )
+            return
+        }
         val before = polls
         polls = polls.map { poll ->
             if (poll.id != pollId) poll
@@ -4442,10 +4848,6 @@ class AppState(private val repo: AppRepository) {
                 )
             }
         }
-        if (isGuest || profile == null) {
-            showToast("Голос учтён локально")
-            return
-        }
         scope.launch {
             try {
                 val updated = repo.votePoll(pollId, optionId)
@@ -4454,11 +4856,16 @@ class AppState(private val repo: AppRepository) {
                 }
                 showToast("Голос учтён")
             } catch (e: Exception) {
-                if (!isConnectivityFailure(e)) {
-                    polls = before
-                    showErrorToast(e, "Не удалось проголосовать")
+                // P3-06: Always roll back on failure — never promise offline vote persistence without an outbox
+                polls = before
+                if (isConnectivityFailure(e)) {
+                    isOffline = true
+                    showToast(
+                        if (lang == "en") "No connection. Reconnect to submit your vote."
+                        else "Нет соединения. Подключитесь к сети, чтобы проголосовать",
+                    )
                 } else {
-                    showToast("Голос сохранён офлайн")
+                    showErrorToast(e, "Не удалось проголосовать")
                 }
             }
         }
@@ -4469,11 +4876,21 @@ class AppState(private val repo: AppRepository) {
             partnersLoading = true
             try {
                 val loaded = repo.getPartners(query = query, category = category)
-                if (loaded.isNotEmpty()) {
-                    partners = loaded
-                    val serverBookmarks = loaded.filter { it.bookmarked }.map { it.id }.toSet()
-                    if (serverBookmarks.isNotEmpty()) {
-                        bookmarkedPartnerIds = bookmarkedPartnerIds + serverBookmarks
+                // P1-36: Only accept real 2027 exhibitor booths, never archival 2026 media_archive entries
+                val exhibitors = loaded.filter { it.hasBoothAssignment }
+                    .ifEmpty { loaded.filter { it.isExhibitor && !it.partnerKind.equals("media_archive", ignoreCase = true) } }
+                if (exhibitors.isNotEmpty()) {
+                    partners = exhibitors
+                    // P2-37: Replace bookmarkedPartnerIds with authoritative server set on full loads
+                    // so removed bookmarks are cleared and dual IDs (`stand-9` + `partner-booth-9`) cannot accumulate.
+                    val serverBookmarks = exhibitors.filter { it.bookmarked }.map { it.id }.toSet()
+                    bookmarkedPartnerIds = if (isGuest || profile == null) {
+                        emptySet()
+                    } else if (query.isBlank() && category.isBlank()) {
+                        serverBookmarks
+                    } else {
+                        val loadedIds = exhibitors.map { it.id }.toSet()
+                        (bookmarkedPartnerIds - loadedIds) + serverBookmarks
                     }
                 }
             } catch (_: Exception) {
@@ -4485,16 +4902,23 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun togglePartnerBookmark(partnerId: String) {
-        val currentlyBookmarked = partnerId in bookmarkedPartnerIds
-        bookmarkedPartnerIds = if (currentlyBookmarked) {
-            bookmarkedPartnerIds - partnerId
-        } else {
-            bookmarkedPartnerIds + partnerId
-        }
-        partners = partners.map { if (it.id == partnerId) it.copy(bookmarked = !currentlyBookmarked) else it }
-        if (!isGuest && profile != null) {
-            scope.launch {
-                runCatching { repo.togglePartnerBookmark(partnerId) }
+        // P2-37: Guard guest & archive mode and roll back on error
+        if (!requireAccount() || !ensureWritable()) return
+        val beforeIds = bookmarkedPartnerIds
+        val beforePartners = partners
+        val currentlyBookmarked = partnerId in beforeIds
+        val desired = !currentlyBookmarked
+        bookmarkedPartnerIds = if (desired) beforeIds + partnerId else beforeIds - partnerId
+        partners = beforePartners.map { if (it.id == partnerId) it.copy(bookmarked = desired) else it }
+        scope.launch {
+            try {
+                val confirmed = repo.togglePartnerBookmark(partnerId)
+                bookmarkedPartnerIds = if (confirmed) bookmarkedPartnerIds + partnerId else bookmarkedPartnerIds - partnerId
+                partners = partners.map { if (it.id == partnerId) it.copy(bookmarked = confirmed) else it }
+            } catch (e: Exception) {
+                bookmarkedPartnerIds = beforeIds
+                partners = beforePartners
+                showErrorToast(e, "Не удалось обновить избранное")
             }
         }
     }
@@ -4562,30 +4986,36 @@ class AppState(private val repo: AppRepository) {
         }
     }
 
+    fun refreshQrBadge() = loadQrBadge()
+
     fun loadQrBadge() {
         if (isGuest || profile == null) return
         scope.launch {
             qrLoading = true
+            qrBadgeError = null
             try {
-                val badge = repo.getMyQrBadge()
+                // P0-15: Always use real server HMAC-signed QR token from `/api/v1/qr/my-badge`.
+                // Never fabricate unsigned local `"SBS27-..."` tokens on error.
+                val badge = repo.getQrToken()
                 if (badge.token.isNotBlank()) {
                     qrBadge = badge
+                    qrBadgeError = null
+                } else {
+                    qrBadgeError = if (lang == "en") {
+                        "Failed to load QR badge token"
+                    } else {
+                        "Не удалось получить QR-токен бейджа"
+                    }
                 }
-            } catch (_: Exception) {
-                val p = profile
-                if (p != null && qrBadge == null) {
-                    qrBadge = QrBadgePayload(
-                        token = "SBS27-${p.id.take(8).uppercase()}",
-                        personId = p.id,
-                        fullName = p.name,
-                        company = p.company,
-                        position = p.position,
-                        category = p.category,
-                    )
-                }
+            } catch (e: Exception) {
+                qrBadgeError = userErrorMessage(
+                    e,
+                    if (lang == "en") "Connect to the network to load your QR badge"
+                    else "Подключитесь к сети для получения QR-бейджа",
+                )
             }
             runCatching { repo.getQrContacts() }.getOrNull()?.let { loaded ->
-                if (loaded.isNotEmpty()) qrContacts = loaded
+                qrContacts = loaded
             }
             qrLoading = false
         }
@@ -4668,25 +5098,51 @@ class AppState(private val repo: AppRepository) {
     fun loadAvailability() {
         if (isGuest || profile == null) return
         scope.launch {
-            runCatching { repo.getMyAvailability() }.getOrNull()?.let { loaded ->
-                availabilitySlots = loaded
+            runCatching { repo.getMyAvailabilitySettings() }.getOrNull()?.let { loaded ->
+                availabilitySlots = loaded.slots
+                availabilityUnavailableAll = loaded.unavailableAll
+                loaded.dailyCap?.let { availabilityDailyCap = it.coerceIn(1, 50) }
             }
         }
     }
 
     fun saveAvailability(slots: List<AvailabilitySlot>, dailyCap: Int = availabilityDailyCap) {
         if (!requireAccount() || !ensureWritable()) return
-        availabilitySlots = slots
-        availabilityDailyCap = dailyCap
+        val beforeSlots = availabilitySlots
+        val beforeCap = availabilityDailyCap
+        val beforeUnavailableAll = availabilityUnavailableAll
+        val boundedCap = dailyCap.coerceIn(1, 50)
+        val explicitlyUnavailable = slots.none { it.available }
+        availabilitySlots = slots.filter { it.available }
+        availabilityDailyCap = boundedCap
+        availabilityUnavailableAll = explicitlyUnavailable
         scope.launch {
             availabilitySaving = true
             try {
-                availabilitySlots = repo.updateMyAvailability(slots)
+                val saved = repo.updateMyAvailabilitySettings(slots, boundedCap)
+                availabilitySlots = saved.slots
+                availabilityUnavailableAll = saved.unavailableAll || explicitlyUnavailable
+                availabilityDailyCap = saved.dailyCap?.coerceIn(1, 50) ?: boundedCap
                 meetingOptions.clear()
-                showToast("Свободные слоты обновлены (лимит $dailyCap/день)")
+                showToast(
+                    if (availabilityUnavailableAll) {
+                        if (lang == "en") "All days disabled — unavailable for new meetings"
+                        else "Все дни отключены — новые встречи недоступны"
+                    } else {
+                        if (lang == "en") "Availability updated (limit $availabilityDailyCap/day)"
+                        else "Свободные слоты обновлены (лимит $availabilityDailyCap/день)"
+                    },
+                )
             } catch (e: Exception) {
+                availabilitySlots = beforeSlots
+                availabilityDailyCap = beforeCap
+                availabilityUnavailableAll = beforeUnavailableAll
                 if (isConnectivityFailure(e)) {
-                    showToast("Слоты сохранены локально (офлайн)")
+                    isOffline = true
+                    showToast(
+                        if (lang == "en") "No connection. Reconnect to save availability."
+                        else "Нет соединения. Подключитесь к сети, чтобы сохранить доступность",
+                    )
                 } else {
                     showErrorToast(e, "Не удалось сохранить доступность")
                 }
@@ -4712,71 +5168,133 @@ class AppState(private val repo: AppRepository) {
         }
     }
 
-    fun rateSession(sessionId: String, stars: Int, comment: String) {
-        if (!requireAccount() || !ensureWritable()) return
+    fun rateSession(
+        sessionId: String,
+        stars: Int,
+        comment: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (!requireAccount() || !ensureWritable()) {
+            onResult(false)
+            return
+        }
+        val cleanComment = comment.trim()
+        // P1-50: Match backend 1000-char limit cleanly before network call
+        if (cleanComment.length > SESSION_RATING_COMMENT_MAX_LENGTH) {
+            showToast(
+                if (lang == "en") "Comment must be at most $SESSION_RATING_COMMENT_MAX_LENGTH characters"
+                else "Комментарий не должен превышать $SESSION_RATING_COMMENT_MAX_LENGTH символов",
+            )
+            onResult(false)
+            return
+        }
+        if (sessionRatingSubmitting) {
+            onResult(false)
+            return
+        }
         val bounded = stars.coerceIn(1, 5)
         val prev = sessionRatingsMap[sessionId]
         sessionRatingsMap[sessionId] = (prev ?: SessionRatingSummary(sessionId = sessionId)).copy(
             myStars = bounded,
-            myComment = comment.trim(),
+            myComment = cleanComment,
             totalRatings = (prev?.totalRatings ?: 0) + if (prev?.isRated == true) 0 else 1,
             averageStars = if (prev != null && prev.totalRatings > 0) prev.averageStars else bounded.toDouble(),
         )
         scope.launch {
+            sessionRatingSubmitting = true
             try {
-                sessionRatingsMap[sessionId] = repo.rateSession(sessionId, bounded, comment.trim())
+                sessionRatingsMap[sessionId] = repo.rateSession(sessionId, bounded, cleanComment)
                 showToast("Спасибо! Оценка $bounded ★ сохранена")
+                onResult(true)
             } catch (e: Exception) {
+                // P1-50: Roll back optimistic rating on error and notify caller so UI does not show false success
+                if (prev != null) {
+                    sessionRatingsMap[sessionId] = prev
+                } else {
+                    sessionRatingsMap.remove(sessionId)
+                }
                 if (isConnectivityFailure(e)) {
-                    showToast("Оценка сохранена локально")
+                    isOffline = true
+                    showToast(
+                        if (lang == "en") "No connection. Reconnect to submit your rating."
+                        else "Нет соединения. Подключитесь к сети, чтобы отправить оценку",
+                    )
                 } else {
                     showErrorToast(e, "Не удалось сохранить оценку")
                 }
+                onResult(false)
+            } finally {
+                sessionRatingSubmitting = false
             }
         }
     }
 
-    fun postSessionQuestion(sessionId: String, text: String, anonymous: Boolean) {
-        if (!requireAccount() || !ensureWritable()) return
+    fun postSessionQuestion(
+        sessionId: String,
+        text: String,
+        anonymous: Boolean,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (!requireAccount() || !ensureWritable()) {
+            onResult(false)
+            return
+        }
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) {
+            onResult(false)
+            return
+        }
+        if (clean.length > SESSION_QA_MAX_LENGTH) {
+            showToast(
+                if (lang == "en") "Question must be at most $SESSION_QA_MAX_LENGTH characters"
+                else "Вопрос не должен превышать $SESSION_QA_MAX_LENGTH символов",
+            )
+            onResult(false)
+            return
+        }
+        if (sessionQaSubmitting) {
+            onResult(false)
+            return
+        }
         scope.launch {
+            sessionQaSubmitting = true
             try {
                 val created = repo.postSessionQa(sessionId, clean, anonymous)
                 val existing = sessionQaMap[sessionId].orEmpty().filterNot { it.id == created.id }
                 sessionQaMap[sessionId] = listOf(created) + existing
                 showToast("Вопрос отправлен спикерам")
+                onResult(true)
             } catch (e: Exception) {
+                // P1-49: Never fabricate unsynced phantom Q&A items with fake upvotes=1; refresh map to force UI resync
+                sessionQaMap[sessionId] = sessionQaMap[sessionId].orEmpty().toList()
                 if (isConnectivityFailure(e)) {
-                    val local = SessionQaItem(
-                        id = "local-qa-${currentMoscowMillis()}",
-                        sessionId = sessionId,
-                        personId = profile?.id.orEmpty(),
-                        authorName = if (anonymous) "Анонимный участник" else userName(),
-                        text = clean,
-                        anonymous = anonymous,
-                        upvotes = 1,
-                        upvoted = true,
+                    isOffline = true
+                    showToast(
+                        if (lang == "en") "No connection. Reconnect to ask a question."
+                        else "Нет соединения. Подключитесь к сети, чтобы отправить вопрос",
                     )
-                    sessionQaMap[sessionId] = listOf(local) + sessionQaMap[sessionId].orEmpty()
-                    showToast("Вопрос сохранён локально")
                 } else {
                     showErrorToast(e, "Не удалось отправить вопрос")
                 }
+                onResult(false)
+            } finally {
+                sessionQaSubmitting = false
             }
         }
     }
 
     fun upvoteSessionQuestion(sessionId: String, qaId: String) {
         if (!requireAccount() || !ensureWritable()) return
-        val current = sessionQaMap[sessionId].orEmpty()
-        sessionQaMap[sessionId] = current.map { item ->
+        if (qaId.isBlank() || qaId.startsWith("local-")) return
+        val before = sessionQaMap[sessionId].orEmpty()
+        sessionQaMap[sessionId] = before.map { item ->
             if (item.id != qaId) item
             else if (item.upvoted) item.copy(upvoted = false, upvotes = (item.upvotes - 1).coerceAtLeast(0))
             else item.copy(upvoted = true, upvotes = item.upvotes + 1)
         }
         scope.launch {
-            runCatching { repo.upvoteSessionQa(sessionId, qaId) }.getOrNull()?.let { updated ->
+            try {
+                val updated = repo.upvoteSessionQa(sessionId, qaId)
                 sessionQaMap[sessionId] = sessionQaMap[sessionId].orEmpty().map { existing ->
                     if (existing.id != qaId) {
                         existing
@@ -4789,10 +5307,15 @@ class AppState(private val repo: AppRepository) {
                             authorAvatarUrl = updated.authorAvatarUrl.ifBlank { existing.authorAvatarUrl },
                             answer = updated.answer.ifBlank { existing.answer },
                             answeredBy = updated.answeredBy.ifBlank { existing.answeredBy },
+                            status = updated.status.ifBlank { existing.status },
                             createdAt = updated.createdAt.ifBlank { existing.createdAt },
                         )
                     }
                 }
+            } catch (e: Exception) {
+                // P1-49: Roll back optimistic upvote on error
+                sessionQaMap[sessionId] = before
+                showErrorToast(e, "Не удалось оценить вопрос")
             }
         }
     }
@@ -4836,6 +5359,7 @@ class AppState(private val repo: AppRepository) {
 
     fun notifyTyping(chatId: String, typing: Boolean) {
         if (isGuest || profile == null) return
+        if (typing && isChatReadOnly(chatId)) return
         if (typing) {
             if (!typingActive.add(chatId)) return
             typingJobs[chatId]?.cancel()

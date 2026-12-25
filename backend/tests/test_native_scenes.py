@@ -31,7 +31,8 @@ def test_meeting_availability_options_and_booking_conflict(client):
     assert len(options['busy'])==1 and options['available']['peer']==availability['items']
     assert 'Private' not in str(options)
     assert client.post('/api/v1/meetings',headers=h3,json=data).status_code==409
-    assert client.post('/api/v1/meetings',headers=h3,json={**data,'starts_at':'2027-05-20T12:00:00+03:00'}).status_code==201
+    assert client.post('/api/v1/meetings',headers=h3,json={**data,'starts_at':'2027-05-20T12:00:00+03:00'}).status_code==409
+    assert client.post('/api/v1/meetings',headers=h3,json={**data,'starts_at':'2027-05-20T11:30:00+03:00'}).status_code==201
     assert client.patch('/api/v1/meetings/'+made.json()['id'],headers=h,json={'status':'cancelled'}).status_code==200
     assert client.post('/api/v1/meetings',headers=h3,json=data).status_code==201
     assert client.get('/api/v1/meeting-options',params={'person_id':p['id']},headers=h).status_code==422

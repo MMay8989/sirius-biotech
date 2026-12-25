@@ -27,8 +27,11 @@ def setup(client, monkeypatch):
     return headers, created, sent
 
 
-def search(c, surname='смирнов'):
-    response = c.post('/api/v1/auth/search', json={'last_name': surname})
+def search(c, surname='смирнов', email='private.person@example.org'):
+    payload = {'last_name': surname}
+    if email is not None:
+        payload['email'] = email
+    response = c.post('/api/v1/auth/search', json=payload)
     assert response.status_code == 200, response.text
     return response.json()['items']
 
@@ -50,19 +53,27 @@ def start(c):
 
 def test_list_always_explicit_normalization_and_opaque(client, setup):
     headers, person, sent = setup
+    assert search(client, '  СМИРНОВ  ', email=None) == []
     item = search(client, '  СМИРНОВ  ')[0]
     assert set(item) == {'selection_id', 'name', 'contact'}
-    assert item['name'] == 'Display Name'
-    assert item['contact'] == '***@example.org'
+    assert item['name'] == ''
+    assert item['contact'] == '***@***'
     assert person['profile']['id'] not in str(item)
+    assert 'Display Name' not in str(item) and 'example.org' not in str(item)
     assert sent == []
-    assert search(client, 'Name') == []
-    assert search(client, 'смир') == []
-    client.post('/admin/api/participants', headers=headers, json={'name': 'No Explicit Смирнов'})
-    assert len(search(client)) == 1
-    client.post('/admin/api/participants', headers=headers, json={'name': 'Another', 'last_name': 'СМИРНОВ'})
-    assert len(search(client)) == 2
-    assert search(client)[1]['selection_id'] != item['selection_id']
+    for wrong_surname in ('Name', 'смир'):
+        decoy = search(client, wrong_surname)[0]
+        resp = send(client, decoy['selection_id'])
+        assert resp.status_code == 200 and resp.json()['contact'] == '***@***'
+        assert check(client, resp.json()['challenge_id'], '123456').status_code == 401
+    assert sent == []
+    client.post('/admin/api/participants', headers=headers, json={
+        'name': 'No Explicit Смирнов', 'recovery_email': 'noexplicit@example.org',
+    })
+    decoy_no_last = search(client, 'смирнов', email='noexplicit@example.org')[0]
+    assert send(client, decoy_no_last['selection_id']).status_code == 200
+    assert sent == []
+    assert search(client)[0]['selection_id'] != item['selection_id']
 
 
 def test_success_hash_only_and_permanent_login_preserved(client, setup):
@@ -81,7 +92,9 @@ def test_success_hash_only_and_permanent_login_preserved(client, setup):
     assert client.post('/api/v1/auth/login', json={'code': person['code']}).status_code == 200
     result = check(client, challenge, sent[0][1])
     assert result.status_code == 200
-    assert result.json()['profile'] == person['profile']
+    prof = result.json()['profile']
+    assert all(prof[k] == v for k, v in person['profile'].items())
+    assert prof['email_verified'] is True
     auth = {'Authorization': 'Bearer ' + result.json()['access_token']}
     assert client.get('/api/v1/profile', headers=auth).status_code == 200
     for endpoint in ('/api/v1/profile', '/api/v1/bootstrap'):
@@ -136,8 +149,11 @@ def test_admin_lifecycle_invalidates_handles(client, setup, change):
     assert client.patch('/admin/api/participants/' + person['profile']['id'], headers=headers, json=change).status_code == 200
     assert send(client, unconsumed).status_code == 404
     assert check(client, challenge, sent[0][1]).status_code == 401
-    if change.get('active') is False or 'last_name' in change:
-        assert search(client) == []
+    decoy = search(client)[0]
+    assert decoy['contact'] == '***@***' and decoy['name'] == ''
+    decoy_send = send(client, decoy['selection_id'])
+    assert decoy_send.status_code == 200 and len(sent) == 1
+    assert check(client, decoy_send.json()['challenge_id'], '123456').status_code == 401
 
 
 def test_deleted_account_cannot_recover(client, setup):
@@ -145,7 +161,10 @@ def test_deleted_account_cannot_recover(client, setup):
     _, challenge = start(client)
     assert client.delete('/admin/api/participants/' + person['profile']['id'], headers=headers).status_code == 200
     assert check(client, challenge, sent[0][1]).status_code == 401
-    assert search(client) == []
+    decoy = search(client)[0]
+    decoy_send = send(client, decoy['selection_id'])
+    assert decoy_send.status_code == 200 and len(sent) == 1
+    assert check(client, decoy_send.json()['challenge_id'], '123456').status_code == 401
 
 
 def test_unconfigured_and_missing_contact_fail_closed(client, setup, monkeypatch):
@@ -158,8 +177,14 @@ def test_unconfigured_and_missing_contact_fail_closed(client, setup, monkeypatch
         assert c.execute('SELECT COUNT(*) FROM auth_challenges').fetchone()[0] == 0
     client.patch('/admin/api/participants/' + person['profile']['id'], headers=headers, json={'recovery_email': ''})
     item = search(client)[0]
-    assert item['contact'] is None
+    assert item['contact'] == '***@***'
     assert send(client, item['selection_id']).status_code == 503
+    monkeypatch.setenv('SBS_SMTP_HOST', 'smtp.invalid')
+    item2 = search(client)[0]
+    assert send(client, item2['selection_id']).status_code == 200
+    assert sent == []
+    with m.db() as c:
+        assert c.execute('SELECT COUNT(*) FROM auth_challenges').fetchone()[0] == 0
 
 
 def test_provider_failure_no_success_or_challenge(client, setup, monkeypatch):

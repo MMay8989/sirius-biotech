@@ -3,10 +3,8 @@ package ru.siriusbiotech.app.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
-import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,15 +14,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -33,7 +27,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,7 +34,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -52,10 +44,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -63,31 +55,25 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAnimatedProgressBar
 import ru.siriusbiotech.app.design.MssDivider
 import ru.siriusbiotech.app.design.MssElevation
 import ru.siriusbiotech.app.design.MssEmptyState
-import ru.siriusbiotech.app.design.MssFilterChip
 import ru.siriusbiotech.app.design.MssHourglassAnimation
 import ru.siriusbiotech.app.design.MssMotion
 import ru.siriusbiotech.app.design.MssRadii
-import ru.siriusbiotech.app.design.MssSectionCard
 import ru.siriusbiotech.app.design.MssShapes
 import ru.siriusbiotech.app.design.MssTabItem
 import ru.siriusbiotech.app.design.MssTabRow
@@ -97,8 +83,6 @@ import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SwipeRefreshBox
-import ru.siriusbiotech.app.design.Tag
-import ru.siriusbiotech.app.design.WireCheckbox
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.mssFadeTransition
@@ -109,7 +93,7 @@ import ru.siriusbiotech.app.rememberRemoteBitmap
 import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
-// UI Models for Polls, Session Ratings & Q&A
+// UI Models for Polls
 // ---------------------------------------------------------------------------
 
 data class PollOptionUi(
@@ -139,71 +123,12 @@ data class PollItemUi(
     val isPendingState: Boolean get() = !hasVoted && !isClosed && (isPending || !isLive)
 }
 
-data class SessionQuestionUi(
-    val id: String,
-    val authorName: String,
-    val text: String,
-    val createdAtLabel: String = "Только что",
-    val upvotes: Int = 0,
-    val upvotedByMe: Boolean = false,
-    val isAnonymous: Boolean = false,
-    val answered: Boolean = false,
-)
-
-fun defaultSummitPolls(): List<PollItemUi> = listOf(
-    PollItemUi(
-        id = "poll-plenary-modality-2027",
-        title = "Какая терапевтическая платформа даст главный прорыв в РФ к 2030 году?",
-        subtitle = "Интерактивное голосование пленарной сессии открытия",
-        sessionTitle = "Пленарное заседание · Зал пленарных заседаний",
-        isLive = true,
-        options = listOf(
-            PollOptionUi("opt-rna", "мРНК и таргетные липидные наночастицы (LNP)", 64),
-            PollOptionUi("opt-adc", "Конъюгаты антитело-лекарство (ADC) и биспецифики", 51),
-            PollOptionUi("opt-cgt", "Генная терапия (AAV / CRISPR) и CAR-T", 43),
-            PollOptionUi("opt-ai-sm", "Малые молекулы, спроектированные с ИИ", 29),
-        ),
-    ),
-    PollItemUi(
-        id = "poll-bottleneck-2027",
-        title = "Главное узкое место при переходе биотех-проекта из доклиники в первую фазу клиники?",
-        subtitle = "Трек «Партнёрства, клиника и регуляторика»",
-        sessionTitle = "Зал №6 «Лиганд»",
-        isLive = true,
-        options = listOf(
-            PollOptionUi("opt-gmp", "Доступ к производственным площадкам и масштабированию выпуска", 48),
-            PollOptionUi("opt-capital", "Нехватка венчурного капитала на ранних стадиях", 39),
-            PollOptionUi("opt-reg", "Регуляторная стратегия и регистрационное досье", 24),
-            PollOptionUi("opt-cro", "Сроки доклинических исследований и биоаналитики", 19),
-        ),
-    ),
-    PollItemUi(
-        id = "poll-day2-wrapup-2027",
-        title = "Итоги второго дня: какие форматы партнёринга принесли максимум контактов?",
-        subtitle = "Откроется после закрытия треков второго дня Саммита",
-        sessionTitle = "Зал пленарных заседаний",
-        isLive = false,
-        isPending = true,
-        options = listOf(
-            PollOptionUi("opt-1to1", "Индивидуальные 1:1 слоты с фарм-компаниями", 0),
-            PollOptionUi("opt-pitch", "Питч-сессии биотех-стартапов", 0),
-            PollOptionUi("opt-roundtable", "Тематические круглые столы по регуляторике", 0),
-        ),
-    ),
-    PollItemUi(
-        id = "poll-day1-format",
-        title = "Какой формат нетворкинга на Саммите для вас наиболее продуктивен?",
-        subtitle = "Обратная связь для организаторов Сириус.Биотех 2027",
-        isLive = false,
-        isClosed = true,
-        selectedOptionId = "opt-15min",
-        options = listOf(
-            PollOptionUi("opt-15min", "15-минутные 1:1 слоты в зоне партнёринга", 92),
-            PollOptionUi("opt-booth", "Встречи у стендов компаний на 2-м этаже", 38),
-            PollOptionUi("opt-poster", "Обсуждения в постерной зоне после докладов", 31),
-        ),
-    ),
-)
+/**
+ * P1-44: Never inject hardcoded demo polls with fabricated vote counts (whose IDs 404 on vote).
+ * Kept for source compatibility with callers; always returns an empty list so live/empty states
+ * reflect real backend polls.
+ */
+fun defaultSummitPolls(): List<PollItemUi> = emptyList()
 
 // ---------------------------------------------------------------------------
 // Exact MSS Poll Color Tokens & Vector Helpers (`res/values/colors.xml`, `td/`, `vd/`)
@@ -277,9 +202,15 @@ private sealed interface PollRouteState {
     data object Directory : PollRouteState
     data class Taking(val pollId: String) : PollRouteState
     data class Pending(val pollId: String) : PollRouteState
-    data class Completion(val pollId: String) : PollRouteState
+    data class Completion(val pollId: String, val submittedOptionId: String) : PollRouteState
     data class Results(val pollId: String) : PollRouteState
 }
+
+private data class PendingVoteSubmission(
+    val pollId: String,
+    val optionId: String,
+    val nonce: Int,
+)
 
 // ---------------------------------------------------------------------------
 // Authentic MSS Polls Screen (`polls_view.xml` -> `poll_view.xml` ->
@@ -288,23 +219,24 @@ private sealed interface PollRouteState {
 
 @Composable
 fun PollsScreen(
-    polls: List<PollItemUi> = defaultSummitPolls(),
+    polls: List<PollItemUi> = emptyList(),
     onVote: (pollId: String, optionId: String) -> Unit = { _, _ -> },
     onBack: () -> Unit = {},
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    ru: Boolean = true,
+    onVoteSubmit: (suspend (pollId: String, optionId: String) -> Boolean)? = null,
 ) {
-    var localPolls by remember(polls) { mutableStateOf(polls) }
-    LaunchedEffect(polls, refreshing) {
-        if (!refreshing && localPolls != polls) {
-            localPolls = polls
-        }
-    }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Активные, 1 = Завершенные
+    val latestPollsState = rememberUpdatedState(polls)
+    val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Активные / Active, 1 = Завершенные / Completed
     var route by remember { mutableStateOf<PollRouteState>(PollRouteState.Directory) }
     var fullscreenImageUrl by remember { mutableStateOf<String?>(null) }
+    var pendingVote by remember { mutableStateOf<PendingVoteSubmission?>(null) }
+    var voteNonce by remember { mutableIntStateOf(0) }
 
     val navigateBackFromSubscreen = {
+        pendingVote = null
         route = PollRouteState.Directory
     }
 
@@ -316,27 +248,64 @@ fun PollsScreen(
         }
     }
 
-    fun applyLocalVote(pollId: String, optionId: String) {
-        localPolls = localPolls.map { item ->
-            if (item.id != pollId) {
-                item
-            } else {
-                val previousSelected = item.selectedOptionId
-                val updatedOptions = item.options.map { opt ->
-                    when {
-                        previousSelected == optionId -> opt
-                        opt.id == optionId -> opt.copy(votes = opt.votes + 1)
-                        opt.id == previousSelected -> opt.copy(votes = (opt.votes - 1).coerceAtLeast(0))
-                        else -> opt
-                    }
+    // P1-55: Never jump directly to Completion before verifying that the authoritative polls state
+    // accepted the vote (and did not immediately reject/roll back due to guest/offline/409/404/500).
+    LaunchedEffect(pendingVote) {
+        val pending = pendingVote ?: return@LaunchedEffect
+        if (onVoteSubmit != null) return@LaunchedEffect
+        delay(450L)
+        val currentPoll = latestPollsState.value.firstOrNull { it.id == pending.pollId }
+        if (currentPoll != null && currentPoll.hasVoted && currentPoll.selectedOptionId == pending.optionId) {
+            pendingVote = null
+            route = PollRouteState.Completion(
+                pollId = pending.pollId,
+                submittedOptionId = pending.optionId,
+            )
+        } else {
+            pendingVote = null
+        }
+    }
+
+    // P1-55: If a slow server failure (409/404/500) rolls back AppState.polls AFTER entering Completion,
+    // immediately leave Completion so a false "Thank you for participating!" screen never persists.
+    LaunchedEffect(route, polls) {
+        val currentRoute = route
+        if (currentRoute is PollRouteState.Completion) {
+            val currentPoll = polls.firstOrNull { it.id == currentRoute.pollId }
+            val confirmed = currentPoll != null &&
+                currentPoll.hasVoted &&
+                currentPoll.selectedOptionId == currentRoute.submittedOptionId
+            if (!confirmed) {
+                route = when {
+                    currentPoll == null -> PollRouteState.Directory
+                    currentPoll.isClosed -> PollRouteState.Results(currentPoll.id)
+                    else -> PollRouteState.Taking(currentPoll.id)
                 }
-                item.copy(
-                    selectedOptionId = optionId,
-                    options = updatedOptions,
-                )
             }
         }
-        onVote(pollId, optionId)
+    }
+
+    fun submitVote(pollId: String, optionId: String) {
+        if (pendingVote != null) return
+        val nextNonce = voteNonce + 1
+        voteNonce = nextNonce
+        pendingVote = PendingVoteSubmission(pollId = pollId, optionId = optionId, nonce = nextNonce)
+        if (onVoteSubmit != null) {
+            scope.launch {
+                val ok = runCatching { onVoteSubmit(pollId, optionId) }.getOrDefault(false)
+                if (pendingVote?.nonce == nextNonce) {
+                    pendingVote = null
+                    if (ok) {
+                        route = PollRouteState.Completion(
+                            pollId = pollId,
+                            submittedOptionId = optionId,
+                        )
+                    }
+                }
+            }
+        } else {
+            onVote(pollId, optionId)
+        }
     }
 
     Box(
@@ -363,8 +332,9 @@ fun PollsScreen(
             when (currentRoute) {
                 PollRouteState.Directory -> {
                     PollsDirectoryView(
-                        polls = localPolls,
+                        polls = polls,
                         selectedTab = selectedTab,
+                        ru = ru,
                         onSelectTab = { selectedTab = it },
                         onOpenPoll = { poll ->
                             route = when {
@@ -380,23 +350,25 @@ fun PollsScreen(
                 }
 
                 is PollRouteState.Pending -> {
-                    val poll = localPolls.firstOrNull { it.id == currentRoute.pollId }
+                    val poll = polls.firstOrNull { it.id == currentRoute.pollId }
                     PollPendingView(
-                        title = poll?.title ?: "Опрос",
+                        title = poll?.title ?: if (ru) "Опрос" else "Poll",
+                        ru = ru,
                         onBack = navigateBackFromSubscreen,
                     )
                 }
 
                 is PollRouteState.Taking -> {
-                    val poll = localPolls.firstOrNull { it.id == currentRoute.pollId }
+                    val poll = polls.firstOrNull { it.id == currentRoute.pollId }
                     if (poll == null) {
-                        PollEmptyUnavailableView(onBack = navigateBackFromSubscreen)
+                        PollEmptyUnavailableView(ru = ru, onBack = navigateBackFromSubscreen)
                     } else {
                         PollTakingView(
                             poll = poll,
+                            submitting = pendingVote?.pollId == poll.id,
+                            ru = ru,
                             onSubmitVote = { optionId ->
-                                applyLocalVote(poll.id, optionId)
-                                route = PollRouteState.Completion(poll.id)
+                                submitVote(poll.id, optionId)
                             },
                             onOpenImage = { fullscreenImageUrl = it },
                             onBack = navigateBackFromSubscreen,
@@ -405,12 +377,30 @@ fun PollsScreen(
                 }
 
                 is PollRouteState.Completion -> {
-                    val poll = localPolls.firstOrNull { it.id == currentRoute.pollId }
-                    if (poll == null) {
-                        PollEmptyUnavailableView(onBack = navigateBackFromSubscreen)
-                    } else {
-                        PollCompletionView(
+                    val poll = polls.firstOrNull { it.id == currentRoute.pollId }
+                    val confirmed = poll != null &&
+                        poll.hasVoted &&
+                        poll.selectedOptionId == currentRoute.submittedOptionId
+                    when {
+                        poll == null -> PollEmptyUnavailableView(ru = ru, onBack = navigateBackFromSubscreen)
+                        !confirmed && poll.isClosed -> PollResultsView(
                             poll = poll,
+                            ru = ru,
+                            onOpenImage = { fullscreenImageUrl = it },
+                            onRetake = null,
+                            onBack = navigateBackFromSubscreen,
+                        )
+                        !confirmed -> PollTakingView(
+                            poll = poll,
+                            submitting = pendingVote?.pollId == poll.id,
+                            ru = ru,
+                            onSubmitVote = { optionId -> submitVote(poll.id, optionId) },
+                            onOpenImage = { fullscreenImageUrl = it },
+                            onBack = navigateBackFromSubscreen,
+                        )
+                        else -> PollCompletionView(
+                            poll = poll,
+                            ru = ru,
                             onOpenResults = { route = PollRouteState.Results(poll.id) },
                             onContinue = {
                                 selectedTab = 1
@@ -427,12 +417,13 @@ fun PollsScreen(
                 }
 
                 is PollRouteState.Results -> {
-                    val poll = localPolls.firstOrNull { it.id == currentRoute.pollId }
+                    val poll = polls.firstOrNull { it.id == currentRoute.pollId }
                     if (poll == null) {
-                        PollEmptyUnavailableView(onBack = navigateBackFromSubscreen)
+                        PollEmptyUnavailableView(ru = ru, onBack = navigateBackFromSubscreen)
                     } else {
                         PollResultsView(
                             poll = poll,
+                            ru = ru,
                             onOpenImage = { fullscreenImageUrl = it },
                             onRetake = if (poll.allowRetake && !poll.isClosed) {
                                 { route = PollRouteState.Taking(poll.id) }
@@ -462,6 +453,7 @@ fun PollsScreen(
 private fun PollsDirectoryView(
     polls: List<PollItemUi>,
     selectedTab: Int,
+    ru: Boolean,
     onSelectTab: (Int) -> Unit,
     onOpenPoll: (PollItemUi) -> Unit,
     onBack: () -> Unit,
@@ -482,12 +474,17 @@ private fun PollsDirectoryView(
     }
 
     val runningCount = availablePolls.size + pendingPolls.size
-    val tabItems = remember(runningCount) {
+    val tabItems = remember(runningCount, ru) {
         listOf(
             MssTabItem(
-                label = if (runningCount > 0) "Активные ($runningCount)" else "Активные",
+                label = when {
+                    runningCount > 0 && ru -> "Активные ($runningCount)"
+                    runningCount > 0 -> "Active ($runningCount)"
+                    ru -> "Активные"
+                    else -> "Active"
+                },
             ),
-            MssTabItem(label = "Завершенные"),
+            MssTabItem(label = if (ru) "Завершенные" else "Completed"),
         )
     }
 
@@ -501,7 +498,7 @@ private fun PollsDirectoryView(
             .background(MssPollTokens.canvas),
     ) {
         MssTopBar(
-            title = "Опросы",
+            title = if (ru) "Опросы" else "Polls",
             onBack = onBack,
             scrolled = isScrolled,
         )
@@ -542,7 +539,7 @@ private fun PollsDirectoryView(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 MssEmptyState(
-                                    message = "Нет результатов для отображения",
+                                    message = if (ru) "Активных опросов пока нет" else "No active polls yet",
                                     icon = WireIcons.EmptyContent,
                                 )
                             }
@@ -555,7 +552,7 @@ private fun PollsDirectoryView(
                                     .padding(bottom = 16.dp),
                             ) {
                                 if (availablePolls.isNotEmpty()) {
-                                    MssPollStickySectionHeader(title = "Доступные")
+                                    MssPollStickySectionHeader(title = if (ru) "Доступные" else "Available")
                                     availablePolls.forEachIndexed { idx, poll ->
                                         key(poll.id) {
                                             MssPollDirectoryRow(
@@ -570,7 +567,7 @@ private fun PollsDirectoryView(
                                     }
                                 }
                                 if (pendingPolls.isNotEmpty()) {
-                                    MssPollStickySectionHeader(title = "Скоро начнутся")
+                                    MssPollStickySectionHeader(title = if (ru) "Скоро начнутся" else "Coming soon")
                                     pendingPolls.forEachIndexed { idx, poll ->
                                         key(poll.id) {
                                             MssPollDirectoryRow(
@@ -596,7 +593,7 @@ private fun PollsDirectoryView(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 MssEmptyState(
-                                    message = "Нет результатов для отображения",
+                                    message = if (ru) "Завершённых опросов пока нет" else "No completed polls yet",
                                     icon = WireIcons.EmptyContent,
                                 )
                             }
@@ -609,7 +606,7 @@ private fun PollsDirectoryView(
                                     .padding(bottom = 16.dp),
                             ) {
                                 if (completedPolls.isNotEmpty()) {
-                                    MssPollStickySectionHeader(title = "Пройденные")
+                                    MssPollStickySectionHeader(title = if (ru) "Пройденные" else "Completed")
                                     completedPolls.forEachIndexed { idx, poll ->
                                         key(poll.id) {
                                             MssPollDirectoryRow(
@@ -624,7 +621,7 @@ private fun PollsDirectoryView(
                                     }
                                 }
                                 if (missedPolls.isNotEmpty()) {
-                                    MssPollStickySectionHeader(title = "Пропущенные")
+                                    MssPollStickySectionHeader(title = if (ru) "Пропущенные" else "Missed")
                                     missedPolls.forEachIndexed { idx, poll ->
                                         key(poll.id) {
                                             MssPollDirectoryRow(
@@ -745,15 +742,15 @@ private fun MssPollDirectoryRow(
 @Composable
 private fun PollTakingView(
     poll: PollItemUi,
+    submitting: Boolean,
+    ru: Boolean,
     onSubmitVote: (optionId: String) -> Unit,
     onOpenImage: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     var draftSelectedId by remember(poll.id) { mutableStateOf(poll.selectedOptionId) }
-    var submitting by remember(poll.id) { mutableStateOf(false) }
     var gradedFeedbackShown by remember(poll.id) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
 
     val isGradedSubmitted = poll.isGraded && gradedFeedbackShown && !draftSelectedId.isNullOrBlank()
     val chosenOption = remember(poll.options, draftSelectedId) {
@@ -766,7 +763,7 @@ private fun PollTakingView(
             .background(MssPollTokens.canvas),
     ) {
         MssTopBar(
-            title = "Опрос",
+            title = if (ru) "Опрос" else "Poll",
             subtitle = poll.sessionTitle,
             onBack = onBack,
             scrolled = scrollState.value > 0,
@@ -785,7 +782,7 @@ private fun PollTakingView(
                     contentAlignment = Alignment.Center,
                 ) {
                     MssEmptyState(
-                        message = "Этот раздел ещё не заполнен",
+                        message = if (ru) "Этот раздел ещё не заполнен" else "This section is not filled in yet",
                         icon = WireIcons.EmptyContent,
                     )
                 }
@@ -825,6 +822,7 @@ private fun PollTakingView(
                         if (!poll.imageUrl.isNullOrBlank()) {
                             MssPollScreenImage(
                                 imageUrl = poll.imageUrl,
+                                ru = ru,
                                 onOpenFullscreen = { onOpenImage(poll.imageUrl) },
                             )
                             Spacer(Modifier.height(12.dp))
@@ -843,6 +841,7 @@ private fun PollTakingView(
                                     option = option,
                                     state = optionState,
                                     enabled = !submitting && !isGradedSubmitted,
+                                    ru = ru,
                                     onSelect = { draftSelectedId = option.id },
                                     onOpenImage = onOpenImage,
                                 )
@@ -860,8 +859,14 @@ private fun PollTakingView(
                                 Spacer(Modifier.height(12.dp))
                                 MssPollQuestionResultBanner(
                                     accepted = accepted,
-                                    title = if (accepted) "Ответ засчитан" else "Ответ не засчитан",
+                                    title = when {
+                                        accepted && ru -> "Ответ засчитан"
+                                        accepted -> "Answer accepted"
+                                        ru -> "Ответ не засчитан"
+                                        else -> "Answer not accepted"
+                                    },
                                     summary = null,
+                                    ru = ru,
                                 )
                             }
                         }
@@ -877,25 +882,21 @@ private fun PollTakingView(
                             .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp),
                     ) {
                         val buttonText = when {
-                            isGradedSubmitted -> "Завершить"
-                            poll.isGraded -> "Ответить"
-                            else -> "Ответить"
+                            isGradedSubmitted && ru -> "Завершить"
+                            isGradedSubmitted -> "Finish"
+                            ru -> "Ответить"
+                            else -> "Submit"
                         }
                         SiriusButton(
                             text = buttonText,
-                            enabled = !draftSelectedId.isNullOrBlank(),
+                            enabled = !draftSelectedId.isNullOrBlank() && !submitting,
                             loading = submitting,
                             onClick = {
                                 val chosenId = draftSelectedId ?: return@SiriusButton
                                 if (poll.isGraded && !gradedFeedbackShown && poll.options.any { it.isCorrect != null }) {
                                     gradedFeedbackShown = true
                                 } else {
-                                    submitting = true
-                                    scope.launch {
-                                        delay(220L)
-                                        submitting = false
-                                        onSubmitVote(chosenId)
-                                    }
+                                    onSubmitVote(chosenId)
                                 }
                             },
                             height = 52.dp,
@@ -928,6 +929,7 @@ private fun MssPollSelectableOption(
     option: PollOptionUi,
     state: MssPollOptionState,
     enabled: Boolean,
+    ru: Boolean,
     onSelect: () -> Unit,
     onOpenImage: (String) -> Unit,
 ) {
@@ -1066,6 +1068,7 @@ private fun MssPollSelectableOption(
                 )
                 // Bottom-end `icon_fullscreen_background_48` + `icon_fullscreen_16`
                 MssPollFullscreenButton(
+                    ru = ru,
                     onClick = { option.imageUrl?.let(onOpenImage) },
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
@@ -1097,6 +1100,7 @@ private fun MssPollSelectableOption(
 @Composable
 private fun MssPollScreenImage(
     imageUrl: String,
+    ru: Boolean,
     onOpenFullscreen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1118,6 +1122,7 @@ private fun MssPollScreenImage(
             )
         }
         MssPollFullscreenButton(
+            ru = ru,
             onClick = onOpenFullscreen,
             modifier = Modifier.align(Alignment.BottomEnd),
         )
@@ -1127,6 +1132,7 @@ private fun MssPollScreenImage(
 /** Exact `icon_fullscreen_background_48` (8dp inset around 32x32dp `#40000000` 6dp-radius rect + `icon_fullscreen_16`). */
 @Composable
 private fun MssPollFullscreenButton(
+    ru: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
@@ -1148,7 +1154,7 @@ private fun MssPollFullscreenButton(
         ) {
             Icon(
                 imageVector = WireIcons.FullscreenSmall,
-                contentDescription = "На весь экран",
+                contentDescription = if (ru) "На весь экран" else "Fullscreen",
                 tint = Color.White,
                 modifier = Modifier.size(16.dp),
             )
@@ -1166,6 +1172,7 @@ private fun MssPollQuestionResultBanner(
     accepted: Boolean,
     title: String,
     summary: String?,
+    ru: Boolean,
     onClose: (() -> Unit)? = null,
 ) {
     Row(
@@ -1216,7 +1223,7 @@ private fun MssPollQuestionResultBanner(
             ) {
                 Image(
                     imageVector = WireIcons.CloseFilled,
-                    contentDescription = "Закрыть",
+                    contentDescription = if (ru) "Закрыть" else "Close",
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -1231,6 +1238,7 @@ private fun MssPollQuestionResultBanner(
 @Composable
 private fun PollPendingView(
     title: String,
+    ru: Boolean,
     onBack: () -> Unit,
 ) {
     Column(
@@ -1239,7 +1247,7 @@ private fun PollPendingView(
             .background(MssPollTokens.canvas),
     ) {
         MssTopBar(
-            title = "Опрос",
+            title = if (ru) "Опрос" else "Poll",
             onBack = onBack,
         )
         Spacer(Modifier.height(1.dp))
@@ -1273,7 +1281,11 @@ private fun PollPendingView(
                 )
                 Spacer(Modifier.height(8.dp))
                 WireText(
-                    text = "Этот раздел пока недоступен.\nЧтобы принять участие, вернитесь позже.",
+                    text = if (ru) {
+                        "Этот раздел пока недоступен.\nЧтобы принять участие, вернитесь позже."
+                    } else {
+                        "This section is not available yet.\nPlease come back later to participate."
+                    },
                     size = 14.sp,
                     lineHeight = 20.sp,
                     color = MssPollTokens.onSurfaceVariant,
@@ -1286,14 +1298,17 @@ private fun PollPendingView(
 }
 
 @Composable
-private fun PollEmptyUnavailableView(onBack: () -> Unit) {
+private fun PollEmptyUnavailableView(
+    ru: Boolean,
+    onBack: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MssPollTokens.canvas),
     ) {
         MssTopBar(
-            title = "Опрос",
+            title = if (ru) "Опрос" else "Poll",
             onBack = onBack,
         )
         Spacer(Modifier.height(1.dp))
@@ -1307,7 +1322,7 @@ private fun PollEmptyUnavailableView(onBack: () -> Unit) {
                 contentAlignment = Alignment.Center,
             ) {
                 MssEmptyState(
-                    message = "Этот раздел ещё не заполнен",
+                    message = if (ru) "Этот раздел ещё не заполнен" else "This section is not filled in yet",
                     icon = WireIcons.EmptyContent,
                 )
             }
@@ -1322,6 +1337,7 @@ private fun PollEmptyUnavailableView(onBack: () -> Unit) {
 @Composable
 private fun PollCompletionView(
     poll: PollItemUi,
+    ru: Boolean,
     onOpenResults: () -> Unit,
     onContinue: () -> Unit,
     onRetake: (() -> Unit)?,
@@ -1333,7 +1349,7 @@ private fun PollCompletionView(
             .background(MssPollTokens.canvas),
     ) {
         MssTopBar(
-            title = "Опрос",
+            title = if (ru) "Опрос" else "Poll",
             onBack = onBack,
         )
         Spacer(Modifier.height(1.dp))
@@ -1362,7 +1378,7 @@ private fun PollCompletionView(
                 ) {
                     if (poll.isGraded && poll.options.any { it.isCorrect != null }) {
                         WireText(
-                            text = "Ваш результат:",
+                            text = if (ru) "Ваш результат:" else "Your score:",
                             size = 14.sp,
                             lineHeight = 20.sp,
                             color = MssPollTokens.onSurfaceVariant,
@@ -1388,7 +1404,12 @@ private fun PollCompletionView(
                     }
                     Spacer(Modifier.height(16.dp))
                     WireText(
-                        text = if (poll.isGraded) "Завершено" else "Спасибо за участие!",
+                        text = when {
+                            poll.isGraded && ru -> "Завершено"
+                            poll.isGraded -> "Completed"
+                            ru -> "Спасибо за участие!"
+                            else -> "Thank you for participating!"
+                        },
                         size = 20.sp,
                         lineHeight = 26.sp,
                         weight = FontWeight.Medium,
@@ -1399,7 +1420,11 @@ private fun PollCompletionView(
                     )
                     Spacer(Modifier.height(8.dp))
                     WireText(
-                        text = "Ваш голос учтён · ${formatVotesCount(poll.totalVotes)}",
+                        text = if (ru) {
+                            "Ваш голос учтён · ${formatVotesCount(poll.totalVotes, ru = true)}"
+                        } else {
+                            "Your vote has been recorded · ${formatVotesCount(poll.totalVotes, ru = false)}"
+                        },
                         size = 14.sp,
                         lineHeight = 20.sp,
                         color = MssPollTokens.onSurfaceVariant,
@@ -1417,20 +1442,20 @@ private fun PollCompletionView(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     SiriusButton(
-                        text = "Результаты",
+                        text = if (ru) "Результаты" else "Results",
                         onClick = onOpenResults,
                         kind = SiriusButtonKind.Primary,
                         height = 52.dp,
                     )
                     SiriusButton(
-                        text = "Продолжить",
+                        text = if (ru) "Продолжить" else "Continue",
                         onClick = onContinue,
                         kind = SiriusButtonKind.Ghost,
                         height = 48.dp,
                     )
                     if (onRetake != null) {
                         SiriusButton(
-                            text = "Пройти еще раз",
+                            text = if (ru) "Пройти еще раз" else "Take again",
                             onClick = onRetake,
                             kind = SiriusButtonKind.Ghost,
                             height = 48.dp,
@@ -1450,6 +1475,7 @@ private fun PollCompletionView(
 @Composable
 private fun PollResultsView(
     poll: PollItemUi,
+    ru: Boolean,
     onOpenImage: (String) -> Unit,
     onRetake: (() -> Unit)?,
     onBack: () -> Unit,
@@ -1466,7 +1492,7 @@ private fun PollResultsView(
             .background(MssPollTokens.canvas),
     ) {
         MssTopBar(
-            title = "Результаты",
+            title = if (ru) "Результаты" else "Results",
             subtitle = poll.sessionTitle,
             onBack = onBack,
             scrolled = scrollState.value > 0,
@@ -1484,7 +1510,7 @@ private fun PollResultsView(
                     contentAlignment = Alignment.Center,
                 ) {
                     MssEmptyState(
-                        message = "Нет результатов для отображения",
+                        message = if (ru) "Нет результатов для отображения" else "No results to display",
                         icon = WireIcons.EmptyContent,
                     )
                 }
@@ -1533,9 +1559,9 @@ private fun PollResultsView(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val meta = buildString {
-                            append(formatVotesCount(totalVotes))
-                            if (poll.hasVoted) append(" · Голос учтён")
-                            else if (poll.isClosed) append(" · Завершён")
+                            append(formatVotesCount(totalVotes, ru = ru))
+                            if (poll.hasVoted) append(if (ru) " · Голос учтён" else " · Vote recorded")
+                            else if (poll.isClosed) append(if (ru) " · Завершён" else " · Closed")
                         }
                         WireText(
                             text = meta,
@@ -1551,6 +1577,7 @@ private fun PollResultsView(
                         Spacer(Modifier.height(12.dp))
                         MssPollScreenImage(
                             imageUrl = poll.imageUrl,
+                            ru = ru,
                             onOpenFullscreen = { onOpenImage(poll.imageUrl) },
                         )
                     }
@@ -1571,6 +1598,7 @@ private fun PollResultsView(
                                 selected = selected,
                                 graded = poll.isGraded,
                                 revealIndex = index,
+                                ru = ru,
                                 onOpenImage = onOpenImage,
                             )
                         }
@@ -1582,8 +1610,14 @@ private fun PollResultsView(
                         val accepted = chosenOption.isCorrect
                         MssPollQuestionResultBanner(
                             accepted = accepted,
-                            title = if (accepted) "Ответ засчитан" else "Ответ не засчитан",
+                            title = when {
+                                accepted && ru -> "Ответ засчитан"
+                                accepted -> "Answer accepted"
+                                ru -> "Ответ не засчитан"
+                                else -> "Answer not accepted"
+                            },
                             summary = null,
+                            ru = ru,
                         )
                     }
                 }
@@ -1598,7 +1632,7 @@ private fun PollResultsView(
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                     ) {
                         SiriusButton(
-                            text = "Пройти еще раз",
+                            text = if (ru) "Пройти еще раз" else "Take again",
                             onClick = onRetake,
                             kind = SiriusButtonKind.Ghost,
                             height = 48.dp,
@@ -1621,6 +1655,7 @@ private fun MssPollResultOptionRow(
     selected: Boolean,
     graded: Boolean,
     revealIndex: Int,
+    ru: Boolean,
     onOpenImage: (String) -> Unit,
 ) {
     var revealed by remember(option.id) { mutableStateOf(false) }
@@ -1731,6 +1766,7 @@ private fun MssPollResultOptionRow(
                     )
                 }
                 MssPollFullscreenButton(
+                    ru = ru,
                     onClick = { onOpenImage(option.imageUrl) },
                     compact = true,
                     modifier = Modifier.align(Alignment.BottomEnd),
@@ -1836,735 +1872,10 @@ private fun MssPollContentCard(
     )
 }
 
-// ---------------------------------------------------------------------------
-// Reusable Inline Live Poll Card (MSS `poll_option_text.xml` -> Smooth
-// Vote-to-Results Transition into `poll_result_question_text_image_option.xml`
-// + `MssAnimatedProgressBar`)
-// ---------------------------------------------------------------------------
-
-@Composable
-fun LivePollCard(
-    poll: PollItemUi,
-    onVote: (optionId: String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val showResults = poll.hasVoted || poll.isClosed
-    val totalVotes = poll.totalVotes
-    var draftSelectedId by remember(poll.id, poll.selectedOptionId) { mutableStateOf(poll.selectedOptionId) }
-    var submitting by remember(poll.id) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    MssSectionCard(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-        shape = MssPollTokens.resultCardShape,
-    ) {
-        if (!poll.sessionTitle.isNullOrBlank()) {
-            WireText(
-                text = poll.sessionTitle,
-                size = 12.sp,
-                lineHeight = 16.sp,
-                weight = FontWeight.Medium,
-                color = MssPollTokens.onSurfaceVariant,
-                letterSpacing = 0.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(6.dp))
-        }
-
-        // `poll_screen_title.xml` / `poll_result_question.xml`
-        WireText(
-            text = poll.title,
-            size = 16.sp,
-            lineHeight = 24.sp,
-            weight = FontWeight.Bold,
-            color = MssPollTokens.onSurface,
-            letterSpacing = 0.sp,
-        )
-
-        if (poll.subtitle.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            WireText(
-                text = poll.subtitle,
-                size = 13.sp,
-                lineHeight = 18.sp,
-                color = MssPollTokens.onSurfaceVariant,
-                letterSpacing = 0.sp,
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // Smooth MSS `300ms` vote-to-results crossfade
-        AnimatedContent(
-            targetState = showResults,
-            transitionSpec = { mssFadeTransition() },
-            label = "MssLivePollVoteToResults_${poll.id}",
-        ) { resultsVisible ->
-            if (!resultsVisible) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    poll.options.forEach { option ->
-                        val state = if (draftSelectedId == option.id) {
-                            MssPollOptionState.CHECKED
-                        } else {
-                            MssPollOptionState.NOT_CHECKED
-                        }
-                        MssPollSelectableOption(
-                            option = option,
-                            state = state,
-                            enabled = !submitting && !poll.isPending,
-                            onSelect = { draftSelectedId = option.id },
-                            onOpenImage = {},
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    SiriusButton(
-                        text = "Ответить",
-                        enabled = !draftSelectedId.isNullOrBlank() && !poll.isPending,
-                        loading = submitting,
-                        onClick = {
-                            val chosen = draftSelectedId ?: return@SiriusButton
-                            submitting = true
-                            scope.launch {
-                                delay(200L)
-                                submitting = false
-                                onVote(chosen)
-                            }
-                        },
-                        height = 48.dp,
-                    )
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    poll.options.forEachIndexed { idx, option ->
-                        val fraction = if (totalVotes > 0) {
-                            (option.votes.toFloat() / totalVotes.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        MssPollResultOptionRow(
-                            option = option,
-                            fraction = fraction,
-                            selected = poll.selectedOptionId == option.id,
-                            graded = poll.isGraded,
-                            revealIndex = idx,
-                            onOpenImage = {},
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    WireText(
-                        text = if (poll.hasVoted) {
-                            "Голос учтён · ${formatVotesCount(totalVotes)}"
-                        } else {
-                            "Завершён · ${formatVotesCount(totalVotes)}"
-                        },
-                        size = 12.sp,
-                        lineHeight = 16.sp,
-                        color = if (poll.hasVoted) MssPollTokens.onTertiaryContainer else MssPollTokens.onSurfaceVariant,
-                        letterSpacing = 0.sp,
-                    )
-                }
-            }
-        }
+private fun formatVotesCount(count: Int, ru: Boolean = true): String {
+    if (!ru) {
+        return if (count == 1) "1 vote" else "$count votes"
     }
-}
-
-// ---------------------------------------------------------------------------
-// Reusable Session Rating (`poll_question_rating.xml` + `RatingView.java` +
-// `poll_result_rating_question.xml` + `poll_question_text.xml`) & Q&A Section
-// ---------------------------------------------------------------------------
-
-@Composable
-fun SessionQaAndRatingSection(
-    sessionId: String,
-    initialRating: Int = 0,
-    averageRating: Float? = null,
-    ratingsCount: Int = 0,
-    initialQuestions: List<SessionQuestionUi> = emptyList(),
-    currentUserName: String = "Вы",
-    onSubmitRating: (sessionId: String, rating: Int, comment: String) -> Unit = { _, _, _ -> },
-    onSubmitQuestion: (sessionId: String, text: String, anonymous: Boolean) -> Unit = { _, _, _ -> },
-    onToggleUpvote: (sessionId: String, questionId: String) -> Unit = { _, _ -> },
-    modifier: Modifier = Modifier,
-) {
-    var selectedStars by remember(sessionId, initialRating) { mutableIntStateOf(initialRating.coerceIn(0, 5)) }
-    var ratingComment by remember(sessionId) { mutableStateOf("") }
-    var ratingSubmitted by remember(sessionId, initialRating) { mutableStateOf(initialRating in 1..5) }
-
-    var questions by remember(sessionId, initialQuestions) { mutableStateOf(initialQuestions) }
-    var draftQuestion by remember(sessionId) { mutableStateOf("") }
-    var askAnonymously by remember(sessionId) { mutableStateOf(false) }
-    var sortByPopular by remember(sessionId) { mutableStateOf(true) }
-
-    val orderedQuestions = remember(questions, sortByPopular) {
-        if (sortByPopular) questions.sortedByDescending { it.upvotes } else questions
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        // 1. Exact MSS 1–5 Star Session Rating Card (`poll_question_rating.xml` + `poll_result_rating_question.xml`)
-        MssSectionCard(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            shape = MssPollTokens.resultCardShape,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WireText(
-                    text = "Оценка сессии",
-                    size = 16.sp,
-                    lineHeight = 24.sp,
-                    weight = FontWeight.Bold,
-                    color = MssPollTokens.onSurface,
-                    letterSpacing = 0.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                if (averageRating != null && ratingsCount > 0) {
-                    val avgTenths = (averageRating * 10f).roundToInt()
-                    val avgFormatted = "${avgTenths / 10}.${avgTenths % 10}"
-                    Tag(
-                        text = "★ $avgFormatted · $ratingsCount",
-                        background = SiriusColors.WarnBg,
-                        color = SiriusColors.Warn,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            AnimatedContent(
-                targetState = ratingSubmitted,
-                transitionSpec = { mssFadeTransition() },
-                label = "MssSessionRatingStage_$sessionId",
-            ) { submitted ->
-                if (submitted) {
-                    // Exact `poll_result_rating_question.xml`: 40dp sunflower_yellow star + 20dp gap + 16sp score
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = WireIcons.RatingStar,
-                            contentDescription = null,
-                            tint = MssPollTokens.sunflowerYellow,
-                            modifier = Modifier.size(40.dp),
-                        )
-                        Spacer(Modifier.width(20.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            WireText(
-                                text = "$selectedStars / 5",
-                                size = 16.sp,
-                                lineHeight = 22.sp,
-                                weight = FontWeight.Medium,
-                                color = MssPollTokens.onSurface,
-                                letterSpacing = 0.sp,
-                            )
-                            WireText(
-                                text = "Оценка сохранена",
-                                size = 12.sp,
-                                lineHeight = 16.sp,
-                                color = MssPollTokens.onTertiaryContainer,
-                                letterSpacing = 0.sp,
-                            )
-                        }
-                        WireText(
-                            text = "Изменить",
-                            size = 14.sp,
-                            lineHeight = 20.sp,
-                            weight = FontWeight.Medium,
-                            color = MssPollTokens.primary,
-                            letterSpacing = 0.sp,
-                            modifier = Modifier
-                                .clip(MssPollTokens.optionShape)
-                                .mssMenuViewPress()
-                                .clickable { ratingSubmitted = false }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        MssRatingBar(
-                            rating = selectedStars,
-                            maxRating = 5,
-                            onRatingChange = { selectedStars = it },
-                        )
-
-                        AnimatedVisibility(
-                            visible = selectedStars > 0,
-                            enter = fadeIn(tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard)),
-                            exit = fadeOut(tween(150, easing = MssMotion.Standard)),
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Spacer(Modifier.height(14.dp))
-                                MssPollTextField(
-                                    value = ratingComment,
-                                    onValueChange = { ratingComment = it.take(300) },
-                                    placeholder = "Введите текст",
-                                    maxLength = 300,
-                                    minLines = 3,
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                SiriusButton(
-                                    text = "Отправить оценку",
-                                    onClick = {
-                                        ratingSubmitted = true
-                                        onSubmitRating(sessionId, selectedStars, ratingComment.trim())
-                                    },
-                                    height = 52.dp,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Session Q&A Card (MSS `poll_question_text.xml` + `WireCheckbox` + Upvote list)
-        MssSectionCard(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            shape = MssPollTokens.resultCardShape,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WireText(
-                    text = "Вопросы спикерам",
-                    size = 16.sp,
-                    lineHeight = 24.sp,
-                    weight = FontWeight.Bold,
-                    color = MssPollTokens.onSurface,
-                    letterSpacing = 0.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                if (questions.isNotEmpty()) {
-                    Tag(
-                        text = questions.size.toString(),
-                        background = SiriusColors.PrimaryContainer,
-                        color = MssPollTokens.primary,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            MssPollTextField(
-                value = draftQuestion,
-                onValueChange = { draftQuestion = it.take(400) },
-                placeholder = "Введите вопрос для спикеров",
-                maxLength = 400,
-                minLines = 3,
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(MssPollTokens.optionShape)
-                        .clickable { askAnonymously = !askAnonymously }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    WireCheckbox(
-                        checked = askAnonymously,
-                        onCheckedChange = { askAnonymously = it },
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    WireText(
-                        text = "Анонимно",
-                        size = 14.sp,
-                        lineHeight = 20.sp,
-                        color = MssPollTokens.onSurface,
-                        letterSpacing = 0.sp,
-                    )
-                }
-
-                val canSend = draftQuestion.isNotBlank()
-                Box(
-                    modifier = Modifier
-                        .height(40.dp)
-                        .alpha(if (canSend) 1f else MssMotion.DisabledAlpha)
-                        .clip(MssShapes.Control)
-                        .background(SiriusColors.Dark)
-                        .mssMenuViewPress(enabled = canSend)
-                        .clickable(enabled = canSend) {
-                            val trimmed = draftQuestion.trim()
-                            if (trimmed.isNotEmpty()) {
-                                val newItem = SessionQuestionUi(
-                                    id = "local-q-${questions.size + 1}-${trimmed.hashCode()}",
-                                    authorName = if (askAnonymously) "Анонимный участник" else currentUserName,
-                                    text = trimmed,
-                                    createdAtLabel = "Только что",
-                                    upvotes = 1,
-                                    upvotedByMe = true,
-                                    isAnonymous = askAnonymously,
-                                )
-                                questions = listOf(newItem) + questions
-                                draftQuestion = ""
-                                onSubmitQuestion(sessionId, trimmed, askAnonymously)
-                            }
-                        }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    WireText(
-                        text = "Отправить",
-                        size = 14.sp,
-                        lineHeight = 20.sp,
-                        weight = FontWeight.Medium,
-                        color = Color.White,
-                        letterSpacing = 0.sp,
-                        softWrap = false,
-                    )
-                }
-            }
-
-            if (questions.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
-                MssDivider()
-                Spacer(Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MssFilterChip(
-                        text = "Популярные",
-                        selected = sortByPopular,
-                        onClick = { sortByPopular = true },
-                    )
-                    MssFilterChip(
-                        text = "Новые",
-                        selected = !sortByPopular,
-                        onClick = { sortByPopular = false },
-                    )
-                }
-
-                Spacer(Modifier.height(6.dp))
-
-                Column {
-                    orderedQuestions.forEachIndexed { index, q ->
-                        if (index > 0) MssDivider()
-                        SessionQuestionRow(
-                            question = q,
-                            onToggleUpvote = {
-                                questions = questions.map { item ->
-                                    if (item.id != q.id) item
-                                    else if (item.upvotedByMe) {
-                                        item.copy(
-                                            upvotedByMe = false,
-                                            upvotes = (item.upvotes - 1).coerceAtLeast(0),
-                                        )
-                                    } else {
-                                        item.copy(upvotedByMe = true, upvotes = item.upvotes + 1)
-                                    }
-                                }
-                                onToggleUpvote(sessionId, q.id)
-                            },
-                        )
-                    }
-                }
-            } else {
-                Spacer(Modifier.height(12.dp))
-                WireText(
-                    text = "Вопросов пока нет",
-                    size = 14.sp,
-                    lineHeight = 20.sp,
-                    color = MssPollTokens.onSurfaceVariant,
-                    letterSpacing = 0.sp,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Exact `poll_question_rating.xml` (`RatingView.java`):
- * Centered row of `40dp` `icon_rating` stars (`WireIcons.RatingStar`) with `20dp` default spacing
- * (dynamically shrinking gap/size when narrower), `colorSurfaceVariant` unselected -> `@color/sunflower_yellow` selected.
- */
-@Composable
-private fun MssRatingBar(
-    rating: Int,
-    maxRating: Int = 5,
-    onRatingChange: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
-    ) {
-        val defaultStar = 40.dp
-        val defaultGap = 20.dp
-        val neededWithGaps = defaultStar * maxRating + defaultGap * (maxRating - 1).coerceAtLeast(0)
-        val neededNoGaps = defaultStar * maxRating
-
-        val (starSize, starGap) = when {
-            maxWidth >= neededWithGaps -> defaultStar to defaultGap
-            maxWidth >= neededNoGaps -> {
-                val rem = maxWidth - neededNoGaps
-                val gap = if (maxRating > 1) rem / (maxRating - 1) else 0.dp
-                defaultStar to gap.coerceAtLeast(0.dp)
-            }
-            else -> (maxWidth / maxRating.coerceAtLeast(1)) to 0.dp
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(starGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for (star in 1..maxRating) {
-                MssRatingStarItem(
-                    filled = star <= rating,
-                    size = starSize,
-                    onClick = { onRatingChange(star) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MssRatingStarItem(
-    filled: Boolean,
-    size: Dp,
-    onClick: () -> Unit,
-) {
-    val tint by animateColorAsState(
-        targetValue = if (filled) MssPollTokens.sunflowerYellow else MssPollTokens.surfaceVariant,
-        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
-        label = "MssRatingStarTint",
-    )
-    val scale = remember { Animatable(1f) }
-    var initialized by remember { mutableStateOf(false) }
-
-    LaunchedEffect(filled) {
-        if (!initialized) {
-            initialized = true
-            return@LaunchedEffect
-        }
-        if (filled) {
-            scale.animateTo(
-                targetValue = 1f,
-                animationSpec = keyframes {
-                    durationMillis = MssMotion.FavoritePopMs
-                    0.82f at 45 using MssMotion.Accelerate
-                    1.20f at 135 using MssMotion.Decelerate
-                    1.0f at MssMotion.FavoritePopMs
-                },
-            )
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = WireIcons.RatingStar,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier
-                .size(size)
-                .graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
-                },
-        )
-    }
-}
-
-/**
- * Exact `res/layout/poll_question_text.xml` (`td/v.java`):
- * `colorSurfaceContainerHighest` (`#F2F3F5`), `8dp` corners, `0dp` stroke unfocused / `1.5dp` `colorOutline` focused,
- * `22sp` line height, live character counter (`0/1500`).
- */
-@Composable
-private fun MssPollTextField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    maxLength: Int = 1500,
-    minLines: Int = 5,
-    modifier: Modifier = Modifier,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val strokeColor by animateColorAsState(
-        targetValue = if (focused) MssPollTokens.outline else Color.Transparent,
-        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
-        label = "MssPollTextBorder",
-    )
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        BasicTextField(
-            value = value,
-            onValueChange = { onValueChange(it.take(maxLength)) },
-            modifier = Modifier.fillMaxWidth(),
-            textStyle = TextStyle(
-                fontFamily = AppFontFamily,
-                fontSize = 14.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Normal,
-                letterSpacing = 0.sp,
-                color = MssPollTokens.onSurface,
-            ),
-            interactionSource = interactionSource,
-            cursorBrush = SolidColor(MssPollTokens.primary),
-            decorationBox = { inner ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = (minLines * 22 + 24).dp)
-                        .clip(MssPollTokens.optionShape)
-                        .background(MssPollTokens.optionIdleBg)
-                        .then(
-                            if (strokeColor != Color.Transparent) {
-                                Modifier.border(1.5.dp, strokeColor, MssPollTokens.optionShape)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.TopStart,
-                ) {
-                    if (value.isEmpty() && placeholder.isNotBlank()) {
-                        WireText(
-                            text = placeholder,
-                            size = 14.sp,
-                            lineHeight = 22.sp,
-                            color = MssPollTokens.onSurfaceVariant,
-                            letterSpacing = 0.sp,
-                        )
-                    }
-                    inner()
-                }
-            },
-        )
-        Spacer(Modifier.height(4.dp))
-        WireText(
-            text = "${value.length}/$maxLength",
-            size = 12.sp,
-            lineHeight = 16.sp,
-            color = MssPollTokens.onSurfaceVariant,
-            letterSpacing = 0.sp,
-            textAlign = TextAlign.End,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(end = 4.dp),
-        )
-    }
-}
-
-@Composable
-private fun SessionQuestionRow(
-    question: SessionQuestionUi,
-    onToggleUpvote: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                WireText(
-                    text = if (question.isAnonymous) "Анонимно" else question.authorName,
-                    size = 13.sp,
-                    lineHeight = 17.sp,
-                    weight = FontWeight.Medium,
-                    color = MssPollTokens.onSurface,
-                    letterSpacing = 0.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                WireText(
-                    text = "· ${question.createdAtLabel}",
-                    size = 12.sp,
-                    lineHeight = 16.sp,
-                    color = MssPollTokens.onSurfaceVariant,
-                    letterSpacing = 0.sp,
-                    softWrap = false,
-                )
-                if (question.answered) {
-                    Tag(
-                        text = "Отвечено",
-                        background = MssPollTokens.tertiaryContainer,
-                        color = MssPollTokens.onTertiaryContainer,
-                    )
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            WireText(
-                text = question.text,
-                size = 14.sp,
-                lineHeight = 20.sp,
-                color = MssPollTokens.onSurface,
-                letterSpacing = 0.sp,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        val upvoteBg by animateColorAsState(
-            targetValue = if (question.upvotedByMe) MssPollTokens.primary.copy(alpha = 0.10f) else MssPollTokens.optionIdleBg,
-            animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
-            label = "MssQaUpvoteBg_${question.id}",
-        )
-        val upvoteTint by animateColorAsState(
-            targetValue = if (question.upvotedByMe) MssPollTokens.primary else MssPollTokens.onSurfaceVariant,
-            animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
-            label = "MssQaUpvoteTint_${question.id}",
-        )
-        Row(
-            modifier = Modifier
-                .clip(MssPollTokens.optionShape)
-                .background(upvoteBg)
-                .mssMenuViewPress()
-                .clickable(onClick = onToggleUpvote)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = WireIcons.Like,
-                contentDescription = "Поддержать вопрос",
-                tint = upvoteTint,
-                modifier = Modifier.size(14.dp),
-            )
-            WireText(
-                text = question.upvotes.toString(),
-                size = 13.sp,
-                lineHeight = 16.sp,
-                weight = FontWeight.Medium,
-                color = if (question.upvotedByMe) MssPollTokens.primary else MssPollTokens.onSurface,
-                letterSpacing = 0.sp,
-                softWrap = false,
-            )
-        }
-    }
-}
-
-private fun formatVotesCount(count: Int): String {
     val mod100 = count % 100
     val mod10 = count % 10
     val noun = when {

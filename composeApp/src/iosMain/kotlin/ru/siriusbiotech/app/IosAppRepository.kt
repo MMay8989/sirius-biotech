@@ -74,6 +74,7 @@ import ru.siriusbiotech.app.data.ApiException
 import ru.siriusbiotech.app.data.AppConfig
 import ru.siriusbiotech.app.data.AppRepository
 import ru.siriusbiotech.app.data.AuthCandidate
+import ru.siriusbiotech.app.data.AvailabilitySettings
 import ru.siriusbiotech.app.data.AvailabilitySlot
 import ru.siriusbiotech.app.data.BootstrapData
 import ru.siriusbiotech.app.data.ChatActivity
@@ -124,6 +125,8 @@ import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.SessionQaItem
 import ru.siriusbiotech.app.data.SessionRatingSummary
 import ru.siriusbiotech.app.data.UserProfile
+import ru.siriusbiotech.app.data.isoMoscowDate
+import ru.siriusbiotech.app.data.localizeServerStatusMessage
 import ru.siriusbiotech.app.data.localizeUserFacingError
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.resume
@@ -377,6 +380,11 @@ class IosAppRepository(
         runCatching {
             fileManager.removeItemAtPath(cacheRootPath, error = null)
         }
+        // P1-38: Always purge NSUserDefaults ETag/URL metadata alongside map_config.json so a
+        // subsequent fetch after logout/clearLocalCache never triggers 304 Not Modified without cache.
+        runCatching {
+            IosMapConfigFetcher.clearCachedMetadata()
+        }
     }
 
     private fun sha256Hex(value: String): String {
@@ -492,6 +500,8 @@ class IosAppRepository(
                 .put("text", item.text)
                 .put("reply_preview", item.replyPreview)
                 .put("reply_sender", item.replySender)
+                .put("created_at", item.createdAt)
+                .put("temp_attachment_ids", JsonArr.fromStrings(item.tempAttachmentIds))
                 .put("attachments", atts)
             if (item.replyToId != null) obj.put("reply_to_id", item.replyToId)
             arr.add(obj)
@@ -518,8 +528,10 @@ class IosAppRepository(
                     text = obj.str("text"),
                     replyToId = if (obj.isNull("reply_to_id")) null else obj.optLong("reply_to_id"),
                     attachments = attachments,
+                    tempAttachmentIds = obj.strList("temp_attachment_ids"),
                     replyPreview = obj.str("reply_preview"),
                     replySender = obj.str("reply_sender"),
+                    createdAt = obj.str("created_at"),
                 )
             }
         }.getOrDefault(emptyList())
@@ -671,6 +683,8 @@ class IosAppRepository(
                 boundBaseUrl = IosSecureSessionStore.normalizeBaseUrlForBinding(boundBaseUrl),
             ),
         )
+        // P1-71: Invalidate image cache & auth token cache after login so mounted widgets reload avatars.
+        IosRemoteBitmapCache.clear()
         saveSnapshot(user.id, SNAPSHOT_PROFILE, profileRaw)
         return user
     }
@@ -819,7 +833,11 @@ class IosAppRepository(
     override suspend fun submitRecovery(surname: String, contact: String): String = withContext(Dispatchers.IO) {
         val body = JsonObj().put("surname", surname.trim()).put("contact", contact.trim())
         val root = parseJsonObject(request("POST", "/api/v1/auth/recovery", body = body, authToken = null))
-        root.str("message").ifBlank { "Заявка отправлена" }
+        localizeServerStatusMessage(
+            raw = root.str("message"),
+            ru = true,
+            fallback = "Запрос отправлен организаторам на проверку",
+        )
     }
 
     override suspend fun requestPasswordReset(email: String): PasswordResetChallenge = withContext(Dispatchers.IO) {
@@ -904,7 +922,9 @@ class IosAppRepository(
         for (base in bases) {
             try {
                 val text = requestMultipart(base, "/api/v1/profile/avatar", bytes, mimeType, "avatar.jpg")
-                return@withContext parseAndCacheProfile(text)
+                val updated = parseAndCacheProfile(text)
+                IosRemoteBitmapCache.clear()
+                return@withContext updated
             } catch (e: ApiException) {
                 throw e
             } catch (e: Exception) {
@@ -954,32 +974,39 @@ class IosAppRepository(
         try {
             val raw = request("GET", "/api/v1/news", authToken = token())
             saveSnapshot(accountId, SNAPSHOT_NEWS, raw)
-            parseJsonItems(raw)
-                .filter { obj -> obj.str("label").let { lbl -> lbl.isBlank() || lbl in VISIBLE_CONTENT_LABELS } }
-                .map(::parsePost)
+            parsePublishedPosts(parseJsonItems(raw))
         } catch (e: ApiException) {
             if (e.code == 0) {
                 val cached = loadSnapshot(accountId, SNAPSHOT_NEWS)
                 if (!cached.isNullOrBlank()) {
                     markCacheFallback()
-                    return@withContext parseJsonItems(cached)
-                        .filter { obj -> obj.str("label").let { lbl -> lbl.isBlank() || lbl in VISIBLE_CONTENT_LABELS } }
-                        .map(::parsePost)
+                    return@withContext parsePublishedPosts(parseJsonItems(cached))
                 }
             }
             throw e
         }
     }
 
+    private fun parsePublishedPosts(rawPosts: List<JsonObj>): List<PostItem> {
+        val visible = rawPosts.filter { obj ->
+            val lbl = obj.str("label").trim().uppercase()
+            lbl.isEmpty() || lbl in VISIBLE_CONTENT_LABELS
+        }
+        return (visible.ifEmpty { rawPosts }).map(::parsePost)
+    }
+
     private fun parseBootstrap(root: JsonObj): BootstrapData {
+        // P0-11: Preserve all visible programme labels (PUBLISHED + ADAPTED2027 + ARCHIVE2026)
+        // so publishing a single PUBLISHED session never hides the 62 ADAPTED2027 sessions.
         val rawSessions = root.array("sessions").objects()
-        val publishedSessions = rawSessions.filter { it.str("label") == "PUBLISHED" }
-        val sessions = (publishedSessions.ifEmpty { rawSessions }).map(::parseSession)
+        val visibleSessions = rawSessions.filter { obj ->
+            val lbl = obj.str("label").trim().uppercase()
+            lbl.isEmpty() || lbl in VISIBLE_CONTENT_LABELS
+        }
+        val sessions = (visibleSessions.ifEmpty { rawSessions }).map(::parseSession)
 
         // Preserve exact backend chronological posts order (PUBLISHED + ARCHIVE2026 + ADAPTED2027)
-        val posts = root.array("posts").objects()
-            .filter { obj -> obj.str("label").let { lbl -> lbl.isBlank() || lbl in VISIBLE_CONTENT_LABELS } }
-            .map(::parsePost)
+        val posts = parsePublishedPosts(root.array("posts").objects())
 
         val people = root.array("people").objects()
             .filter { it.str("role") != "speaker_archive2026" && !it.optBoolean("archive", false) }
@@ -1019,13 +1046,31 @@ class IosAppRepository(
             }
             throw ApiException("Нет подключения к интернету. Проверьте соединение и попробуйте снова.", 0)
         }
-        val result = IosMapConfigFetcher.fetchMapConfig(
+        // P1-38: If no local map cache file exists, clear any lingering ETag metadata first
+        // so the server never responds 304 Not Modified without a local payload.
+        if (cached == null) {
+            IosMapConfigFetcher.clearCachedMetadata()
+        }
+        var result = IosMapConfigFetcher.fetchMapConfig(
             baseUrl = base,
             floor = targetFloor,
             cachedRevision = cached?.revision,
         )
-        if (result.notModified && cached != null) {
-            return@withContext cached
+        if (result.notModified) {
+            val usableCache = cached ?: loadCachedMapConfig()
+            if (usableCache != null) {
+                return@withContext usableCache
+            }
+            // Recover unconditionally if cache vanished between check and 304 response.
+            IosMapConfigFetcher.clearCachedMetadata()
+            result = IosMapConfigFetcher.fetchMapConfig(
+                baseUrl = base,
+                floor = targetFloor,
+                cachedRevision = null,
+            )
+            if (result.notModified) {
+                loadCachedMapConfig()?.let { return@withContext it }
+            }
         }
         result.config?.let { return@withContext it }
         if (result.statusCode == 0 && cached != null) {
@@ -1408,9 +1453,57 @@ class IosAppRepository(
         val accountId = currentAccountId()
         val key = "${SNAPSHOT_MESSAGES_PREFIX}$chatId"
         try {
-            val raw = request("GET", "/api/v1/chats/$chatId/messages?limit=100&offset=0")
-            saveSnapshot(accountId, key, raw)
-            parseJsonArray(raw).objects().map(::parseMessage)
+            // P0-12: Fetch latest messages via tail pagination (`limit=200`) and walk backwards
+            // with `before_id` cursor so messages #101+ are never truncated and `markThreadRead`
+            // receives the real latest message ID.
+            var pageSize = MESSAGES_PAGE_SIZE
+            val firstRaw = try {
+                request("GET", "/api/v1/chats/$chatId/messages?limit=$pageSize")
+            } catch (e: ApiException) {
+                if (e.code == 422 && pageSize > 100) {
+                    pageSize = 100
+                    request("GET", "/api/v1/chats/$chatId/messages?limit=$pageSize")
+                } else {
+                    throw e
+                }
+            }
+            val mergedById = LinkedHashMap<Long, JsonObj>()
+            val firstPage = parseJsonArray(firstRaw).objects()
+            firstPage.forEach { obj ->
+                val id = obj.optLong("id", 0L)
+                if (id > 0L) mergedById[id] = obj
+            }
+
+            var lastPageSize = firstPage.size
+            var pagesLoaded = 1
+            while (lastPageSize >= pageSize && pagesLoaded < MESSAGES_MAX_PAGES) {
+                val oldestId = mergedById.keys.minOrNull() ?: break
+                if (oldestId <= 1L) break
+                val olderRaw = try {
+                    request("GET", "/api/v1/chats/$chatId/messages?limit=$pageSize&before_id=$oldestId")
+                } catch (_: Exception) {
+                    break
+                }
+                val olderPage = parseJsonArray(olderRaw).objects()
+                if (olderPage.isEmpty()) break
+                var added = 0
+                olderPage.forEach { obj ->
+                    val id = obj.optLong("id", 0L)
+                    if (id > 0L && !mergedById.containsKey(id)) {
+                        mergedById[id] = obj
+                        added++
+                    }
+                }
+                if (added == 0) break
+                lastPageSize = olderPage.size
+                pagesLoaded++
+            }
+
+            val orderedObjects = mergedById.entries.sortedBy { it.key }.map { it.value }
+            val mergedArr = JsonArr()
+            orderedObjects.forEach { mergedArr.add(it) }
+            saveSnapshot(accountId, key, mergedArr.toJsonString())
+            orderedObjects.map(::parseMessage)
         } catch (e: ApiException) {
             if (e.code == 0) {
                 val cached = loadSnapshot(accountId, key)
@@ -1542,12 +1635,29 @@ class IosAppRepository(
         attachmentId: String,
         isImage: Boolean,
     ): ByteArray = withContext(Dispatchers.IO) {
-        val path = if (isImage) {
-            "/api/v1/chats/$chatId/attachments/$attachmentId"
+        val cleanAttachmentId = attachmentId.trim()
+        if (cleanAttachmentId.isEmpty()) throw ApiException("Вложение не найдено", 404)
+        // P1-39: Fall back on HTTP 404 between `/attachments/` and `/files/` so GIF/HEIC images
+        // (uploaded via `/files`) and legacy attachments always download cleanly on iOS.
+        val primary = if (isImage) {
+            "/api/v1/chats/$chatId/attachments/$cleanAttachmentId"
         } else {
-            "/api/v1/chats/$chatId/files/$attachmentId"
+            "/api/v1/chats/$chatId/files/$cleanAttachmentId"
         }
-        requestBytes(path)
+        val fallback = if (isImage) {
+            "/api/v1/chats/$chatId/files/$cleanAttachmentId"
+        } else {
+            "/api/v1/chats/$chatId/attachments/$cleanAttachmentId"
+        }
+        try {
+            requestBytes(primary)
+        } catch (e: ApiException) {
+            if (e.code == 404) {
+                requestBytes(fallback)
+            } else {
+                throw e
+            }
+        }
     }
 
     override suspend fun clearChat(chatId: String) = withContext(Dispatchers.IO) {
@@ -1613,7 +1723,9 @@ class IosAppRepository(
             for (base in bases) {
                 try {
                     val text = requestMultipart(base, "/api/v1/groups/$groupId/avatar", bytes, mimeType, "avatar.jpg")
-                    return@withContext parseGroupInfo(parseJsonObject(text))
+                    val updated = parseGroupInfo(parseJsonObject(text))
+                    IosRemoteBitmapCache.clear()
+                    return@withContext updated
                 } catch (e: ApiException) {
                     throw e
                 } catch (e: Exception) {
@@ -1683,10 +1795,22 @@ class IosAppRepository(
                 if (start.isBlank() || end.isBlank()) null else MeetingInterval(start, end)
             }
         }
+        val unavail = root.obj("unavailable_all")
+        val caps = root.obj("daily_cap")
+        fun capOf(key: String): Int? =
+            if (caps != null && caps.has(key) && !caps.isNull(key)) {
+                caps.optInt(key, -1).takeIf { it > 0 }
+            } else {
+                null
+            }
         MeetingOptions(
             busy = busy,
             selfAvailability = intervals("self"),
             peerAvailability = intervals("peer"),
+            selfUnavailableAll = unavail?.optBoolean("self", false) ?: false,
+            peerUnavailableAll = unavail?.optBoolean("peer", false) ?: false,
+            selfDailyCap = capOf("self"),
+            peerDailyCap = capOf("peer"),
         )
     }
 
@@ -1697,14 +1821,35 @@ class IosAppRepository(
         title: String,
         message: String,
         tableId: String,
+    ): Meeting = createMeeting(
+        personId = personId,
+        startsAt = startsAt,
+        location = location,
+        title = title,
+        message = message,
+        tableId = tableId,
+        customLocation = tableId.trim().equals("custom", ignoreCase = true) ||
+            tableId.trim().equals("none", ignoreCase = true),
+    )
+
+    override suspend fun createMeeting(
+        personId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String,
+        tableId: String,
+        customLocation: Boolean,
     ): Meeting = withContext(Dispatchers.IO) {
+        val cleanTableId = if (customLocation) "custom" else tableId.trim()
         val body = JsonObj()
             .put("person_id", personId)
             .put("starts_at", startsAt)
             .put("location", location)
             .put("title", title)
             .put("message", message)
-            .put("table_id", tableId.trim())
+            .put("custom_location", customLocation)
+        if (cleanTableId.isNotBlank()) body.put("table_id", cleanTableId)
         parseMeeting(parseJsonObject(request("POST", "/api/v1/meetings", body = body)))
     }
 
@@ -1715,13 +1860,34 @@ class IosAppRepository(
         title: String,
         message: String,
         tableId: String,
+    ): Meeting = counterMeeting(
+        meetingId = meetingId,
+        startsAt = startsAt,
+        location = location,
+        title = title,
+        message = message,
+        tableId = tableId,
+        customLocation = tableId.trim().equals("custom", ignoreCase = true) ||
+            tableId.trim().equals("none", ignoreCase = true),
+    )
+
+    override suspend fun counterMeeting(
+        meetingId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String,
+        tableId: String,
+        customLocation: Boolean,
     ): Meeting = withContext(Dispatchers.IO) {
+        val cleanTableId = if (customLocation) "custom" else tableId.trim()
         val body = JsonObj()
             .put("starts_at", startsAt)
             .put("location", location)
             .put("title", title)
             .put("message", message)
-            .put("table_id", tableId.trim())
+            .put("custom_location", customLocation)
+        if (cleanTableId.isNotBlank()) body.put("table_id", cleanTableId)
         parseMeeting(parseJsonObject(request("POST", "/api/v1/meetings/$meetingId/counter", body = body)))
     }
 
@@ -1731,8 +1897,8 @@ class IosAppRepository(
             val cleanTime = time.trim().take(5)
             if (cleanDate.isEmpty() || cleanTime.isEmpty()) return@withContext emptyList()
             val path = "/api/v1/meetings/tables/available?date=${percentEncode(cleanDate)}&time=${percentEncode(cleanTime)}"
-            val root = parseJsonObject(request("GET", path))
-            root.array("items").objects().mapNotNull { item ->
+            val raw = request("GET", path)
+            parseJsonItems(raw).mapNotNull { item ->
                 val tableId = item.firstStr("table_id", "tableId", "id")
                 if (tableId.isBlank()) return@mapNotNull null
                 MeetingTableSlot(
@@ -2160,6 +2326,32 @@ class IosAppRepository(
         }
     }
 
+    private fun splitPartnerTopicAndNotes(rawTopic: String): Pair<String, String> {
+        val clean = rawTopic.trim()
+        if (clean.isEmpty()) return "BD" to ""
+        val prefixMatch = Regex(
+            """^(BD|R&D|HR|GMP)\s*[:\-–—]\s*([\s\S]*)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(clean)
+        if (prefixMatch != null) {
+            val specialty = prefixMatch.groupValues[1].uppercase()
+            val notes = prefixMatch.groupValues[2].trim().take(1000)
+            return specialty to notes
+        }
+        if (clean.equals("BD", ignoreCase = true) ||
+            clean.equals("R&D", ignoreCase = true) ||
+            clean.equals("HR", ignoreCase = true) ||
+            clean.equals("GMP", ignoreCase = true)
+        ) {
+            return clean.uppercase() to ""
+        }
+        return if (clean.length <= 120) {
+            clean to ""
+        } else {
+            clean.take(120).trimEnd() to clean.take(1000)
+        }
+    }
+
     override suspend fun bookPartnerSlot(
         partnerId: String,
         date: String,
@@ -2174,10 +2366,13 @@ class IosAppRepository(
             cleanTime.length >= 8 -> "${cleanDate}T${cleanTime}+03:00"
             else -> "${cleanDate}T10:00:00+03:00"
         }
+        // P1-35: Separate specialty token (`BD`/`R&D`/`HR`/`GMP`) from free-text `notes`
+        // so `topic` stays <= 120 chars (avoiding HTTP 422) and HR/R&D routing is never skewed.
+        val (resolvedTopic, resolvedNotes) = splitPartnerTopicAndNotes(topic)
         val body = JsonObj()
             .put("slot_start", slotStart)
-            .put("topic", topic.trim().ifBlank { "BD" })
-            .put("notes", "")
+            .put("topic", resolvedTopic)
+            .put("notes", resolvedNotes)
         val root = parseJsonObject(
             request("POST", "/api/v1/partners/${percentEncode(partnerId)}/book-slot", body = body),
         )
@@ -2187,6 +2382,8 @@ class IosAppRepository(
     // ---------------------------------------------------------------------
     // Digital QR Badge, Scanner & Contacts
     // ---------------------------------------------------------------------
+
+    override suspend fun getQrToken(): QrBadgePayload = getMyQrBadge()
 
     override suspend fun getMyQrBadge(): QrBadgePayload = withContext(Dispatchers.IO) {
         val accountId = currentAccountId()
@@ -2242,34 +2439,44 @@ class IosAppRepository(
     // Meeting Availability & Dynamic Event Components
     // ---------------------------------------------------------------------
 
-    override suspend fun getMyAvailability(): List<AvailabilitySlot> = withContext(Dispatchers.IO) {
+    override suspend fun getMyAvailability(): List<AvailabilitySlot> =
+        getMyAvailabilitySettings().slots
+
+    override suspend fun updateMyAvailability(slots: List<AvailabilitySlot>): List<AvailabilitySlot> =
+        updateMyAvailabilitySettings(slots, null).slots
+
+    override suspend fun getMyAvailabilitySettings(): AvailabilitySettings = withContext(Dispatchers.IO) {
         val accountId = currentAccountId()
         try {
             val raw = request("GET", "/api/v1/meeting-availability")
             saveSnapshot(accountId, SNAPSHOT_AVAILABILITY, raw)
-            parseJsonItems(raw).mapNotNull(::parseAvailabilitySlot)
+            parseAvailabilitySettings(raw)
         } catch (e: ApiException) {
             if (e.code == 0) {
                 val cached = loadSnapshot(accountId, SNAPSHOT_AVAILABILITY)
                 if (!cached.isNullOrBlank()) {
                     markCacheFallback()
-                    return@withContext parseJsonItems(cached).mapNotNull(::parseAvailabilitySlot)
+                    return@withContext parseAvailabilitySettings(cached)
                 }
             }
             throw e
         }
     }
 
-    override suspend fun updateMyAvailability(slots: List<AvailabilitySlot>): List<AvailabilitySlot> =
-        withContext(Dispatchers.IO) {
-            val items = JsonArr()
-            slots.filter { it.available && it.start.isNotBlank() && it.end.isNotBlank() }.forEach { slot ->
-                items.add(JsonObj().put("start", slot.start.trim()).put("end", slot.end.trim()))
-            }
-            val raw = request("PUT", "/api/v1/meeting-availability", body = JsonObj().put("items", items))
-            saveSnapshot(currentAccountId(), SNAPSHOT_AVAILABILITY, raw)
-            parseJsonItems(raw).mapNotNull(::parseAvailabilitySlot)
+    override suspend fun updateMyAvailabilitySettings(
+        slots: List<AvailabilitySlot>,
+        dailyCap: Int?,
+    ): AvailabilitySettings = withContext(Dispatchers.IO) {
+        val items = JsonArr()
+        slots.filter { it.available && it.start.isNotBlank() && it.end.isNotBlank() }.forEach { slot ->
+            items.add(JsonObj().put("start", slot.start.trim()).put("end", slot.end.trim()))
         }
+        val body = JsonObj().put("items", items)
+        dailyCap?.coerceIn(1, 50)?.let { body.put("daily_cap", it) }
+        val raw = request("PUT", "/api/v1/meeting-availability", body = body)
+        saveSnapshot(currentAccountId(), SNAPSHOT_AVAILABILITY, raw)
+        parseAvailabilitySettings(raw)
+    }
 
     override suspend fun getEventComponents(): List<EventComponentFlag> = withContext(Dispatchers.IO) {
         val accountId = currentAccountId()
@@ -2560,8 +2767,29 @@ class IosAppRepository(
         throw ApiException("Не удалось скачать файл: ${localizeUserFacingError(lastError?.message, ru = true, fallback = "ошибка сети")}")
     }
 
+    private fun extractErrorDetail(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { parseJsonObject(trimmed) }.getOrNull() ?: return ""
+        val direct = parsed.firstStr("detail", "message", "error")
+        if (direct.isNotBlank()) return direct
+        for (key in listOf("detail", "message", "error")) {
+            val arr = parsed.optArray(key) ?: continue
+            for (entry in arr.values) {
+                when (entry) {
+                    is JsonObj -> {
+                        val msg = entry.firstStr("msg", "message", "detail")
+                        if (msg.isNotBlank()) return msg
+                    }
+                    is String -> if (entry.isNotBlank()) return entry.trim()
+                }
+            }
+        }
+        return ""
+    }
+
     private fun apiException(code: Int, text: String): ApiException {
-        val rawDetail = runCatching { parseJsonObject(text).firstStr("detail", "message", "error") }.getOrNull().orEmpty()
+        val rawDetail = extractErrorDetail(text)
         val detail = localizeUserFacingError(rawDetail, ru = true, fallback = "")
         return ApiException(
             code = code,
@@ -2698,16 +2926,84 @@ class IosAppRepository(
         )
     }
 
+    private fun isLikelyImageUrl(url: String): Boolean {
+        val clean = url.substringBefore('?').substringBefore('#').lowercase()
+        return clean.endsWith(".jpg") ||
+            clean.endsWith(".jpeg") ||
+            clean.endsWith(".png") ||
+            clean.endsWith(".webp") ||
+            clean.endsWith(".gif")
+    }
+
     private fun parsePost(obj: JsonObj): PostItem {
-        val summary = obj.str("summary").ifBlank { obj.str("description") }
-        val body = obj.str("body").ifBlank { summary }
+        val rawSummary = obj.str("summary").trim()
+        val rawDescription = obj.str("description").trim()
+        val rawBody = obj.str("body").trim()
+        val sourceText = rawBody.ifBlank { rawDescription }.ifBlank { rawSummary }
+        val textParagraphs = sourceText
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .split("\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        // P1-53: Keep `summary` as a single lead paragraph so NewsScreens.parsePostContent()
+        // never duplicates multi-paragraph admin news in PostDetailScreen or expanded feed cards.
+        val summary = when {
+            rawSummary.isNotBlank() && !rawSummary.contains('\n') -> rawSummary
+            rawSummary.isNotBlank() && rawBody.isNotBlank() && rawBody != rawSummary ->
+                rawSummary.replace(Regex("\\s*\\n+\\s*"), " ").trim()
+            rawSummary.isNotBlank() ->
+                rawSummary.replace("\r\n", "\n").replace('\r', '\n').split("\n")
+                    .map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            else -> textParagraphs.firstOrNull().orEmpty()
+        }
+
+        val bodyLines = mutableListOf<String>()
+        if (textParagraphs.isNotEmpty()) {
+            bodyLines += textParagraphs
+        } else if (summary.isNotBlank()) {
+            bodyLines += summary
+        }
+
+        // P1-52: Preserve backend `image_url` / `url` so NewsScreens renders cover images and link previews.
+        val existingText = (listOf(summary) + bodyLines).joinToString("\n")
+        val rawImageUrl = obj.firstStr("image_url", "imageURL", "cover_url", "coverUrl").trim()
+        val resolvedImageUrl = if (rawImageUrl.isNotEmpty()) absoluteMedia(rawImageUrl).trim() else ""
+        val rawLinkUrl = obj.firstStr("url", "source_url", "sourceURL").trim()
+        val resolvedLinkUrl = when {
+            rawLinkUrl.startsWith("http://") || rawLinkUrl.startsWith("https://") -> rawLinkUrl
+            rawLinkUrl.startsWith("/") -> absoluteMedia(rawLinkUrl).trim()
+            else -> ""
+        }
+
+        val hasHttpImage = resolvedImageUrl.startsWith("http://") || resolvedImageUrl.startsWith("https://")
+        val linkIsImage = resolvedLinkUrl.isNotEmpty() && isLikelyImageUrl(resolvedLinkUrl)
+        // Emit external webpage link BEFORE Markdown cover image so BareUrlRegex always binds
+        // link preview to the article URL even when cover URL lacks a file extension.
+        if (resolvedLinkUrl.isNotEmpty() && !linkIsImage &&
+            !resolvedLinkUrl.equals(resolvedImageUrl, ignoreCase = true) &&
+            resolvedLinkUrl !in existingText
+        ) {
+            bodyLines += resolvedLinkUrl
+        }
+        if (hasHttpImage && resolvedImageUrl !in existingText) {
+            bodyLines += "![]($resolvedImageUrl)"
+        } else if (linkIsImage && resolvedLinkUrl !in existingText) {
+            bodyLines += "![]($resolvedLinkUrl)"
+        }
+
+        val publishedAt = obj.str("published_at")
+        val resolvedDate = obj.str("date").ifBlank {
+            if (publishedAt.isNotBlank()) isoMoscowDate(publishedAt) else ""
+        }
         return PostItem(
             id = obj.str("id"),
             title = obj.str("title"),
             category = obj.str("category").ifBlank { obj.str("rubric") },
-            date = obj.str("date").ifBlank { obj.str("published_at").take(10) },
+            date = resolvedDate,
             summary = summary,
-            body = body,
+            body = bodyLines.joinToString("\n"),
             tag = obj.str("tag"),
         )
     }
@@ -2726,6 +3022,7 @@ class IosAppRepository(
         memberCount = obj.optInt("member_count", 0),
         lastSenderName = obj.str("last_sender_name"),
         online = obj.optBoolean("online", false),
+        readOnly = obj.optBoolean("read_only", obj.optBoolean("readOnly", false)),
     )
 
     private fun parseGroupInfo(obj: JsonObj): GroupInfo {
@@ -2823,10 +3120,10 @@ class IosAppRepository(
         location = obj.str("location"),
         title = obj.str("title"),
         status = obj.str("status"),
-        reason = obj.str("reason"),
+        reason = obj.firstStr("reason", "cancel_reason", "cancelReason"),
         message = obj.str("message"),
         tableId = obj.firstStr("table_id", "tableId"),
-        cancelReason = obj.firstStr("cancel_reason", "cancelReason"),
+        cancelReason = obj.firstStr("cancel_reason", "cancelReason", "reason"),
     )
 
     private fun normalizeRecsysPersona(raw: String): String? = when (raw.trim().lowercase()) {
@@ -3173,6 +3470,16 @@ class IosAppRepository(
         val tags = obj.strList("tags", "domain_tags").ifEmpty {
             (obj.strList("modalities") + obj.strList("therapeutic_areas")).distinct()
         }
+        val rawLabel = obj.str("label").trim().uppercase()
+        val partnerKind = obj.firstStr("partner_kind", "partnerKind")
+            .ifBlank { if (rawLabel == "ARCHIVE2026") "media_archive" else "" }
+        val inferredExhibitor = !partnerKind.equals("media_archive", ignoreCase = true) &&
+            rawLabel != "ARCHIVE2026"
+        val isExhibitor = when {
+            obj.has("is_exhibitor") && !obj.isNull("is_exhibitor") -> obj.optBoolean("is_exhibitor", inferredExhibitor)
+            obj.has("isExhibitor") && !obj.isNull("isExhibitor") -> obj.optBoolean("isExhibitor", inferredExhibitor)
+            else -> inferredExhibitor
+        }
         return PartnerBoothItem(
             id = obj.str("id"),
             name = obj.firstStr("name", "title", "canonical_name"),
@@ -3192,6 +3499,8 @@ class IosAppRepository(
             bookmarked = obj.optBoolean("bookmarked", false),
             bookingEnabled = obj.optBoolean("booking_enabled", obj.optBoolean("bookingEnabled", reps.isNotEmpty())),
             availableSlots = obj.strList("available_slots", "availableSlots"),
+            isExhibitor = isExhibitor,
+            partnerKind = partnerKind,
         )
     }
 
@@ -3199,6 +3508,14 @@ class IosAppRepository(
         val direct = root.obj("meeting")
         if (direct != null) return parseMeeting(direct)
         val rep = root.obj("assigned_rep")
+        val rawId = root.str("id")
+        // P1-35: Booth slot bookings live in `partner_slot_bookings` (`psb_*`), NOT `/api/v1/meetings`.
+        // Return an empty `id` so AppState records `bookedPartnerSlots` without injecting a phantom
+        // `psb_*` Meeting that 404s on cancel/reschedule and vanishes on refresh.
+        val isBoothSlotBooking = rawId.startsWith("psb_", ignoreCase = true) ||
+            rep != null ||
+            root.str("partner_id").isNotBlank() ||
+            root.str("slot_start").isNotBlank()
         val boothNum = root.scalarStr("booth_number")
         val partnerName = root.str("partner_name")
         val location = buildString {
@@ -3210,7 +3527,7 @@ class IosAppRepository(
         }.ifBlank { root.str("location") }
         val repNote = rep?.str("name").orEmpty().takeIf { it.isNotBlank() }?.let { "Представитель: $it" }.orEmpty()
         return Meeting(
-            id = root.str("id"),
+            id = if (isBoothSlotBooking) "" else rawId,
             ownerId = root.firstStr("person_id", "owner_id"),
             personId = rep?.str("id").orEmpty().ifBlank { root.firstStr("partner_id").ifBlank { fallbackPartnerId } },
             startsAt = root.firstStr("slot_start", "starts_at"),
@@ -3289,9 +3606,38 @@ class IosAppRepository(
         return AvailabilitySlot(
             start = start,
             end = end,
-            date = obj.str("date").ifBlank { start.take(10) },
+            date = obj.str("date").ifBlank { isoMoscowDate(start) },
             available = obj.optBoolean("available", true),
             label = obj.str("label"),
+        )
+    }
+
+    private fun parseAvailabilitySettings(raw: String): AvailabilitySettings {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return AvailabilitySettings()
+        if (trimmed.startsWith("[")) {
+            val slots = parseJsonItems(trimmed).mapNotNull(::parseAvailabilitySlot)
+            return AvailabilitySettings(
+                slots = slots.filter { it.available },
+                dailyCap = null,
+                unavailableAll = slots.isNotEmpty() && slots.none { it.available },
+            )
+        }
+        val root = parseJsonObject(trimmed)
+        val slots = parseJsonItems(trimmed).mapNotNull(::parseAvailabilitySlot)
+        val dailyCap = when {
+            root.has("daily_cap") && !root.isNull("daily_cap") -> root.optInt("daily_cap", -1).takeIf { it in 1..50 }
+            root.has("dailyCap") && !root.isNull("dailyCap") -> root.optInt("dailyCap", -1).takeIf { it in 1..50 }
+            else -> null
+        }
+        val explicitUnavailable = root.optBoolean(
+            "unavailable_all",
+            root.optBoolean("unavailableAll", false),
+        )
+        return AvailabilitySettings(
+            slots = slots.filter { it.available },
+            dailyCap = dailyCap,
+            unavailableAll = explicitUnavailable || (slots.isNotEmpty() && slots.none { it.available }),
         )
     }
 
@@ -3318,6 +3664,8 @@ class IosAppRepository(
         private const val INFO_PLIST_API_BASE_URL = "SBS_API_BASE_URL"
         private const val LOGOUT_TIMEOUT_SECONDS = 3.0
         private const val ANONYMOUS_ACCOUNT_ID = "_anonymous_"
+        private const val MESSAGES_PAGE_SIZE = 200
+        private const val MESSAGES_MAX_PAGES = 5
 
         private const val KEY_BASE_URL = "sbs_base_url"
         private const val KEY_LAST_SYNC = "sbs_last_sync_at"

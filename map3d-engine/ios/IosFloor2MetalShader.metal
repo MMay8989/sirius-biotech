@@ -180,8 +180,9 @@ vertex ArchVertexOut archWallVertex(
     constant FrameUniforms& frame [[buffer(1)]]
 ) {
     float extrudeK = frame.sunDirAndExtrudeK.w;
-    // Keep negative plinth/escalator cutaway depths smoothly morphed alongside positive walls
-    float3 p = float3(in.pos.xy, in.pos.z * extrudeK);
+    // Preserve monotonic depth stratification in 2D (extrudeK == 0) so coplanar layers never Z-fight
+    float zScale = mix(0.01f, 1.0f, extrudeK);
+    float3 p = float3(in.pos.xy, in.pos.z * zScale);
 
     ArchVertexOut out;
     out.clipPos = frame.viewProj * float4(p, 1.0f);
@@ -230,7 +231,8 @@ vertex ArchVertexOut floorSlabVertex(
     constant FrameUniforms& frame [[buffer(1)]]
 ) {
     float extrudeK = frame.sunDirAndExtrudeK.w;
-    float3 p = float3(in.pos.xy, in.pos.z * extrudeK);
+    float zScale = mix(0.01f, 1.0f, extrudeK);
+    float3 p = float3(in.pos.xy, in.pos.z * zScale);
 
     ArchVertexOut out;
     out.clipPos = frame.viewProj * float4(p, 1.0f);
@@ -291,7 +293,8 @@ vertex ArchVertexOut glassHallVertex(
     constant FrameUniforms& frame [[buffer(1)]]
 ) {
     float extrudeK = frame.sunDirAndExtrudeK.w;
-    float3 p = float3(in.pos.xy, in.pos.z * extrudeK);
+    float zScale = mix(0.01f, 1.0f, extrudeK);
+    float3 p = float3(in.pos.xy, in.pos.z * zScale);
 
     ArchVertexOut out;
     out.clipPos = frame.viewProj * float4(p, 1.0f);
@@ -338,7 +341,7 @@ fragment float4 glassHallFragment(
 
     float ceilingAlpha = mat.params.w; // 0.18 normal, 0.08 Atom oculus, 0.03 X-ray reveal
     float outAlpha = mix(glassAlpha, ceilingAlpha, isRoof) * in.color.a;
-    outAlpha *= mix(1.0f, 1.0f, extrudeK);
+    outAlpha *= extrudeK;
 
     outAlpha *= photoZoneAlphaFactor(
         in.worldPos.xy,
@@ -360,7 +363,8 @@ vertex RibbonVertexOut escalatorBeltVertex(
     constant FrameUniforms& frame [[buffer(1)]]
 ) {
     float extrudeK = frame.sunDirAndExtrudeK.w;
-    float3 p = float3(in.pos.xy, in.pos.z * extrudeK);
+    float zScale = mix(0.01f, 1.0f, extrudeK);
+    float3 p = float3(in.pos.xy, in.pos.z * zScale);
     RibbonVertexOut out;
     out.clipPos = frame.viewProj * float4(p, 1.0f);
     out.worldPos = p;
@@ -404,8 +408,8 @@ vertex RibbonVertexOut routeRibbonVertex(
     constant FrameUniforms& frame [[buffer(1)]]
 ) {
     float extrudeK = frame.sunDirAndExtrudeK.w;
-    // Keep route cleanly above floor (0.04 m in 2D, full 0.35..0.41 m in 3D)
-    float zLift = mix(min(in.pos.z, 0.05f), in.pos.z, extrudeK);
+    // Preserve route stratum ordering (shadow < passed < alt < halo < active) matching GLES3
+    float zLift = in.pos.z * max(0.15f, extrudeK);
     float3 p = float3(in.pos.xy, zLift);
     RibbonVertexOut out;
     out.clipPos = frame.viewProj * float4(p, 1.0f);
@@ -469,7 +473,8 @@ vertex HazardVertexOut closureBarrierVertex(
     constant FrameUniforms& frame [[buffer(1)]]
 ) {
     float extrudeK = frame.sunDirAndExtrudeK.w;
-    float zVal = (in.kind > 1.5f) ? in.pos.z : (in.pos.z * extrudeK);
+    // Match GLES3 VS_HAZARD: preserve 2D depth separation without collapsing barriers to z = 0
+    float zVal = in.pos.z * max(0.05f, extrudeK);
     float3 p = float3(in.pos.xy, zVal);
 
     HazardVertexOut out;
@@ -534,7 +539,7 @@ vertex RibbonVertexOut pinRippleVertex(
     float3 p = float3(
         pin.anchorAndRadius.x + in.uv.x * radius,
         pin.anchorAndRadius.y + in.uv.y * radius,
-        0.04f
+        0.045f
     );
     RibbonVertexOut out;
     out.clipPos = frame.viewProj * float4(p, 1.0f);

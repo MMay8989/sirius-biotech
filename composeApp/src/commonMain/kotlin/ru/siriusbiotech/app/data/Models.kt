@@ -108,6 +108,7 @@ data class UserProfile(
     val initials: String get() = initialsOf(name)
     val firstName: String get() = givenName.ifBlank { firstNameOf(name) }
     val subtitle: String get() = listOf(position, company).filter { it.isNotBlank() }.joinToString(", ")
+    fun normalizedInterests(ru: Boolean = true): List<String> = normalizeInterestTags(interests, ru = ru)
 }
 
 data class AuthCandidate(
@@ -244,7 +245,8 @@ data class Person(
     val subtitle: String get() = listOf(position, company).filter { it.isNotBlank() }.joinToString(", ")
     val firstName: String get() = firstNameOf(name)
     val categoryLabel: String get() = category.ifBlank { personCategory(id) }
-    val interestList: List<String> get() = interests.ifEmpty { personInterests(id) }
+    val interestList: List<String> get() = localizedInterests(ru = true)
+    fun localizedInterests(ru: Boolean = true): List<String> = normalizeInterestTags(interests.ifEmpty { personInterests(id) }, ru = ru)
 }
 
 data class SessionInfo(
@@ -297,6 +299,7 @@ data class PendingOutgoing(
     val tempAttachmentIds: List<String> = emptyList(),
     val replyPreview: String = "",
     val replySender: String = "",
+    val createdAt: String = "",
 )
 
 data class ChatSummary(
@@ -313,9 +316,12 @@ data class ChatSummary(
     val memberCount: Int = 0,
     val lastSenderName: String = "",
     val online: Boolean = false,
+    val readOnly: Boolean = false,
 ) {
     val initials: String get() = initialsOf(title)
     val isGroup: Boolean get() = kind == "group"
+    val updatedMoscowDate: String get() = isoMoscowDate(updatedAt)
+    val updatedMoscowClock: String get() = isoMoscowClock(updatedAt)
     val lastMessagePreview: String
         get() = if (isGroup && lastSenderName.isNotBlank() && lastMessage.isNotBlank()) "$lastSenderName: $lastMessage" else lastMessage
 }
@@ -361,6 +367,7 @@ data class ChatMessage(
     val readBy: List<ChatReader> = emptyList(),
     val kind: String = "message",
 ) {
+    val moscowDate: String get() = isoMoscowDate(createdAt)
     val timeLabel: String
         get() = isoMoscowClock(createdAt).ifBlank { currentMoscowClock() }
 }
@@ -501,6 +508,10 @@ data class MeetingOptions(
     val busy: List<MeetingBusy> = emptyList(),
     val selfAvailability: List<MeetingInterval> = emptyList(),
     val peerAvailability: List<MeetingInterval> = emptyList(),
+    val selfUnavailableAll: Boolean = false,
+    val peerUnavailableAll: Boolean = false,
+    val selfDailyCap: Int? = null,
+    val peerDailyCap: Int? = null,
 )
 
 data class FavoriteRef(val kind: String, val itemId: String)
@@ -749,6 +760,9 @@ data class PollItem(
         get() = !myOptionId.isNullOrBlank() || myOptionIds.isNotEmpty() || status == "completed"
 }
 
+const val SESSION_RATING_COMMENT_MAX_LENGTH = 1000
+const val SESSION_QA_MAX_LENGTH = 500
+
 data class SessionQaItem(
     val id: String,
     val sessionId: String,
@@ -767,6 +781,14 @@ data class SessionQaItem(
 ) {
     val displayAuthor: String
         get() = if (anonymous) "Анонимный участник" else authorName.ifBlank { "Участник" }
+    val hasAnswer: Boolean
+        get() = answer.isNotBlank()
+    val isAnswered: Boolean
+        get() = answer.isNotBlank() || status.equals("answered", ignoreCase = true)
+    val createdMoscowDate: String
+        get() = isoMoscowDate(createdAt)
+    val createdMoscowClock: String
+        get() = isoMoscowClock(createdAt)
 }
 
 data class SessionRatingSummary(
@@ -810,8 +832,14 @@ data class PartnerBoothItem(
     val bookmarked: Boolean = false,
     val bookingEnabled: Boolean = false,
     val availableSlots: List<String> = emptyList(),
+    val isExhibitor: Boolean = true,
+    val partnerKind: String = "",
 ) {
     val initials: String get() = initialsOf(name)
+    val hasBoothAssignment: Boolean
+        get() = isExhibitor &&
+            !partnerKind.equals("media_archive", ignoreCase = true) &&
+            (boothNumber.any { it.isDigit() } || mapZoneId.trim().startsWith("stand-", ignoreCase = true))
 }
 
 data class QrBadgePayload(
@@ -860,6 +888,8 @@ data class QrContactItem(
 ) {
     val initials: String get() = initialsOf(name)
     val subtitle: String get() = listOf(position, company).filter { it.isNotBlank() }.joinToString(", ")
+    val scannedMoscowDate: String get() = isoMoscowDate(scannedAt)
+    val scannedMoscowClock: String get() = isoMoscowClock(scannedAt)
 }
 
 data class AvailabilitySlot(
@@ -874,6 +904,12 @@ data class AvailabilitySlot(
     val timeRange: String
         get() = if (startClock.isNotBlank() && endClock.isNotBlank()) "$startClock–$endClock" else ""
 }
+
+data class AvailabilitySettings(
+    val slots: List<AvailabilitySlot> = emptyList(),
+    val dailyCap: Int? = null,
+    val unavailableAll: Boolean = false,
+)
 
 data class EventComponentFlag(
     val id: String,

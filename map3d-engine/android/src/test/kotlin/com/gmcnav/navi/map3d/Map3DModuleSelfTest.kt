@@ -60,7 +60,46 @@ object Map3DModuleSelfTest {
         check(st.boothCount == 23) { "Expected 23 exhibition booths (9..31), got ${st.boothCount}" }
         check(st.escalatorCount == 3) { "Expected 3 twin-bank escalators, got ${st.escalatorCount}" }
         check(st.carvedPortalCount == 9) { "Expected 9 carved NW portals, got ${st.carvedPortalCount}" }
-        println("G3 PASS: Shell plinth z=-0.02 m, 5 islands (3.6 m), 12 halls (4.2 m), 23 booths (2.8 m), 3 escalators, 9 portals")
+
+        // P1-78 Regression: verify corridorSlab & outerPlinth cleanly cut out all 3 escalator shafts!
+        check(scene.corridorSlab.triangleCount > 220) {
+            "Expected OBB-cut corridorSlab to exceed 220 raw tris, got ${scene.corridorSlab.triangleCount}"
+        }
+        val escShaftProbes = listOf(
+            floatArrayOf(-56.25f, 9.46f),   // Вход № 1 recessed ramp interior
+            floatArrayOf(67.83f, 28.68f),   // Вход № 2 recessed ramp interior
+            floatArrayOf(-68.05f, 121.85f), // Постерная сессия recessed ramp interior
+        )
+        fun countLayerTrisContaining(layer: MeshLayer, px: Float, py: Float): Int {
+            val vb = layer.vertices
+            val ib = layer.indices
+            var hits = 0
+            for (t in 0 until layer.triangleCount) {
+                val i0 = ib.get(t * 3) * MeshLayer.FLOATS_PER_VERTEX
+                val i1 = ib.get(t * 3 + 1) * MeshLayer.FLOATS_PER_VERTEX
+                val i2 = ib.get(t * 3 + 2) * MeshLayer.FLOATS_PER_VERTEX
+                val nz = vb.get(i0 + 5)
+                if (nz < 0.85f) continue // horizontal top cap triangles only
+                val ax = vb.get(i0); val ay = vb.get(i0 + 1)
+                val bx = vb.get(i1); val by = vb.get(i1 + 1)
+                val cx = vb.get(i2); val cy = vb.get(i2 + 1)
+                val d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by)
+                val d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy)
+                val d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay)
+                val hasNeg = (d1 < -1e-4f) || (d2 < -1e-4f) || (d3 < -1e-4f)
+                val hasPos = (d1 > 1e-4f) || (d2 > 1e-4f) || (d3 > 1e-4f)
+                if (!(hasNeg && hasPos)) hits++
+            }
+            return hits
+        }
+        for ((idx, probe) in escShaftProbes.withIndex()) {
+            val slabHits = countLayerTrisContaining(scene.corridorSlab, probe[0], probe[1])
+            val plinthHits = countLayerTrisContaining(scene.outerPlinth, probe[0], probe[1])
+            check(slabHits == 0 && plinthHits == 0) {
+                "P1-78 FAIL: escalator #$idx shaft covered by slabHits=$slabHits plinthHits=$plinthHits"
+            }
+        }
+        println("G3 PASS: Shell plinth z=-0.02 m, 5 islands (3.6 m), 12 halls (4.2 m), 23 booths (2.8 m), 3 cutaway escalators, 9 portals")
 
         // G4: 2D <-> 3D Pixel Parity at pitch = 0° across all 51 POIs (< 0.5 px error!)
         val cam = Camera3DController()
@@ -83,7 +122,30 @@ object Map3DModuleSelfTest {
             if (err > maxPxErr) maxPxErr = err
         }
         check(maxPxErr < 0.05) { "2D/3D pixel parity error too high: $maxPxErr px" }
-        println("G4 PASS: 2D<->3D pixel parity across all ${places.pois.size} POIs: maxErr = %.5f px".format(maxPxErr))
+        // P1-77 Regression: verify strict monotonic 2D NDC-Z separation (> 15 24-bit depth ULPs) at extrudeK == 0
+        fun ndcZ2D(worldZ: Float): Float {
+            val m = cam.viewProjMat
+            val cz = m[2] * cam.cx + m[6] * cam.cy + m[10] * worldZ + m[14]
+            val cw = m[3] * cam.cx + m[7] * cam.cy + m[11] * worldZ + m[15]
+            return cz / cw
+        }
+        val strataZ = floatArrayOf(
+            -0.02f * 0.01f, // outerPlinth
+            0.00f * 0.01f,  // corridorSlab
+            0.015f * 0.01f, // floorAccents
+            3.80f * 0.01f,  // walls
+            4.20f * 0.01f,  // halls
+            0.35f * 0.15f,  // routeActive
+        )
+        val ulp24Ndc = 2.0f / (1 shl 24)
+        for (i in 0 until strataZ.size - 1) {
+            val zLo = ndcZ2D(strataZ[i])
+            val zHi = ndcZ2D(strataZ[i + 1])
+            check(zHi < zLo - 15f * ulp24Ndc) {
+                "P1-77 FAIL: 2D depth strata $i ($zLo) vs ${i + 1} ($zHi) too close (ULPs=${(zLo - zHi) / ulp24Ndc})"
+            }
+        }
+        println("G4 PASS: 2D<->3D pixel parity across all ${places.pois.size} POIs: maxErr = %.5f px (2D depth strata verified)".format(maxPxErr))
 
         // G5: Raycast round-trip across pitch in [0°, 62°] & smooth 2D <-> 3D spring convergence
         var maxRayErr = 0.0

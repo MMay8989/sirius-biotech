@@ -98,6 +98,8 @@ import ru.siriusbiotech.app.data.addMinutesToClock
 import ru.siriusbiotech.app.data.bookingSlotEnabled
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.data.formatDayMonthYear
+import ru.siriusbiotech.app.data.isoMoscowClock
+import ru.siriusbiotech.app.data.isoMoscowDate
 import ru.siriusbiotech.app.data.meetingSlotIso
 import ru.siriusbiotech.app.data.slotAllowedByAvailability
 import ru.siriusbiotech.app.data.slotIsBusy
@@ -1195,6 +1197,24 @@ fun MssMeetingsListContent(
         }
     }
 
+    LaunchedEffect(state.meetings, me) {
+        if (!state.isGuest && me.isNotBlank()) {
+            val peerIds = state.meetings
+                .mapNotNull { m ->
+                    when {
+                        m.ownerId == me -> m.personId
+                        m.personId == me -> m.ownerId
+                        else -> null
+                    }
+                }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (peerIds.isNotEmpty()) {
+                state.refreshPresence(peerIds)
+            }
+        }
+    }
+
     val listState = rememberLazyListState()
     val isScrolled by remember {
         derivedStateOf {
@@ -1309,11 +1329,13 @@ fun MssMeetingsListContent(
                     itemsIndexed(items, key = { _, item -> item.id }) { index, meeting ->
                         val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
                         val peer = peopleById[otherId]
+                        val peerOnline = otherId.isNotBlank() && state.presence[otherId]?.online == true
                         val isConfirmed = bucket == MssMeetingStatusBucket.Confirmed
                         val isUnseen = bucket == MssMeetingStatusBucket.NeedConfirmation
                         MssMeetingListRow(
                             meeting = meeting,
                             peer = peer,
+                            online = peerOnline,
                             bucket = bucket,
                             unseen = isUnseen,
                             ru = ru,
@@ -1391,6 +1413,7 @@ private fun MssMeetingsSectionHeader(title: String) {
 private fun MssMeetingListRow(
     meeting: Meeting,
     peer: Person?,
+    online: Boolean,
     bucket: MssMeetingStatusBucket,
     unseen: Boolean,
     ru: Boolean,
@@ -1421,7 +1444,7 @@ private fun MssMeetingListRow(
                 url = peer?.avatarUrl,
                 name = peerName,
                 size = 56.dp,
-                online = if (peer != null) true else null,
+                online = if (online) true else null,
             )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -1785,6 +1808,52 @@ data class MssTimeSlotEntry(
     val conflictPerson: Person? = null,
 )
 
+private fun excludeMeetingSlotFromOptions(
+    options: MeetingOptions?,
+    meeting: Meeting?,
+): MeetingOptions? {
+    if (options == null || meeting == null) return options
+    val targetDate = meeting.moscowDate
+    val targetClock = meeting.startClock
+    if (targetDate.length != 10 || targetClock.length != 5) return options
+    // P1-59: Remove at most one busy entry matching the countered meeting's own slot so
+    // changing only the location at the same time is allowed, while real second conflicts stay blocked.
+    var removed = false
+    val filteredBusy = options.busy.filter { busy ->
+        if (!removed && isoMoscowDate(busy.start) == targetDate && isoMoscowClock(busy.start) == targetClock) {
+            removed = true
+            false
+        } else {
+            true
+        }
+    }
+    return if (removed) options.copy(busy = filteredBusy) else options
+}
+
+private fun slotConflictMessage(status: MssSlotStatus, ru: Boolean): String = when (status) {
+    MssSlotStatus.ScheduledByUser -> if (ru) {
+        "На это время у вас уже назначена встреча. Выберите другое доступное время."
+    } else {
+        "You already have a meeting scheduled at this time. Choose another available time."
+    }
+    MssSlotStatus.ScheduledByAttendee -> if (ru) {
+        "Это время уже занято другой встречей. Выберите другое доступное время."
+    } else {
+        "This time is already taken by another meeting. Please select another available time."
+    }
+    MssSlotStatus.UnavailableByUser -> if (ru) {
+        "Вы отметили это время как недоступное. Измените «Время для встреч» или выберите другой слот."
+    } else {
+        "You marked this time as unavailable. Update your availability or choose another slot."
+    }
+    MssSlotStatus.UnavailableByAttendee -> if (ru) {
+        "Участник недоступен для встреч в это время. Выберите другой доступный слот."
+    } else {
+        "This participant is unavailable at this time. Please choose another available slot."
+    }
+    else -> ""
+}
+
 private fun evaluateSlotEntriesForDate(
     state: AppState,
     date: String,
@@ -1793,6 +1862,8 @@ private fun evaluateSlotEntriesForDate(
 ): List<MssTimeSlotEntry> {
     val me = state.profile?.id.orEmpty()
     val peopleById = state.people.associateBy { it.id }
+    val excludedMeeting = excludeMeetingId?.let { id -> state.meetings.firstOrNull { it.id == id } }
+    val effectiveOptions = excludeMeetingSlotFromOptions(options, excludedMeeting)
 
     return BOOKING_TIME_SLOTS.map { slotRange ->
         val startClock = slotRange.substringBefore('–')
@@ -1800,23 +1871,41 @@ private fun evaluateSlotEntriesForDate(
             m.id != excludeMeetingId &&
                 m.status in setOf("accepted", "confirmed") &&
                 (m.ownerId == me || m.personId == me) &&
-                m.startsAt.take(10) == date &&
+                m.moscowDate == date &&
                 m.startClock == startClock
         }
         val selfBusy = existingMeeting != null
-        val apiBusy = slotIsBusy(date, slotRange, options)
-        val selfAvailable = options == null ||
-            options.selfAvailability.isEmpty() ||
-            slotAllowedByAvailability(date, slotRange, options.copy(peerAvailability = emptyList()))
-        val peerAvailable = options == null ||
-            options.peerAvailability.isEmpty() ||
-            slotAllowedByAvailability(date, slotRange, options.copy(selfAvailability = emptyList()))
+        val apiBusy = slotIsBusy(date, slotRange, effectiveOptions)
+        val selfAvailable = effectiveOptions == null || (
+            !effectiveOptions.selfUnavailableAll && (
+                effectiveOptions.selfAvailability.isEmpty() ||
+                    slotAllowedByAvailability(
+                        date,
+                        slotRange,
+                        effectiveOptions.copy(peerAvailability = emptyList(), peerUnavailableAll = false),
+                    )
+                )
+            )
+        val peerAvailable = effectiveOptions == null || (
+            !effectiveOptions.peerUnavailableAll && (
+                effectiveOptions.peerAvailability.isEmpty() ||
+                    slotAllowedByAvailability(
+                        date,
+                        slotRange,
+                        effectiveOptions.copy(selfAvailability = emptyList(), selfUnavailableAll = false),
+                    )
+                )
+            )
+        val isCurrentMeetingSlot = excludedMeeting != null &&
+            excludedMeeting.moscowDate == date &&
+            excludedMeeting.startClock == startClock
 
         val status = when {
             selfBusy -> MssSlotStatus.ScheduledByUser
             apiBusy -> MssSlotStatus.ScheduledByAttendee
             !selfAvailable -> MssSlotStatus.UnavailableByUser
             !peerAvailable -> MssSlotStatus.UnavailableByAttendee
+            isCurrentMeetingSlot -> MssSlotStatus.AvailableCurrentMeeting
             else -> MssSlotStatus.Available
         }
         val conflictPeer = existingMeeting?.let { m ->
@@ -2010,11 +2099,15 @@ fun MssDateSelectionSheet(
     val allEntries = remember(state.meetings, activeDate, options, excludeMeetingId) {
         evaluateSlotEntriesForDate(state, activeDate, options, excludeMeetingId)
     }
-    val hasUnavailableSlots = remember(allEntries) { allEntries.any { it.status != MssSlotStatus.Available } }
-    val hasAvailableSlots = remember(allEntries) { allEntries.any { it.status == MssSlotStatus.Available } }
+    val hasUnavailableSlots = remember(allEntries) {
+        allEntries.any { it.status != MssSlotStatus.Available && it.status != MssSlotStatus.AvailableCurrentMeeting }
+    }
+    val hasAvailableSlots = remember(allEntries) {
+        allEntries.any { it.status == MssSlotStatus.Available || it.status == MssSlotStatus.AvailableCurrentMeeting }
+    }
     val visibleEntries = remember(allEntries, showUnavailable, hasAvailableSlots) {
         if (!showUnavailable && hasAvailableSlots) {
-            allEntries.filter { it.status == MssSlotStatus.Available }
+            allEntries.filter { it.status == MssSlotStatus.Available || it.status == MssSlotStatus.AvailableCurrentMeeting }
         } else {
             allEntries
         }
@@ -2030,17 +2123,18 @@ fun MssDateSelectionSheet(
 
     val currentEntry = visibleEntries.getOrNull(draftVisibleTimeIndex.coerceIn(0, (visibleEntries.size - 1).coerceAtLeast(0)))
     val status = currentEntry?.status ?: MssSlotStatus.Available
-    val isHardConflict = status == MssSlotStatus.ScheduledByUser || status == MssSlotStatus.ScheduledByAttendee
+    // P1-60: Backend rejects slots outside availability with 409; keep picker consistent with form & server.
+    val isHardConflict = status != MssSlotStatus.Available && status != MssSlotStatus.AvailableCurrentMeeting
     val hintText = when (status) {
         MssSlotStatus.UnavailableByUser -> if (ru) {
-            "Вы отметили это время как недоступное, но оно доступно у другого участника, и вы можете предложить его."
+            "Вы отметили это время как недоступное. Измените расписание доступности или выберите другое время."
         } else {
-            "You have marked this time as unavailable, but it is available for the other participant. You can suggest this time."
+            "You marked this time as unavailable. Update your availability schedule or choose another time."
         }
         MssSlotStatus.UnavailableByAttendee -> if (ru) {
-            "Участник отметил это время как недоступное, но вы можете предложить его, если другие варианты вам не подходят."
+            "Участник отметил это время как недоступное для встреч. Выберите другое доступное время."
         } else {
-            "The other participant has marked this time as unavailable, but you can still suggest it if other options do not suit you."
+            "The other participant marked this time as unavailable for meetings. Choose another available time."
         }
         MssSlotStatus.ScheduledByUser -> if (ru) {
             "На это время у вас уже назначена встреча. Выберите другое удобное вам время."
@@ -2775,9 +2869,14 @@ fun MssLocationSelectorSheet(
                         if (onOpenMapPreview != null) {
                             Spacer(Modifier.height(12.dp))
                             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                val previewCustom = usingCustomLocation && customLocation.isNotBlank()
                                 MssMeetingRouteActionRow(
-                                    locationLabel = if (ru) "Партнёринг · 2 этаж" else "Partnering · Floor 2",
-                                    tableNumber = selectedTable,
+                                    locationLabel = if (previewCustom) {
+                                        customLocation
+                                    } else {
+                                        if (ru) "Партнёринг · 2 этаж" else "Partnering · Floor 2"
+                                    },
+                                    tableNumber = if (previewCustom) parseTableNumber(customLocation) else selectedTable,
                                     ru = ru,
                                     onClick = {
                                         onDismiss()
@@ -2908,6 +3007,41 @@ private fun MssMeetingDetailsFieldRow(
     }
 }
 
+private fun openBookingLocationOnMap(
+    state: AppState,
+    usingCustomLocation: Boolean,
+    customLocation: String,
+    resolvedTable: Int,
+    ru: Boolean,
+) {
+    val cleanCustom = customLocation.trim()
+    if (usingCustomLocation && cleanCustom.isNotBlank()) {
+        val poiId = MapVenueData.resolvePoiForVenue(cleanCustom, fallbackKind = "meeting")
+        val zone = MapVenueData.zoneById(poiId)
+        val subtitle = listOfNotNull(
+            zone?.name?.takeIf { it.isNotBlank() && !it.equals(cleanCustom, ignoreCase = true) },
+            if (ru) "2 этаж" else "Floor 2",
+        ).joinToString(" · ")
+        state.openMapWithRouteTo(
+            poiId = poiId,
+            title = cleanCustom,
+            subtitle = subtitle,
+            tableNumber = parseTableNumber(cleanCustom),
+        )
+    } else {
+        state.openMapWithRouteTo(
+            poiId = MapVenueData.resolvePoiForVenue("партнёринг", fallbackKind = "meeting"),
+            title = if (resolvedTable > 0) {
+                if (ru) "Партнёринг · Стол $resolvedTable" else "Partnering · Table $resolvedTable"
+            } else {
+                if (ru) "Зона партнёринга" else "Partnering zone"
+            },
+            subtitle = if (ru) "2 этаж" else "Floor 2",
+            tableNumber = resolvedTable.takeIf { it > 0 },
+        )
+    }
+}
+
 private fun launchMeetingNavigatorRoute(state: AppState, meeting: Meeting) {
     val poiId = MapVenueData.resolvePoiForVenue(
         location = meeting.location.ifBlank { meeting.title },
@@ -3023,7 +3157,12 @@ fun BookingScreen(
     val slot = BOOKING_TIME_SLOTS[timeIndex.coerceIn(BOOKING_TIME_SLOTS.indices)]
     val startClock = slot.substringBefore('–')
     val slotKey = "$date|$startClock"
-    val slotEnabled = options == null || bookingSlotEnabled(date, slot, options)
+    val slotStatus = remember(state.meetings, date, slot, options) {
+        evaluateSlotEntriesForDate(state, date, options)
+            .firstOrNull { it.slotRange == slot }
+            ?.status ?: MssSlotStatus.Available
+    }
+    val slotEnabled = slotStatus == MssSlotStatus.Available || slotStatus == MssSlotStatus.AvailableCurrentMeeting
 
     val tableOptions = remember(state.meetings, date, slot, availableTables, conflictRejectedTables) {
         resolveTableOptionsForSlot(
@@ -3046,6 +3185,29 @@ fun BookingScreen(
     LaunchedEffect(personId) {
         state.clearBookingError()
         state.loadMeetingOptions(personId, force = true)
+    }
+    // P2-40: Auto-pick the first free slot across summit days until the user picks manually.
+    LaunchedEffect(options, state.meetings, dateInteracted) {
+        if (dateInteracted) return@LaunchedEffect
+        val currentDate = dates[dateIndex.coerceIn(dates.indices)]
+        val currentSlot = BOOKING_TIME_SLOTS[timeIndex.coerceIn(BOOKING_TIME_SLOTS.indices)]
+        val currentAvailable = evaluateSlotEntriesForDate(state, currentDate, options)
+            .firstOrNull { it.slotRange == currentSlot }
+            ?.status == MssSlotStatus.Available
+        if (!currentAvailable) {
+            for (dIdx in dates.indices) {
+                val freeEntry = evaluateSlotEntriesForDate(state, dates[dIdx], options)
+                    .firstOrNull { it.status == MssSlotStatus.Available }
+                if (freeEntry != null) {
+                    val tIdx = BOOKING_TIME_SLOTS.indexOf(freeEntry.slotRange)
+                    if (tIdx >= 0) {
+                        dateIndex = dIdx
+                        timeIndex = tIdx
+                        break
+                    }
+                }
+            }
+        }
     }
     LaunchedEffect(date, startClock) {
         onSlotSelected?.invoke(meetingSlotIso(date, startClock))
@@ -3217,11 +3379,7 @@ fun BookingScreen(
                     )
                 } else if (!slotEnabled) {
                     MssInlineConflictBanner(
-                        text = state.bookingError ?: if (ru) {
-                            "Это время уже занято другой встречей. Выберите другое доступное время."
-                        } else {
-                            "This time is already taken by another meeting. Please select another available time."
-                        },
+                        text = state.bookingError ?: slotConflictMessage(slotStatus, ru),
                         isError = true,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
@@ -3270,11 +3428,12 @@ fun BookingScreen(
                         tableNumber = resolvedTable.takeIf { it > 0 && !usingCustomLocation },
                         ru = ru,
                         onClick = {
-                            state.openMapWithRouteTo(
-                                poiId = MapVenueData.resolvePoiForVenue("партнёринг", fallbackKind = "meeting"),
-                                title = if (resolvedTable > 0) "Партнёринг · Стол $resolvedTable" else "Зона партнёринга",
-                                subtitle = if (ru) "2 этаж" else "Floor 2",
-                                tableNumber = resolvedTable.takeIf { it > 0 },
+                            openBookingLocationOnMap(
+                                state = state,
+                                usingCustomLocation = usingCustomLocation,
+                                customLocation = customLocation,
+                                resolvedTable = resolvedTable,
+                                ru = ru,
                             )
                         },
                     )
@@ -3402,11 +3561,12 @@ fun BookingScreen(
                 locationInteracted = true
             },
             onOpenMapPreview = {
-                state.openMapWithRouteTo(
-                    poiId = MapVenueData.resolvePoiForVenue("партнёринг", fallbackKind = "meeting"),
-                    title = if (resolvedTable > 0) "Партнёринг · Стол $resolvedTable" else "Зона партнёринга",
-                    subtitle = if (ru) "2 этаж" else "Floor 2",
-                    tableNumber = resolvedTable.takeIf { it > 0 },
+                openBookingLocationOnMap(
+                    state = state,
+                    usingCustomLocation = usingCustomLocation,
+                    customLocation = customLocation,
+                    resolvedTable = resolvedTable,
+                    ru = ru,
                 )
             },
             onDismiss = { locationSheetOpen = false },
@@ -3414,12 +3574,13 @@ fun BookingScreen(
     }
 
     if (confirmOpen) {
+        val activeCustomLocation = if (usingCustomLocation) customLocation.trim() else ""
         BookingCorrectnessModal(
             state = state,
             person = person,
             date = date,
             slotRange = slot,
-            table = resolvedTable.takeIf { it > 0 },
+            table = if (activeCustomLocation.isNotBlank()) null else resolvedTable.takeIf { it > 0 },
             topic = cleanTitle,
             message = message.trim().takeIf { it.isNotBlank() },
             loading = state.bookingSubmitting,
@@ -3431,7 +3592,6 @@ fun BookingScreen(
                 }
             },
             onConfirm = {
-                val activeCustomLocation = if (usingCustomLocation) customLocation.trim() else ""
                 state.createBooking(
                     personId = person.id,
                     date = date,
@@ -3442,6 +3602,7 @@ fun BookingScreen(
                     customLocation = activeCustomLocation,
                 ) { }
             },
+            customLocation = activeCustomLocation.takeIf { it.isNotBlank() },
         )
     }
 }
@@ -3614,7 +3775,14 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
     val incoming = meeting.isIncoming(me)
     val otherId = if (owner) meeting.personId else meeting.ownerId
     val other = state.people.firstOrNull { it.id == otherId }
+    val otherOnline = otherId.isNotBlank() && state.presence[otherId]?.online == true
     val otherName = other?.name?.ifBlank { null } ?: if (ru) "Участник" else "Participant"
+
+    LaunchedEffect(otherId) {
+        if (!state.isGuest && otherId.isNotBlank()) {
+            state.refreshPresence(listOf(otherId))
+        }
+    }
 
     var cancelOpen by remember { mutableStateOf(false) }
     var acceptOpen by remember { mutableStateOf(false) }
@@ -3669,7 +3837,7 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                         name = otherName,
                         avatarUrl = other?.avatarUrl,
                         size = 56.dp,
-                        online = if (other != null) true else null,
+                        online = if (otherOnline) true else null,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
@@ -3988,6 +4156,7 @@ fun CounterOfferScreen(
     val initialDateIndex = dates.indexOf(original.moscowDate).coerceAtLeast(0)
     val initialTimeIndex = BOOKING_TIME_SLOTS.indexOfFirst { it.substringBefore('–') == original.startClock }.coerceAtLeast(0)
     val parsedTable = parseTableNumber(original.tableId) ?: parseTableNumber(original.location)
+    val initialCustomLocation = if (parsedTable == null && original.location.isNotBlank()) original.location else ""
     val initialTable = when {
         parsedTable != null && parsedTable !in BOOKING_UNAVAILABLE_TABLES -> parsedTable
         5 !in BOOKING_UNAVAILABLE_TABLES -> 5
@@ -3997,20 +4166,28 @@ fun CounterOfferScreen(
     var dateIndex by rememberSaveable(meetingId) { mutableIntStateOf(initialDateIndex) }
     var timeIndex by rememberSaveable(meetingId) { mutableIntStateOf(initialTimeIndex) }
     var table by rememberSaveable(meetingId) { mutableIntStateOf(initialTable) }
-    var customLocation by rememberSaveable(meetingId) { mutableStateOf("") }
-    var usingCustomLocation by rememberSaveable(meetingId) { mutableStateOf(false) }
+    var customLocation by rememberSaveable(meetingId) { mutableStateOf(initialCustomLocation) }
+    var usingCustomLocation by rememberSaveable(meetingId) { mutableStateOf(initialCustomLocation.isNotBlank()) }
     var dateSheetOpen by remember { mutableStateOf(false) }
     var locationSheetOpen by remember { mutableStateOf(false) }
     var confirmOpen by remember { mutableStateOf(false) }
     var conflictRejectedTables by remember(meetingId) { mutableStateOf<Set<Pair<String, Int>>>(emptySet()) }
 
     val options = state.meetingOptions[otherId]
+    val effectiveOptions = remember(options, original.moscowDate, original.startClock) {
+        excludeMeetingSlotFromOptions(options, original)
+    }
     val optionsLoading = state.meetingOptionsLoading[otherId] == true
     val date = dates[dateIndex.coerceIn(dates.indices)]
     val slot = BOOKING_TIME_SLOTS[timeIndex.coerceIn(BOOKING_TIME_SLOTS.indices)]
     val startClock = slot.substringBefore('–')
     val slotKey = "$date|$startClock"
-    val slotEnabled = options == null || bookingSlotEnabled(date, slot, options)
+    val slotStatus = remember(state.meetings, date, slot, effectiveOptions, original.id) {
+        evaluateSlotEntriesForDate(state, date, effectiveOptions, excludeMeetingId = original.id)
+            .firstOrNull { it.slotRange == slot }
+            ?.status ?: MssSlotStatus.Available
+    }
+    val slotEnabled = slotStatus == MssSlotStatus.Available || slotStatus == MssSlotStatus.AvailableCurrentMeeting
 
     val tableOptions = remember(state.meetings, date, slot, availableTables, conflictRejectedTables) {
         resolveTableOptionsForSlot(
@@ -4032,7 +4209,11 @@ fun CounterOfferScreen(
     }
 
     val dateChanged = dateIndex != initialDateIndex || timeIndex != initialTimeIndex
-    val locationChanged = usingCustomLocation || resolvedTable != initialTable
+    val locationChanged = if (usingCustomLocation) {
+        customLocation.trim() != initialCustomLocation
+    } else {
+        initialCustomLocation.isNotBlank() || resolvedTable != initialTable
+    }
     val hasLocation = (usingCustomLocation && customLocation.isNotBlank()) || resolvedTable > 0
     val canSubmit = slotEnabled && hasLocation && !state.bookingSubmitting
 
@@ -4156,11 +4337,7 @@ fun CounterOfferScreen(
                     )
                 } else if (!slotEnabled) {
                     MssInlineConflictBanner(
-                        text = state.bookingError ?: if (ru) {
-                            "Это время уже занято другой встречей. Выберите другое доступное время."
-                        } else {
-                            "This time is already taken by another meeting. Please select another available time."
-                        },
+                        text = state.bookingError ?: slotConflictMessage(slotStatus, ru),
                         isError = true,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
@@ -4258,7 +4435,7 @@ fun CounterOfferScreen(
             dates = dates,
             initialDateIndex = dateIndex,
             initialTimeIndex = timeIndex,
-            options = options,
+            options = effectiveOptions,
             ru = ru,
             excludeMeetingId = original.id,
             onDismiss = { dateSheetOpen = false },
@@ -4294,11 +4471,12 @@ fun CounterOfferScreen(
                 usingCustomLocation = true
             },
             onOpenMapPreview = {
-                state.openMapWithRouteTo(
-                    poiId = MapVenueData.resolvePoiForVenue("партнёринг", fallbackKind = "meeting"),
-                    title = if (resolvedTable > 0) "Партнёринг · Стол $resolvedTable" else "Зона партнёринга",
-                    subtitle = if (ru) "2 этаж" else "Floor 2",
-                    tableNumber = resolvedTable.takeIf { it > 0 },
+                openBookingLocationOnMap(
+                    state = state,
+                    usingCustomLocation = usingCustomLocation,
+                    customLocation = customLocation,
+                    resolvedTable = resolvedTable,
+                    ru = ru,
                 )
             },
             onDismiss = { locationSheetOpen = false },
@@ -4306,12 +4484,13 @@ fun CounterOfferScreen(
     }
 
     if (confirmOpen) {
+        val activeCustomLocation = if (usingCustomLocation) customLocation.trim() else ""
         BookingCorrectnessModal(
             state = state,
             person = other,
             date = date,
             slotRange = slot,
-            table = resolvedTable.takeIf { it > 0 },
+            table = if (activeCustomLocation.isNotBlank()) null else resolvedTable.takeIf { it > 0 },
             topic = original.title,
             message = null,
             loading = state.bookingSubmitting,
@@ -4323,7 +4502,6 @@ fun CounterOfferScreen(
                 }
             },
             onConfirm = {
-                val activeCustomLocation = if (usingCustomLocation) customLocation.trim() else ""
                 if (resolvedTable > 0 || activeCustomLocation.isNotBlank()) {
                     state.submitCounterOffer(
                         meetingId = original.id,
@@ -4336,6 +4514,8 @@ fun CounterOfferScreen(
                     ) { }
                 }
             },
+            customLocation = activeCustomLocation.takeIf { it.isNotBlank() },
+            excludeMeetingId = original.id,
         )
     }
 }

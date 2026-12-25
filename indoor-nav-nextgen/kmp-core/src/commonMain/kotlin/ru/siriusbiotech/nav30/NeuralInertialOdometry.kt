@@ -90,21 +90,9 @@ data class Quaternion(
     /**
      * Clockwise yaw heading (radians, `(-pi, pi]`) derived from the gravity-aligned 6-axis attitude.
      * Matches `Positioning.kt` / `nav30min_engine_spec` CW convention (increasing when turning right).
+     * Zero heap allocations for 100–400 Hz hot paths.
      */
-    fun cwYawRad(): Double {
-        // Project device forward axis (+Y when flat, -Z when held upright) onto world horizontal plane:
-        // Blend (+Y - +Z) in body frame -> immune to vertical-screen gimbal lock.
-        val out = DoubleArray(3)
-        rotateInto(0.0, 1.0, -1.0, out)
-        val hx = out[0]
-        val hy = out[1]
-        if (hypot(hx, hy) > 1e-4) {
-            return atan2(hx, hy)
-        }
-        val tw = yawTwistQuaternion()
-        val ccwYaw = 2.0 * atan2(tw.z, tw.w)
-        return wrapAngleRad(-ccwYaw)
-    }
+    fun cwYawRad(): Double = cwYawFromQuat(w, x, y, z)
 
     /** Device tilt angle (radians in `[0, pi]`) between body `+Z` and world `+Z` (vertical). */
     fun tiltFromVerticalRad(): Double {
@@ -150,6 +138,62 @@ data class Quaternion(
             return Quaternion(cos(half), 0.0, 0.0, sin(half))
         }
     }
+}
+
+/**
+ * Zero-allocation scalar quaternion helpers for 50–400 Hz hot loops.
+ */
+internal fun rotateByUnitQuatInto(
+    qw: Double, qx: Double, qy: Double, qz: Double,
+    vx: Double, vy: Double, vz: Double,
+    out: DoubleArray,
+) {
+    val tx = 2.0 * (qy * vz - qz * vy)
+    val ty = 2.0 * (qz * vx - qx * vz)
+    val tz = 2.0 * (qx * vy - qy * vx)
+    out[0] = vx + qw * tx + (qy * tz - qz * ty)
+    out[1] = vy + qw * ty + (qz * tx - qx * tz)
+    out[2] = vz + qw * tz + (qx * ty - qy * tx)
+}
+
+internal fun upVectorFromQuatInto(
+    qw: Double, qx: Double, qy: Double, qz: Double,
+    out: DoubleArray,
+) {
+    val n = sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+    if (n <= 1e-12) {
+        out[0] = 0.0; out[1] = 0.0; out[2] = 1.0
+        return
+    }
+    val inv = 1.0 / n
+    val w = qw * inv; val x = qx * inv; val y = qy * inv; val z = qz * inv
+    val ux = 2.0 * (x * z - w * y)
+    val uy = 2.0 * (y * z + w * x)
+    val uz = 1.0 - 2.0 * (x * x + y * y)
+    val un = sqrt(ux * ux + uy * uy + uz * uz)
+    if (un > 1e-12) {
+        out[0] = ux / un; out[1] = uy / un; out[2] = uz / un
+    } else {
+        out[0] = 0.0; out[1] = 0.0; out[2] = 1.0
+    }
+}
+
+internal fun cwYawFromQuat(qw: Double, qx: Double, qy: Double, qz: Double): Double {
+    // Rotate body forward blend (0, +1, -1) into world XY without allocating DoubleArray(3)
+    val hx = 2.0 * (qx * (qy - qz) - qw * (qy + qz))
+    val hy = 1.0 - 2.0 * (qx * qx + qz * qz) - 2.0 * (qy * qz - qw * qx)
+    if (hypot(hx, hy) > 1e-4) {
+        return atan2(hx, hy)
+    }
+    val n = hypot(qw, qz)
+    if (n <= 1e-6) return 0.0
+    val ccwYaw = 2.0 * atan2(qz, qw)
+    return wrapAngleRad(-ccwYaw)
+}
+
+internal fun tiltFromVerticalUnitQuat(qx: Double, qy: Double): Double {
+    val uz = (1.0 - 2.0 * (qx * qx + qy * qy)).coerceIn(-1.0, 1.0)
+    return acos(uz)
 }
 
 /**
@@ -230,7 +274,83 @@ interface InertialOdometryBackend {
     val name: String
     val isNeural: Boolean
     fun pushImuSample(sample: ImuSample): InertialOdometryOutput?
+
+    /**
+     * Zero-allocation primitive IMU ingestion path for 100–400 Hz platform sensor callbacks.
+     * Implementations should override this directly to avoid per-sample [ImuSample] / [Quaternion] allocations.
+     */
+    fun pushImuRaw(
+        timestampNs: Long,
+        ax: Double,
+        ay: Double,
+        az: Double,
+        wx: Double,
+        wy: Double,
+        wz: Double,
+        qw: Double,
+        qx: Double,
+        qy: Double,
+        qz: Double,
+    ): InertialOdometryOutput? = pushImuSample(
+        ImuSample(
+            timestampNs = timestampNs,
+            ax = ax,
+            ay = ay,
+            az = az,
+            wx = wx,
+            wy = wy,
+            wz = wz,
+            attitude = Quaternion(qw, qx, qy, qz),
+        ),
+    )
+
     fun reset()
+}
+
+/**
+ * Canonical ONNX / CoreML I/O contract shared across `train_neural_inertial_tcn.py`,
+ * Android ONNX Runtime (`AndroidNeuralOdometryHook`), iOS CoreML (`CoreMLInertialOdometryRunner`),
+ * and KMP (`NeuralInertialOdometryBackend`).
+ */
+object NeuralOdometryContract {
+    const val INPUT_TENSOR_NAME: String = "imu_window"
+    const val OUTPUT_DISPLACEMENT_NAME: String = "displacement"
+    const val OUTPUT_LOG_COVARIANCE_NAME: String = "log_covariance"
+    const val SAMPLE_RATE_HZ: Double = 100.0
+    const val WINDOW_SAMPLES: Int = 200
+    const val WINDOW_DURATION_SEC: Double = 2.0
+    const val STRIDE_DURATION_SEC: Double = 0.5
+    const val LOG_VAR_MIN: Double = -8.0
+    const val LOG_VAR_MAX: Double = 4.0
+    const val RHO_MAX: Double = 0.95
+
+    /**
+     * Decodes raw `[dx, dy]` + `[log_var_x, log_var_y, rho]` network outputs into a strictly
+     * positive-definite [NeuralDeltaPrediction].
+     *
+     * Always applies `exp(clamp(log_var, -8, 4))` regardless of sign and reconstructs
+     * `covXY = clamp(rho, -0.95, 0.95) * sqrt(covXX * covYY)`.
+     */
+    fun decodeLogCovariancePrediction(
+        dx: Double,
+        dy: Double,
+        logVarX: Double,
+        logVarY: Double,
+        rho: Double = 0.0,
+    ): NeuralDeltaPrediction? {
+        if (!dx.isFinite() || !dy.isFinite()) return null
+        val covXX = if (logVarX.isFinite()) exp(logVarX.coerceIn(LOG_VAR_MIN, LOG_VAR_MAX)) else 0.0025
+        val covYY = if (logVarY.isFinite()) exp(logVarY.coerceIn(LOG_VAR_MIN, LOG_VAR_MAX)) else 0.0025
+        val r = if (rho.isFinite()) rho.coerceIn(-RHO_MAX, RHO_MAX) else 0.0
+        val covXY = r * sqrt(covXX * covYY)
+        return NeuralDeltaPrediction(
+            deltaX = dx,
+            deltaY = dy,
+            covXX = covXX,
+            covYY = covYY,
+            covXY = covXY,
+        )
+    }
 }
 
 /**
@@ -691,24 +811,71 @@ class GravityAlignedPdrWithZupt(
     var onStairsHint: Boolean = false
 
     override fun pushImuSample(sample: ImuSample): InertialOdometryOutput? {
-        val ts = sample.timestampNs
+        val q = sample.attitude
+        return pushImuRaw(
+            timestampNs = sample.timestampNs,
+            ax = sample.ax,
+            ay = sample.ay,
+            az = sample.az,
+            wx = sample.wx,
+            wy = sample.wy,
+            wz = sample.wz,
+            qw = q.w,
+            qx = q.x,
+            qy = q.y,
+            qz = q.z,
+        )
+    }
+
+    override fun pushImuRaw(
+        timestampNs: Long,
+        ax: Double,
+        ay: Double,
+        az: Double,
+        wx: Double,
+        wy: Double,
+        wz: Double,
+        qw: Double,
+        qx: Double,
+        qy: Double,
+        qz: Double,
+    ): InertialOdometryOutput? {
+        val ts = timestampNs
         if (lastSampleNs < 0L) {
             lastSampleNs = ts
             epochStartNs = ts
             return null
         }
+        if (ts <= lastSampleNs) return null
         val dt = ((ts - lastSampleNs) * 1e-9).coerceIn(0.0, 0.25)
         lastSampleNs = ts
         if (dt <= 0.0) return null
 
-        val q = sample.attitude.normalized()
-        q.upVectorInBodyInto(upBody)
-        q.rotateInto(sample.ax, sample.ay, sample.az, worldAccel)
+        // Normalize quaternion inline (zero heap allocation!)
+        val qn = sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+        val nw: Double; val nx: Double; val ny: Double; val nz: Double
+        if (qn > 1e-12) {
+            val inv = 1.0 / qn
+            nw = qw * inv; nx = qx * inv; ny = qy * inv; nz = qz * inv
+        } else {
+            nw = 1.0; nx = 0.0; ny = 0.0; nz = 0.0
+        }
+
+        val ux = 2.0 * (nx * nz - nw * ny)
+        val uy = 2.0 * (ny * nz + nw * nx)
+        val uz = 1.0 - 2.0 * (nx * nx + ny * ny)
+        val un = sqrt(ux * ux + uy * uy + uz * uz)
+        if (un > 1e-12) {
+            upBody[0] = ux / un; upBody[1] = uy / un; upBody[2] = uz / un
+        } else {
+            upBody[0] = 0.0; upBody[1] = 0.0; upBody[2] = 1.0
+        }
+        rotateByUnitQuatInto(nw, nx, ny, nz, ax, ay, az, worldAccel)
 
         // World-vertical clockwise angular velocity: dTheta/dt = -(ω_body · u_up_body)
-        val rawWzCw = -(sample.wx * upBody[0] + sample.wy * upBody[1] + sample.wz * upBody[2])
-        val accelNorm = sqrt(sample.ax * sample.ax + sample.ay * sample.ay + sample.az * sample.az)
-        val gyroNorm = sqrt(sample.wx * sample.wx + sample.wy * sample.wy + sample.wz * sample.wz)
+        val rawWzCw = -(wx * upBody[0] + wy * upBody[1] + wz * upBody[2])
+        val accelNorm = sqrt(ax * ax + ay * ay + az * az)
+        val gyroNorm = sqrt(wx * wx + wy * wy + wz * wz)
 
         // 1. Update ZUPT/ZARU stationary detector (>= 0.4 s pauses continuously re-zero gyro bias)
         zuptZaru.push(
@@ -725,9 +892,9 @@ class GravityAlignedPdrWithZupt(
         epochCompYawDelta += compWzCw * dt
 
         // 3. Re-grip & WalkAxis PCA
-        val devYaw = q.cwYawRad()
+        val devYaw = cwYawFromQuat(nw, nx, ny, nz)
         val estSpeed = if (epochSteps > 0) epochDistForward / max(0.2, (ts - epochStartNs) * 1e-9) else 0.0
-        regripDetector.pushSample(ts, gyroNorm, q.tiltFromVerticalRad(), devYaw, estSpeed)
+        regripDetector.pushSample(ts, gyroNorm, tiltFromVerticalUnitQuat(nx, ny), devYaw, estSpeed)
         if (enableWalkAxisPca && !zuptZaru.isStationary) {
             walkAxis.push(ts, worldAccel[0], worldAccel[1], worldAccel[2], devYaw)
         }
@@ -886,10 +1053,11 @@ class GravityAlignedPdrWithZupt(
  */
 class NeuralInertialOdometryBackend(
     private val modelRunner: NeuralOdometryModelRunner?,
-    private val windowSec: Double = 1.0,
-    private val strideSec: Double = 0.5,
-    private val targetRateHz: Double = 100.0,
+    private val windowSec: Double = NeuralOdometryContract.WINDOW_DURATION_SEC,
+    private val strideSec: Double = NeuralOdometryContract.STRIDE_DURATION_SEC,
+    private val targetRateHz: Double = NeuralOdometryContract.SAMPLE_RATE_HZ,
     private val fallback: GravityAlignedPdrWithZupt = GravityAlignedPdrWithZupt(emitIntervalSec = strideSec),
+    private val predictionHorizonSec: Double = windowSec,
 ) : InertialOdometryBackend {
 
     override val name: String
@@ -901,29 +1069,85 @@ class NeuralInertialOdometryBackend(
     private val windowSamples: Int = (windowSec * targetRateHz).toInt().coerceAtLeast(20)
     private val tensorBuf: FloatArray = FloatArray(6 * windowSamples)
 
-    // Raw ring buffer holding ~1.5 s of asynchronous IMU samples for SLERP + linear resampling
-    private val ringCap = 512
-    private val ring = arrayOfNulls<ImuSample>(ringCap)
+    // Zero-allocation SoA raw ring buffer holding >= (windowSec + 0.5 s) even at 400 Hz merged Android IMU
+    private val ringCap = max(1024, ((windowSec + 0.5) * 500.0).toInt())
+    private val ringTs = LongArray(ringCap)
+    private val ringAx = DoubleArray(ringCap)
+    private val ringAy = DoubleArray(ringCap)
+    private val ringAz = DoubleArray(ringCap)
+    private val ringWx = DoubleArray(ringCap)
+    private val ringWy = DoubleArray(ringCap)
+    private val ringWz = DoubleArray(ringCap)
+    private val ringQw = DoubleArray(ringCap)
+    private val ringQx = DoubleArray(ringCap)
+    private val ringQy = DoubleArray(ringCap)
+    private val ringQz = DoubleArray(ringCap)
     private var ringHead = 0
     private var ringCount = 0
 
+    // Reusable scratch arrays for zero-allocation SLERP resampling
     private val rotVec = DoubleArray(3)
+    private val qScratch = DoubleArray(4)
+    private val qStartScratch = DoubleArray(4)
+    private val qEpochScratch = DoubleArray(4)
     private var lastEmitNs = -1L
 
     override fun pushImuSample(sample: ImuSample): InertialOdometryOutput? {
-        // Keep fallback synchronized continuously so ZUPT/ZARU, re-grip, and fallback transitions are seamless
-        val fallbackOut = fallback.pushImuSample(sample)
+        val q = sample.attitude
+        return pushImuRaw(
+            timestampNs = sample.timestampNs,
+            ax = sample.ax,
+            ay = sample.ay,
+            az = sample.az,
+            wx = sample.wx,
+            wy = sample.wy,
+            wz = sample.wz,
+            qw = q.w,
+            qx = q.x,
+            qy = q.y,
+            qz = q.z,
+        )
+    }
 
-        // Append raw sample into resampling ring buffer
-        val writeIdx = (ringHead + ringCount) % ringCap
-        if (ringCount < ringCap) ringCount++ else ringHead = (ringHead + 1) % ringCap
-        ring[writeIdx] = sample
+    override fun pushImuRaw(
+        timestampNs: Long,
+        ax: Double,
+        ay: Double,
+        az: Double,
+        wx: Double,
+        wy: Double,
+        wz: Double,
+        qw: Double,
+        qx: Double,
+        qy: Double,
+        qz: Double,
+    ): InertialOdometryOutput? {
+        // Keep fallback synchronized continuously so ZUPT/ZARU, re-grip, and fallback transitions are seamless
+        val fallbackOut = fallback.pushImuRaw(timestampNs, ax, ay, az, wx, wy, wz, qw, qx, qy, qz)
+
+        // Append monotonic raw sample into zero-allocation SoA resampling ring buffer
+        val lastRingTs = if (ringCount > 0) ringTs[(ringHead + ringCount - 1) % ringCap] else Long.MIN_VALUE
+        if (ringCount == 0 || timestampNs >= lastRingTs) {
+            val writeIdx = (ringHead + ringCount) % ringCap
+            if (ringCount < ringCap) ringCount++ else ringHead = (ringHead + 1) % ringCap
+            ringTs[writeIdx] = timestampNs
+            ringAx[writeIdx] = ax
+            ringAy[writeIdx] = ay
+            ringAz[writeIdx] = az
+            ringWx[writeIdx] = wx
+            ringWy[writeIdx] = wy
+            ringWz[writeIdx] = wz
+            ringQw[writeIdx] = qw
+            ringQx[writeIdx] = qx
+            ringQy[writeIdx] = qy
+            ringQz[writeIdx] = qz
+        }
 
         // Evict samples older than windowSec + 0.35 s margin
-        val minKeepNs = sample.timestampNs - ((windowSec + 0.35) * 1e9).toLong()
+        val minKeepNs = timestampNs - ((windowSec + 0.35) * 1e9).toLong()
         while (ringCount > 2) {
-            val second = ring[(ringHead + 1) % ringCap]
-            if (second != null && second.timestampNs < minKeepNs) {
+            val secondTs = ringTs[(ringHead + 1) % ringCap]
+            if (secondTs < minKeepNs) {
                 ringHead = (ringHead + 1) % ringCap
                 ringCount--
             } else {
@@ -936,18 +1160,18 @@ class NeuralInertialOdometryBackend(
 
         val runner = modelRunner
         if (runner == null || !runner.isLoaded) {
-            lastEmitNs = sample.timestampNs
+            lastEmitNs = timestampNs
             return fallbackOut
         }
 
         // If ZUPT says user is strictly stationary (>= 0.4 s), bypass neural jitter completely!
         if (fallbackOut.isStationary) {
-            lastEmitNs = sample.timestampNs
+            lastEmitNs = timestampNs
             return fallbackOut.copy(sourceName = "$name+ZUPT")
         }
 
-        // Build SLERP + linearly interpolated gravity-aligned [6 x windowSamples] tensor
-        val endNs = sample.timestampNs
+        // Build SLERP + linearly interpolated gravity-aligned [6 x windowSamples] tensor (default 6 x 200)
+        val endNs = timestampNs
         val startNs = endNs - (windowSec * 1e9).toLong()
         if (!buildGravityAlignedWindow(startNs, endNs)) {
             lastEmitNs = endNs
@@ -960,19 +1184,69 @@ class NeuralInertialOdometryBackend(
             return fallbackOut
         }
 
-        // Sanitize 2x2 covariance matrix to guarantee strict positive-definiteness
-        val cXX = pred.covXX.takeIf { it.isFinite() }?.coerceIn(1e-4, 4.0) ?: 0.0025
-        val cYY = pred.covYY.takeIf { it.isFinite() }?.coerceIn(1e-4, 4.0) ?: 0.0025
-        val maxOffDiag = 0.92 * sqrt(cXX * cYY)
-        val cXY = pred.covXY.takeIf { it.isFinite() }?.coerceIn(-maxOffDiag, maxOffDiag) ?: 0.0
+        // Sanitize 2x2 window covariance matrix to guarantee strict positive-definiteness
+        val winCxx = pred.covXX.takeIf { it.isFinite() }?.coerceIn(1e-4, 55.0) ?: 0.01
+        val winCyy = pred.covYY.takeIf { it.isFinite() }?.coerceIn(1e-4, 55.0) ?: 0.01
+        val winMaxOff = NeuralOdometryContract.RHO_MAX * sqrt(winCxx * winCyy)
+        val winCxy = pred.covXY.takeIf { it.isFinite() }?.coerceIn(-winMaxOff, winMaxOff) ?: 0.0
 
-        val speedMps = if (fallbackOut.dtSec > 1e-6) hypot(pred.deltaX, pred.deltaY) / fallbackOut.dtSec else 0.0
+        // Rotate window-start-frame prediction into epoch-start frame (t_end - dtSec) so turning
+        // over a 2.0 s window never misaligns the 0.5 s increment fed to MapConstrainedRBPF.
+        var rotDx = pred.deltaX
+        var rotDy = pred.deltaY
+        var rotCxx = winCxx
+        var rotCyy = winCyy
+        var rotCxy = winCxy
+
+        val epochStartNs = endNs - (fallbackOut.dtSec * 1e9).toLong()
+        if (epochStartNs > startNs) {
+            sampleQuaternionInto(startNs, 0, qStartScratch)
+            sampleQuaternionInto(epochStartNs, 0, qEpochScratch)
+            // Relative CW heading rotation from window-start to epoch-start via yaw twist delta
+            val n0 = hypot(qStartScratch[0], qStartScratch[3])
+            val n1 = hypot(qEpochScratch[0], qEpochScratch[3])
+            if (n0 > 1e-6 && n1 > 1e-6) {
+                val tw0w = qStartScratch[0] / n0
+                val tw0z = qStartScratch[3] / n0
+                val tw1w = qEpochScratch[0] / n1
+                val tw1z = qEpochScratch[3] / n1
+                // q_delta = conj(tw0) * tw1 -> (w = tw0w*tw1w + tw0z*tw1z, z = tw0w*tw1z - tw0z*tw1w)
+                val dw = tw0w * tw1w + tw0z * tw1z
+                val dz = tw0w * tw1z - tw0z * tw1w
+                val dYawCw = wrapAngleRad(-2.0 * atan2(dz, dw))
+                if (abs(dYawCw) > 1e-6) {
+                    val c = cos(dYawCw)
+                    val s = sin(dYawCw)
+                    rotDx = pred.deltaX * c - pred.deltaY * s
+                    rotDy = pred.deltaX * s + pred.deltaY * c
+                    rotCxx = c * c * winCxx - 2.0 * s * c * winCxy + s * s * winCyy
+                    rotCyy = s * s * winCxx + 2.0 * s * c * winCxy + c * c * winCyy
+                    rotCxy = s * c * (winCxx - winCyy) + (c * c - s * s) * winCxy
+                }
+            }
+        }
+
+        // Scale displacement and covariance from model prediction horizon (default 2.0 s) to emitted
+        // epoch stride (default 0.5 s): prevents 4x distance overshoot when windowSec=2.0, strideSec=0.5!
+        val horizonSec = predictionHorizonSec.coerceAtLeast(1e-3)
+        val stepScale = (fallbackOut.dtSec / horizonSec).coerceIn(0.05, 4.0)
+
+        val outDx = rotDx * stepScale
+        val outDy = rotDy * stepScale
+        // Brownian/random-walk variance scales linearly with time step (dtSec / horizonSec),
+        // preserving exact integrated covariance over (horizonSec / dtSec) RBPF steps.
+        val cXX = (rotCxx * stepScale).coerceIn(1e-4, 4.0)
+        val cYY = (rotCyy * stepScale).coerceIn(1e-4, 4.0)
+        val maxOffDiag = NeuralOdometryContract.RHO_MAX * sqrt(cXX * cYY)
+        val cXY = (rotCxy * stepScale).coerceIn(-maxOffDiag, maxOffDiag)
+
+        val speedMps = if (fallbackOut.dtSec > 1e-6) hypot(outDx, outDy) / fallbackOut.dtSec else 0.0
         val headingStd = (1.0 * PI / 180.0) * sqrt(fallbackOut.dtSec / 0.5) +
             if (fallbackOut.isRegrip) (9.0 * PI / 180.0) else 0.0
 
         return fallbackOut.copy(
-            deltaX = pred.deltaX,
-            deltaY = pred.deltaY,
+            deltaX = outDx,
+            deltaY = outDy,
             covXX = cXX,
             covYY = cYY,
             covXY = cXY,
@@ -985,52 +1259,72 @@ class NeuralInertialOdometryBackend(
     /**
      * Resamples `[startNs, endNs]` onto `windowSamples` uniformly spaced timestamps using
      * linear interpolation for `(a, ω)` and shortest-arc SLERP for `attitude`, rotating all
-     * samples into the window-start heading-normalized gravity-aligned frame (`q_rel`).
+     * samples into the window-start heading-normalized gravity-aligned frame (`+X` right, `+Y` forward, `+Z` up).
+     * Zero heap allocations per call.
      */
     internal fun buildGravityAlignedWindow(startNs: Long, endNs: Long): Boolean {
         if (ringCount < 4) return false
-        val oldest = ring[ringHead] ?: return false
-        val newest = ring[(ringHead + ringCount - 1) % ringCap] ?: return false
-        if (oldest.timestampNs > startNs + 80_000_000L || newest.timestampNs < endNs - 20_000_000L) {
+        val oldestTs = ringTs[ringHead]
+        val newestTs = ringTs[(ringHead + ringCount - 1) % ringCap]
+        if (oldestTs > startNs + 80_000_000L || newestTs < endNs - 20_000_000L) {
             return false
         }
 
         val stepNs = (endNs - startNs).toDouble() / (windowSamples - 1).coerceAtLeast(1)
         var cursor = 0
 
-        // Compute window-start heading twist inverse q_yaw(t0)^(-1)
-        val qStart = sampleQuaternionAt(startNs, 0).normalized()
-        val qYawStartInv = qStart.yawTwistQuaternion().conjugate()
+        // Compute window-start heading twist inverse q_yaw(t0)^(-1) = (twW, 0, 0, -twZ)
+        sampleQuaternionInto(startNs, 0, qStartScratch)
+        val nTwist = hypot(qStartScratch[0], qStartScratch[3])
+        val invYawW = if (nTwist > 1e-6) qStartScratch[0] / nTwist else 1.0
+        val invYawZ = if (nTwist > 1e-6) -qStartScratch[3] / nTwist else 0.0
 
         for (i in 0 until windowSamples) {
             val tQuery = startNs + (i * stepNs).toLong()
             while (cursor + 1 < ringCount) {
-                val nextS = ring[(ringHead + cursor + 1) % ringCap]!!
-                if (nextS.timestampNs <= tQuery) cursor++ else break
+                val nextIdx = (ringHead + cursor + 1) % ringCap
+                if (ringTs[nextIdx] <= tQuery) cursor++ else break
             }
-            val s0 = ring[(ringHead + cursor) % ringCap]!!
-            val s1 = ring[(ringHead + min(cursor + 1, ringCount - 1)) % ringCap]!!
+            val i0 = (ringHead + cursor) % ringCap
+            val i1 = (ringHead + min(cursor + 1, ringCount - 1)) % ringCap
 
-            val denom = (s1.timestampNs - s0.timestampNs).toDouble()
-            val alpha = if (denom > 1.0) ((tQuery - s0.timestampNs) / denom).coerceIn(0.0, 1.0) else 0.0
+            val denom = (ringTs[i1] - ringTs[i0]).toDouble()
+            val alpha = if (denom > 1.0) ((tQuery - ringTs[i0]) / denom).coerceIn(0.0, 1.0) else 0.0
 
-            val ax = s0.ax + alpha * (s1.ax - s0.ax)
-            val ay = s0.ay + alpha * (s1.ay - s0.ay)
-            val az = s0.az + alpha * (s1.az - s0.az)
-            val wx = s0.wx + alpha * (s1.wx - s0.wx)
-            val wy = s0.wy + alpha * (s1.wy - s0.wy)
-            val wz = s0.wz + alpha * (s1.wz - s0.wz)
-            val qInterp = s0.attitude.slerp(s1.attitude, alpha)
+            val ax = ringAx[i0] + alpha * (ringAx[i1] - ringAx[i0])
+            val ay = ringAy[i0] + alpha * (ringAy[i1] - ringAy[i0])
+            val az = ringAz[i0] + alpha * (ringAz[i1] - ringAz[i0])
+            val wx = ringWx[i0] + alpha * (ringWx[i1] - ringWx[i0])
+            val wy = ringWy[i0] + alpha * (ringWy[i1] - ringWy[i0])
+            val wz = ringWz[i0] + alpha * (ringWz[i1] - ringWz[i0])
 
-            // Relative gravity-aligned rotation removing window-start yaw while keeping gravity vertical (+Z)
-            val qRel = (qYawStartInv * qInterp).normalized()
+            slerpQuatInto(
+                ringQw[i0], ringQx[i0], ringQy[i0], ringQz[i0],
+                ringQw[i1], ringQx[i1], ringQy[i1], ringQz[i1],
+                alpha,
+                qScratch,
+            )
 
-            qRel.rotateInto(ax, ay, az, rotVec)
+            // Relative gravity-aligned rotation qRel = qYawStartInv(w, 0, 0, z) * qInterp
+            val rwRaw = invYawW * qScratch[0] - invYawZ * qScratch[3]
+            val rxRaw = invYawW * qScratch[1] - invYawZ * qScratch[2]
+            val ryRaw = invYawW * qScratch[2] + invYawZ * qScratch[1]
+            val rzRaw = invYawW * qScratch[3] + invYawZ * qScratch[0]
+            val rn = sqrt(rwRaw * rwRaw + rxRaw * rxRaw + ryRaw * ryRaw + rzRaw * rzRaw)
+            val rw: Double; val rx: Double; val ry: Double; val rz: Double
+            if (rn > 1e-12) {
+                val invR = 1.0 / rn
+                rw = rwRaw * invR; rx = rxRaw * invR; ry = ryRaw * invR; rz = rzRaw * invR
+            } else {
+                rw = 1.0; rx = 0.0; ry = 0.0; rz = 0.0
+            }
+
+            rotateByUnitQuatInto(rw, rx, ry, rz, ax, ay, az, rotVec)
             tensorBuf[0 * windowSamples + i] = rotVec[0].toFloat()
             tensorBuf[1 * windowSamples + i] = rotVec[1].toFloat()
             tensorBuf[2 * windowSamples + i] = rotVec[2].toFloat()
 
-            qRel.rotateInto(wx, wy, wz, rotVec)
+            rotateByUnitQuatInto(rw, rx, ry, rz, wx, wy, wz, rotVec)
             tensorBuf[3 * windowSamples + i] = rotVec[0].toFloat()
             tensorBuf[4 * windowSamples + i] = rotVec[1].toFloat()
             tensorBuf[5 * windowSamples + i] = rotVec[2].toFloat()
@@ -1038,17 +1332,70 @@ class NeuralInertialOdometryBackend(
         return true
     }
 
-    private fun sampleQuaternionAt(tQuery: Long, startCursor: Int): Quaternion {
+    private fun sampleQuaternionInto(tQuery: Long, startCursor: Int, outQuat: DoubleArray) {
         var c = startCursor
         while (c + 1 < ringCount) {
-            val nextS = ring[(ringHead + c + 1) % ringCap]!!
-            if (nextS.timestampNs <= tQuery) c++ else break
+            val nextIdx = (ringHead + c + 1) % ringCap
+            if (ringTs[nextIdx] <= tQuery) c++ else break
         }
-        val s0 = ring[(ringHead + c) % ringCap]!!
-        val s1 = ring[(ringHead + min(c + 1, ringCount - 1)) % ringCap]!!
-        val denom = (s1.timestampNs - s0.timestampNs).toDouble()
-        val alpha = if (denom > 1.0) ((tQuery - s0.timestampNs) / denom).coerceIn(0.0, 1.0) else 0.0
-        return s0.attitude.slerp(s1.attitude, alpha)
+        val i0 = (ringHead + c) % ringCap
+        val i1 = (ringHead + min(c + 1, ringCount - 1)) % ringCap
+        val denom = (ringTs[i1] - ringTs[i0]).toDouble()
+        val alpha = if (denom > 1.0) ((tQuery - ringTs[i0]) / denom).coerceIn(0.0, 1.0) else 0.0
+        slerpQuatInto(
+            ringQw[i0], ringQx[i0], ringQy[i0], ringQz[i0],
+            ringQw[i1], ringQx[i1], ringQy[i1], ringQz[i1],
+            alpha,
+            outQuat,
+        )
+    }
+
+    private fun slerpQuatInto(
+        w0In: Double, x0In: Double, y0In: Double, z0In: Double,
+        w1In: Double, x1In: Double, y1In: Double, z1In: Double,
+        alpha: Double,
+        out: DoubleArray,
+    ) {
+        val n0 = sqrt(w0In * w0In + x0In * x0In + y0In * y0In + z0In * z0In)
+        val w0 = if (n0 > 1e-12) w0In / n0 else 1.0
+        val x0 = if (n0 > 1e-12) x0In / n0 else 0.0
+        val y0 = if (n0 > 1e-12) y0In / n0 else 0.0
+        val z0 = if (n0 > 1e-12) z0In / n0 else 0.0
+
+        val n1 = sqrt(w1In * w1In + x1In * x1In + y1In * y1In + z1In * z1In)
+        var w1 = if (n1 > 1e-12) w1In / n1 else 1.0
+        var x1 = if (n1 > 1e-12) x1In / n1 else 0.0
+        var y1 = if (n1 > 1e-12) y1In / n1 else 0.0
+        var z1 = if (n1 > 1e-12) z1In / n1 else 0.0
+
+        var dot = w0 * w1 + x0 * x1 + y0 * y1 + z0 * z1
+        if (dot < 0.0) {
+            dot = -dot
+            w1 = -w1; x1 = -x1; y1 = -y1; z1 = -z1
+        }
+        val rw: Double; val rx: Double; val ry: Double; val rz: Double
+        if (dot > 0.9995) {
+            rw = w0 + alpha * (w1 - w0)
+            rx = x0 + alpha * (x1 - x0)
+            ry = y0 + alpha * (y1 - y0)
+            rz = z0 + alpha * (z1 - z0)
+        } else {
+            val theta0 = acos(dot.coerceIn(-1.0, 1.0))
+            val sinTheta0 = sin(theta0)
+            val s0 = sin((1.0 - alpha) * theta0) / sinTheta0
+            val s1 = sin(alpha * theta0) / sinTheta0
+            rw = s0 * w0 + s1 * w1
+            rx = s0 * x0 + s1 * x1
+            ry = s0 * y0 + s1 * y1
+            rz = s0 * z0 + s1 * z1
+        }
+        val rn = sqrt(rw * rw + rx * rx + ry * ry + rz * rz)
+        if (rn > 1e-12) {
+            val inv = 1.0 / rn
+            out[0] = rw * inv; out[1] = rx * inv; out[2] = ry * inv; out[3] = rz * inv
+        } else {
+            out[0] = 1.0; out[1] = 0.0; out[2] = 0.0; out[3] = 0.0
+        }
     }
 
     override fun reset() {
@@ -1056,6 +1403,5 @@ class NeuralInertialOdometryBackend(
         ringHead = 0
         ringCount = 0
         lastEmitNs = -1L
-        for (i in ring.indices) ring[i] = null
     }
 }

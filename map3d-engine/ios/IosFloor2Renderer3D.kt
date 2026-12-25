@@ -22,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -32,7 +33,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -1100,6 +1101,23 @@ object IosFloor2MeshBuilder {
             )
         }
 
+        // Escalator shaft cutout OBBs punched cleanly through BOTH outer plinth & corridor slab
+        val escCutouts = ESCALATORS.map { esc ->
+            val halfR = 0.5f * esc.runLen
+            val halfW = 0.5f * esc.totalW
+            val uTopStart = halfR - 1.4f
+            val uMid = 0.5f * (-halfR + uTopStart)
+            val halfU = 0.5f * (uTopStart + halfR)
+            CutoutObb(
+                cx = esc.cx + uMid * esc.ux,
+                cy = esc.cy + uMid * esc.uy,
+                halfU = halfU,
+                halfV = halfW,
+                ux = esc.ux,
+                uy = esc.uy,
+            )
+        }
+
         // ---------------------------------------------------------------------
         // A. Order-Safe Room Components Classification (Invariant #1)
         // ---------------------------------------------------------------------
@@ -1111,10 +1129,12 @@ object IosFloor2MeshBuilder {
                 "OUTER_SHELL_BASE" -> extrudeTriComponent(
                     bin.roomXy, bin.roomIdx, comp.triList, -0.35f, -0.02f,
                     bPlinth, pal.plinthTop, pal.plinthSide, 0.86f, 0, ::emitTri, ::emitQuad,
+                    cutouts = escCutouts,
                 )
                 "CORRIDOR_SLAB" -> extrudeTriComponent(
                     bin.roomXy, bin.roomIdx, comp.triList, -0.30f, 0.00f,
                     bSlab, pal.slabTop, pal.slabSide, 0.84f, 1, ::emitTri, ::emitQuad,
+                    cutouts = escCutouts,
                 )
                 "SERVICE_ISLAND_MASSING" -> extrudeTriComponent(
                     bin.roomXy, bin.roomIdx, comp.triList, 0.00f, 3.60f,
@@ -1626,14 +1646,50 @@ object IosFloor2MeshBuilder {
         fun px(u: Float, v: Float) = esc.cx + u * esc.ux + v * vx
         fun py(u: Float, v: Float) = esc.cy + u * esc.uy + v * vy
 
-        // Recessed shaft bottom (z = -2.80 m)
+        // Recessed shaft bottom (z = -2.80 m) & 4 inward-facing pit walls framing the slab cutout
         emitQuad(
             bSolid,
             px(-halfR, -halfW), py(-halfR, -halfW), zBot,
-            px(halfR, -halfW), py(halfR, -halfW), zBot,
-            px(halfR, halfW), py(halfR, halfW), zBot,
+            px(uTopStart, -halfW), py(uTopStart, -halfW), zBot,
+            px(uTopStart, halfW), py(uTopStart, halfW), zBot,
             px(-halfR, halfW), py(-halfR, halfW), zBot,
             0f, 0f, 1f, pal.escBottom, 1f, 0.8f, 0.8f, 5, 0f, false, 0.8f, 0.8f,
+        )
+        // Side wall v = -halfW (inward normal +v)
+        emitQuad(
+            bSolid,
+            px(uTopStart, -halfW), py(uTopStart, -halfW), zBot,
+            px(-halfR, -halfW), py(-halfR, -halfW), zBot,
+            px(-halfR, -halfW), py(-halfR, -halfW), 0f,
+            px(uTopStart, -halfW), py(uTopStart, -halfW), 0f,
+            vx, vy, 0f, pal.escWell, 1f, 0.72f, 0.92f, 5, 0f, false, 0.72f, 0.72f,
+        )
+        // Side wall v = +halfW (inward normal -v)
+        emitQuad(
+            bSolid,
+            px(-halfR, halfW), py(-halfR, halfW), zBot,
+            px(uTopStart, halfW), py(uTopStart, halfW), zBot,
+            px(uTopStart, halfW), py(uTopStart, halfW), 0f,
+            px(-halfR, halfW), py(-halfR, halfW), 0f,
+            -vx, -vy, 0f, pal.escWell, 1f, 0.72f, 0.92f, 5, 0f, false, 0.72f, 0.72f,
+        )
+        // Back pit wall u = -halfR (inward normal +u)
+        emitQuad(
+            bSolid,
+            px(-halfR, -halfW), py(-halfR, -halfW), zBot,
+            px(-halfR, halfW), py(-halfR, halfW), zBot,
+            px(-halfR, halfW), py(-halfR, halfW), 0f,
+            px(-halfR, -halfW), py(-halfR, -halfW), 0f,
+            esc.ux, esc.uy, 0f, pal.escWell, 1f, 0.72f, 0.92f, 5, 0f, false, 0.72f, 0.72f,
+        )
+        // Top landing pit riser u = uTopStart (inward normal -u)
+        emitQuad(
+            bSolid,
+            px(uTopStart, halfW), py(uTopStart, halfW), zBot,
+            px(uTopStart, -halfW), py(uTopStart, -halfW), zBot,
+            px(uTopStart, -halfW), py(uTopStart, -halfW), 0f,
+            px(uTopStart, halfW), py(uTopStart, halfW), 0f,
+            -esc.ux, -esc.uy, 0f, pal.escWell, 1f, 0.72f, 0.92f, 5, 0f, false, 0.72f, 0.72f,
         )
 
         // Twin sloped decks + Metal animated chevron ribbons (UP right lane, DOWN left lane)
@@ -1684,6 +1740,15 @@ object IosFloor2MeshBuilder {
     // --- Pure-Kotlin Polygon & Component Topology Helpers ---
 
     private data class Edge2D(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
+
+    private data class CutoutObb(
+        val cx: Float,
+        val cy: Float,
+        val halfU: Float,
+        val halfV: Float,
+        val ux: Float,
+        val uy: Float,
+    )
 
     private fun classifyRoomComponents(bin: Floor2BinaryData): List<RoomComponent> {
         val triCount = bin.roomIdx.size / 3
@@ -1798,6 +1863,108 @@ object IosFloor2MeshBuilder {
         return out
     }
 
+    private fun clipPolyHalfPlane(
+        poly: List<Pair<Float, Float>>,
+        axis: Int,
+        value: Float,
+        keepLe: Boolean,
+    ): List<Pair<Float, Float>> {
+        if (poly.size < 3) return emptyList()
+        fun coord(p: Pair<Float, Float>) = if (axis == 0) p.first else p.second
+        val out = ArrayList<Pair<Float, Float>>(poly.size + 1)
+        var s = poly.last()
+        var sIn = if (keepLe) coord(s) <= value + 1e-5f else coord(s) >= value - 1e-5f
+        for (e in poly) {
+            val eIn = if (keepLe) coord(e) <= value + 1e-5f else coord(e) >= value - 1e-5f
+            if (eIn != sIn) {
+                val denom = coord(e) - coord(s)
+                val t = if (abs(denom) > 1e-8f) ((value - coord(s)) / denom).coerceIn(0f, 1f) else 0.5f
+                val inter = (s.first + t * (e.first - s.first)) to (s.second + t * (e.second - s.second))
+                out.add(inter)
+                if (eIn) out.add(e)
+            } else if (eIn) {
+                out.add(e)
+            }
+            s = e
+            sIn = eIn
+        }
+        return if (out.size >= 3) out else emptyList()
+    }
+
+    private fun subtractObbsFromTriangles(
+        xy: FloatArray,
+        idx: IntArray,
+        tris: IntArray,
+        cutouts: List<CutoutObb>,
+    ): List<List<Pair<Float, Float>>> {
+        var polys = ArrayList<List<Pair<Float, Float>>>(tris.size)
+        for (ti in tris) {
+            val a = idx[ti * 3]; val b = idx[ti * 3 + 1]; val c = idx[ti * 3 + 2]
+            polys.add(
+                ensureCcw(
+                    listOf(
+                        xy[a * 2] to xy[a * 2 + 1],
+                        xy[b * 2] to xy[b * 2 + 1],
+                        xy[c * 2] to xy[c * 2 + 1],
+                    ),
+                ),
+            )
+        }
+        for (obb in cutouts) {
+            val vx = -obb.uy; val vy = obb.ux
+            val nextPolys = ArrayList<List<Pair<Float, Float>>>(polys.size + 16)
+            for (poly in polys) {
+                var minU = Float.POSITIVE_INFINITY; var maxU = Float.NEGATIVE_INFINITY
+                var minV = Float.POSITIVE_INFINITY; var maxV = Float.NEGATIVE_INFINITY
+                val uv = ArrayList<Pair<Float, Float>>(poly.size)
+                for (pt in poly) {
+                    val dx = pt.first - obb.cx; val dy = pt.second - obb.cy
+                    val u = dx * obb.ux + dy * obb.uy
+                    val v = dx * vx + dy * vy
+                    if (u < minU) minU = u; if (u > maxU) maxU = u
+                    if (v < minV) minV = v; if (v > maxV) maxV = v
+                    uv.add(u to v)
+                }
+                if (maxU <= -obb.halfU + 1e-5f || minU >= obb.halfU - 1e-5f ||
+                    maxV <= -obb.halfV + 1e-5f || minV >= obb.halfV - 1e-5f
+                ) {
+                    nextPolys.add(poly)
+                    continue
+                }
+                var rem: List<Pair<Float, Float>> = uv
+                val pieces = ArrayList<List<Pair<Float, Float>>>(4)
+                val pLeft = clipPolyHalfPlane(rem, 0, -obb.halfU, keepLe = true)
+                if (pLeft.isNotEmpty()) pieces.add(pLeft)
+                rem = clipPolyHalfPlane(rem, 0, -obb.halfU, keepLe = false)
+
+                val pRight = clipPolyHalfPlane(rem, 0, obb.halfU, keepLe = false)
+                if (pRight.isNotEmpty()) pieces.add(pRight)
+                rem = clipPolyHalfPlane(rem, 0, obb.halfU, keepLe = true)
+
+                val pBot = clipPolyHalfPlane(rem, 1, -obb.halfV, keepLe = true)
+                if (pBot.isNotEmpty()) pieces.add(pBot)
+                rem = clipPolyHalfPlane(rem, 1, -obb.halfV, keepLe = false)
+
+                val pTop = clipPolyHalfPlane(rem, 1, obb.halfV, keepLe = false)
+                if (pTop.isNotEmpty()) pieces.add(pTop)
+
+                for (pieceUv in pieces) {
+                    val world = pieceUv.map { p ->
+                        (obb.cx + p.first * obb.ux + p.second * vx) to (obb.cy + p.first * obb.uy + p.second * vy)
+                    }
+                    var area2 = 0.0
+                    for (k in world.indices) {
+                        val p0 = world[k]; val p1 = world[(k + 1) % world.size]
+                        area2 += p0.first.toDouble() * p1.second - p1.first.toDouble() * p0.second
+                    }
+                    if (abs(area2) > 2e-5) nextPolys.add(ensureCcw(world))
+                }
+            }
+            polys = nextPolys
+        }
+        return polys
+    }
+
     private fun extrudeTriComponent(
         xy: FloatArray,
         idx: IntArray,
@@ -1812,19 +1979,38 @@ object IosFloor2MeshBuilder {
         emitTri: (ArchAccum, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Int, Float, Float, Int, Float, Boolean, MutableList<SkiaPrimitive3D>?) -> Unit,
         emitQuad: (ArchAccum, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Int, Float, Float, Float, Int, Float, Boolean, Float, Float) -> Unit,
         rimTopZ: Float = 0f,
+        cutouts: List<CutoutObb> = emptyList(),
     ) {
-        for (ti in tris) {
-            val a = idx[ti * 3]; var b = idx[ti * 3 + 1]; var c = idx[ti * 3 + 2]
-            val area2 = (xy[b * 2] - xy[a * 2]) * (xy[c * 2 + 1] - xy[a * 2 + 1]) -
-                (xy[c * 2] - xy[a * 2]) * (xy[b * 2 + 1] - xy[a * 2 + 1])
-            if (area2 < 0f) { val t = b; b = c; c = t }
-            emitTri(
-                acc,
-                xy[a * 2], xy[a * 2 + 1], zMax,
-                xy[b * 2], xy[b * 2 + 1], zMax,
-                xy[c * 2], xy[c * 2 + 1], zMax,
-                0f, 0f, 1f, topHex, 1f, 1f, layerOrder, 0f, false, null,
-            )
+        if (cutouts.isEmpty()) {
+            for (ti in tris) {
+                val a = idx[ti * 3]; var b = idx[ti * 3 + 1]; var c = idx[ti * 3 + 2]
+                val area2 = (xy[b * 2] - xy[a * 2]) * (xy[c * 2 + 1] - xy[a * 2 + 1]) -
+                    (xy[c * 2] - xy[a * 2]) * (xy[b * 2 + 1] - xy[a * 2 + 1])
+                if (area2 < 0f) { val t = b; b = c; c = t }
+                emitTri(
+                    acc,
+                    xy[a * 2], xy[a * 2 + 1], zMax,
+                    xy[b * 2], xy[b * 2 + 1], zMax,
+                    xy[c * 2], xy[c * 2 + 1], zMax,
+                    0f, 0f, 1f, topHex, 1f, 1f, layerOrder, 0f, false, null,
+                )
+            }
+        } else {
+            val cutPolys = subtractObbsFromTriangles(xy, idx, tris, cutouts)
+            for (poly in cutPolys) {
+                if (poly.size < 3) continue
+                val p0 = poly[0]
+                for (k in 1 until poly.size - 1) {
+                    val p1 = poly[k]; val p2 = poly[k + 1]
+                    emitTri(
+                        acc,
+                        p0.first, p0.second, zMax,
+                        p1.first, p1.second, zMax,
+                        p2.first, p2.second, zMax,
+                        0f, 0f, 1f, topHex, 1f, 1f, layerOrder, 0f, false, null,
+                    )
+                }
+            }
         }
         if (zMax > zMin + 1e-4f) {
             for (e in extractComponentBoundaryEdges(xy, idx, tris)) {
@@ -2103,15 +2289,15 @@ class IosAnalyticSpring(
  * - Exact Android spring physics (`k=280/320/260`, `ζ=0.88/0.90/0.92`), fling inertia `exp(-4.5 * dt)`, & `GUIDE` follow
  */
 class IosCamera3DController {
-    var cx: Float = 0f
-    var cy: Float = 60f
-    var scale: Float = 4f
-    var yaw: Float = IosFloor2Coords.BIOTECH_PDF_ROT_RAD.toFloat()
-    var pitchDeg: Float = 52f
+    var cx: Float by mutableFloatStateOf(0f)
+    var cy: Float by mutableFloatStateOf(60f)
+    var scale: Float by mutableFloatStateOf(4f)
+    var yaw: Float by mutableFloatStateOf(IosFloor2Coords.BIOTECH_PDF_ROT_RAD.toFloat())
+    var pitchDeg: Float by mutableFloatStateOf(52f)
     var viewportW: Int = 1170
     var viewportH: Int = 2532
     var density: Float = 3f
-    var northRotRad: Float = IosFloor2Coords.NORTH_ROT_RAD.toFloat()
+    var northRotRad: Float by mutableFloatStateOf(IosFloor2Coords.NORTH_ROT_RAD.toFloat())
 
     val is3D: Boolean get() = pitchDeg >= 10f
     val fovYDeg: Float get() = IosFloor2Coords.lerp(14f, 45f, IosFloor2Coords.smoothstep(0f, 32f, pitchDeg))
@@ -2320,8 +2506,8 @@ class IosCamera3DController {
         val zFar = 4.2f * dist + 420f
         if (pitchDeg < 0.2f) {
             val halfH = viewportH / (2f * scale); val halfW = viewportW / (2f * scale)
-            setOrthoGL(projMat, -halfW, halfW, -halfH, halfH, zNear, zFar)
-            setOrthoMetal(metalProjMat, -halfW, halfW, -halfH, halfH, zNear, zFar)
+            setOrthoGL(projMat, -halfW, halfW, -halfH, halfH, dist - 25f, dist + 25f)
+            setOrthoMetal(metalProjMat, -halfW, halfW, -halfH, halfH, dist - 25f, dist + 25f)
         } else {
             setPerspectiveGL(projMat, fovYDeg, aspect, zNear, zFar)
             setPerspectiveMetal(metalProjMat, fovYDeg, aspect, zNear, zFar)
@@ -2552,7 +2738,8 @@ class IosFloor2SkiaProjectiveRenderer {
                 if (p.doubleSided && alpha < 0.9f) {
                     val vLen = sqrt(vx * vx + vy * vy + vz * vz).coerceAtLeast(1e-5f)
                     val fresnel = (1f - (ndv / vLen).coerceIn(0f, 1f)).pow(2.4f)
-                    alpha = (alpha + 0.32f * fresnel).coerceIn(alpha, 0.70f)
+                    alpha = (alpha + 0.32f * fresnel).coerceIn(alpha, 0.70f) * extrudeK
+                    if (alpha < 0.015f) continue
                 }
 
                 drawList.add(
@@ -3078,14 +3265,18 @@ fun IosFloor2Map3DView(
         }
     }
 
-    val activeChunk = remember(scanManifest, photoModeOn, camera.cx, camera.cy) {
-        if (!photoModeOn) null
-        else scanManifest?.chunks?.firstOrNull { ch ->
-            ch.aabbLocal.size >= 6 &&
-                camera.cx in (ch.aabbLocal[0] - 20f)..(ch.aabbLocal[3] + 20f) &&
-                camera.cy in (ch.aabbLocal[1] - 20f)..(ch.aabbLocal[4] + 20f)
+    val activeChunk by remember(scanManifest, photoModeOn, camera) {
+        derivedStateOf {
+            if (!photoModeOn) null
+            else scanManifest?.chunks?.firstOrNull { ch ->
+                ch.aabbLocal.size >= 6 &&
+                    camera.cx in (ch.aabbLocal[0] - 20f)..(ch.aabbLocal[3] + 20f) &&
+                    camera.cy in (ch.aabbLocal[1] - 20f)..(ch.aabbLocal[4] + 20f)
+            }
         }
     }
+    val is3D by remember(camera) { derivedStateOf { camera.is3D } }
+    val showCompassReset by remember(camera) { derivedStateOf { camera.showCompassReset } }
 
     Box(
         modifier = modifier
@@ -3221,9 +3412,9 @@ fun IosFloor2Map3DView(
                 onClick = { camera.fitBbox(scene.bboxLocal, animate = true) },
             )
             HudPillButton(
-                label = if (camera.is3D) "2D" else "3D",
-                bg = if (camera.is3D) palette.hudActiveBg else palette.hudSurface,
-                fg = if (camera.is3D) palette.hudActiveInk else palette.hudInk,
+                label = if (is3D) "2D" else "3D",
+                bg = if (is3D) palette.hudActiveBg else palette.hudSurface,
+                fg = if (is3D) palette.hudActiveInk else palette.hudInk,
                 onClick = {
                     val to3D = camera.toggle2D3D()
                     onViewModeChanged(
@@ -3241,10 +3432,10 @@ fun IosFloor2Map3DView(
                     wide = true,
                     onClick = {
                         photoModeOn = !photoModeOn
-                        if (photoModeOn && !camera.is3D) camera.setPitchAnimated(52f)
+                        if (photoModeOn && !is3D) camera.setPitchAnimated(52f)
                         onViewModeChanged(
                             if (photoModeOn) IosMap3DViewMode.HYBRID_3D_PHOTO
-                            else if (camera.is3D) IosMap3DViewMode.PROGRAMMATIC_3D
+                            else if (is3D) IosMap3DViewMode.PROGRAMMATIC_3D
                             else IosMap3DViewMode.PROGRAMMATIC_2D,
                         )
                     },
@@ -3267,7 +3458,7 @@ fun IosFloor2Map3DView(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (camera.showCompassReset) {
+            if (showCompassReset) {
                 Surface(
                     modifier = Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
                         .clickable { camera.resetCompassNorth(toggleBiotechPdfIfNorth = true) },
@@ -3280,7 +3471,7 @@ fun IosFloor2Map3DView(
                             color = Color(0xFFDC2626),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.rotate(camera.compassNeedleDeg),
+                            modifier = Modifier.graphicsLayer { rotationZ = camera.compassNeedleDeg },
                         )
                     }
                 }

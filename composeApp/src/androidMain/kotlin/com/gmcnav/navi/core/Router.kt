@@ -1,5 +1,6 @@
 package com.gmcnav.navi.core
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
@@ -46,8 +47,10 @@ class Router(val b: Building) {
     private val came: IntArray
     private val visit: IntArray
     private val pen: ByteArray
-    /** 1 = closed by the user (blocked passage). Indexed by compact state id. */
-    private val blocked: ByteArray
+    /** Immutable atomic snapshot of blocked cells + version: eliminates races between UI config sync and background A*. */
+    private class BlockedState(val ver: Int, val cells: ByteArray)
+    private val blockLock = Any()
+    @Volatile private var blockedState: BlockedState
     /** Railings / dividers between stair flights (static): impassable. Indexed by compact state id. */
     private val fence: ByteArray
     /** Stair connector attachment cells per (conn id, floor) when its flights are fenced apart (see [stairFlights]). */
@@ -62,13 +65,17 @@ class Router(val b: Building) {
     @Volatile var userLevel = 1
         set(v) { if (field != v) { field = v; stateVer++ } }
 
-    /** Version of everything reachability depends on (access, closures, pass level): bumps invalidate [labels]. */
+    /** Version of access/pass-level reachability state: bumps invalidate [labels]. */
     @Volatile private var stateVer = 0
 
     /** Plan cancellation: a new plan bumps [gen]; searches started for an older one (see [myGen]) stop early. */
-    @Volatile var gen = 0
+    private val genCounter = AtomicInteger(0)
+    var gen: Int
+        get() = genCounter.get()
+        set(v) { genCounter.set(v) }
+    fun bumpGen(): Int = genCounter.incrementAndGet()
     val myGen = ThreadLocal<Int?>()
-    fun cancelled(): Boolean { val m = myGen.get() ?: return false; return m != gen }
+    fun cancelled(): Boolean { val m = myGen.get() ?: return false; return m != genCounter.get() }
     /** Fallback search: restricted cells are passable at +120 s each (only the unavoidable barrier gets crossed). */
     @Volatile var softAccess = false
     /** Guest / basic pass: cells walked during calibration cost ×[WALKED_FACTOR] (public paths preferred); others neutral. */
@@ -122,7 +129,8 @@ class Router(val b: Building) {
         }
         base[nF] = acc
         total = acc
-        g = FloatArray(total); came = IntArray(total); visit = IntArray(total); pen = ByteArray(total); blocked = ByteArray(total)
+        g = FloatArray(total); came = IntArray(total); visit = IntArray(total); pen = ByteArray(total)
+        blockedState = BlockedState(0, ByteArray(total))
         accessLevel = ByteArray(total)
         fence = ByteArray(total)
         rebuildAccess()
@@ -161,7 +169,12 @@ class Router(val b: Building) {
         return base[fi] + cum[fi][w] + java.lang.Long.bitCount(word and (bit - 1))
     }
 
-    fun open(fi: Int, cell: Int): Boolean { val s = sid(fi, cell); return s >= 0 && fence[s].toInt() == 0 && blocked[s].toInt() == 0 && accessLevel[s] <= userLevel }
+    fun open(fi: Int, cell: Int): Boolean = openWith(fi, cell, blockedState.cells)
+
+    private fun openWith(fi: Int, cell: Int, blk: ByteArray): Boolean {
+        val s = sid(fi, cell)
+        return s >= 0 && fence[s].toInt() == 0 && blk[s].toInt() == 0 && accessLevel[s] <= userLevel
+    }
 
     /**
      * A grid step into a one-way (exit) line cell is free when it goes along the exit direction (cos > 0.3).
@@ -255,7 +268,9 @@ class Router(val b: Building) {
      * Starting inside a restricted place is allowed: the restricted cells connected to a start that is itself restricted
      * (the room, its door line) are passable for this query.
      */
-    fun startExempt(starts: List<GridPt>): Set<Int> {
+    fun startExempt(starts: List<GridPt>): Set<Int> = startExemptWith(starts, blockedState.cells)
+
+    private fun startExemptWith(starts: List<GridPt>, blk: ByteArray): Set<Int> {
         val out = HashSet<Int>()
         for (st in starts) {
             val s0 = sid(st.fi, st.cell)
@@ -267,7 +282,7 @@ class Router(val b: Building) {
                     val nr = r + DR[k]; val nc = c + DC[k]
                     if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue
                     val ncell = nr * cols + nc; val ns = sid(st.fi, ncell)
-                    if (ns < 0 || ns in out || fence[ns].toInt() != 0 || blocked[ns].toInt() != 0 || accessLevel[ns] <= userLevel) continue
+                    if (ns < 0 || ns in out || fence[ns].toInt() != 0 || blk[ns].toInt() != 0 || accessLevel[ns] <= userLevel) continue
                     out.add(ns); q.add(ncell)
                 }
             }
@@ -276,7 +291,10 @@ class Router(val b: Building) {
     }
 
     /** Passable and not closed by the user: where "my location" may be. */
-    fun walkable(fi: Int, cell: Int): Boolean { val s = sid(fi, cell); return s >= 0 && fence[s].toInt() == 0 && blocked[s].toInt() == 0 }
+    fun walkable(fi: Int, cell: Int): Boolean {
+        val s = sid(fi, cell)
+        return s >= 0 && fence[s].toInt() == 0 && blockedState.cells[s].toInt() == 0
+    }
 
     /**
      * Stair flights. Where a stairwell's flights are drawn with arrows in opposite directions they are separate flights
@@ -395,19 +413,129 @@ class Router(val b: Building) {
     }
 
     // ------------------------------------------------------------------ closures
-    fun clearBlocked() { java.util.Arrays.fill(blocked, 0); stateVer++ }
+    inner class BlockedEditor internal constructor(private val cells: ByteArray) {
+        /** Marks a disc of passable cells as impassable (a circular closed passage / door). */
+        fun blockDisc(fi: Int, x: Double, y: Double, radius: Double) {
+            if (fi !in 0 until nF || radius <= 0.0 || !x.isFinite() || !y.isFinite()) return
+            val r0 = b.row(y); val c0 = b.col(x); val rc = ceil(radius / b.res).toInt()
+            for (dr in -rc..rc) for (dc in -rc..rc) {
+                if (dr * dr + dc * dc > rc * rc) continue
+                val r = r0 + dr; val c = c0 + dc
+                if (!b.inGrid(r, c)) continue
+                val s = sid(fi, r * cols + c)
+                if (s >= 0) cells[s] = 1
+            }
+        }
+
+        /**
+         * Rasterizes the exact polygon interior (even-odd scanline fill on grid cell centers) plus 4-connected
+         * boundary edges so A* routes cleanly around polygonal closures & masked zones without blocking false discs outside.
+         */
+        fun blockPolygon(fi: Int, poly: List<Pair<Double, Double>>) {
+            if (fi !in 0 until nF || poly.size < 3) return
+            val gridMaxX = b.x0 + cols * b.res
+            val gridMinY = b.y1 - rows * b.res
+            var minX = Double.POSITIVE_INFINITY
+            var maxX = Double.NEGATIVE_INFINITY
+            var minY = Double.POSITIVE_INFINITY
+            var maxY = Double.NEGATIVE_INFINITY
+            for ((px, py) in poly) {
+                if (!px.isFinite() || !py.isFinite()) return
+                if (px < minX) minX = px
+                if (px > maxX) maxX = px
+                if (py < minY) minY = py
+                if (py > maxY) maxY = py
+            }
+            if (maxX < b.x0 || minX > gridMaxX || maxY < gridMinY || minY > b.y1) return
+
+            val r0 = b.row(maxY).coerceIn(0, rows - 1)
+            val r1 = b.row(minY).coerceIn(0, rows - 1)
+            val c0 = b.col(minX).coerceIn(0, cols - 1)
+            val c1 = b.col(maxX).coerceIn(0, cols - 1)
+
+            val xs = DoubleArray(poly.size)
+            for (r in r0..r1) {
+                val py = b.yOf(r)
+                var count = 0
+                var j = poly.size - 1
+                for (i in poly.indices) {
+                    val xi = poly[i].first; val yi = poly[i].second
+                    val xj = poly[j].first; val yj = poly[j].second
+                    if ((yi > py) != (yj > py)) {
+                        xs[count++] = xi + (py - yi) * (xj - xi) / (yj - yi)
+                    }
+                    j = i
+                }
+                if (count >= 2) {
+                    java.util.Arrays.sort(xs, 0, count)
+                    var k = 0
+                    while (k + 1 < count) {
+                        val xa = xs[k]; val xb = xs[k + 1]
+                        val ca = max(c0, ceil((xa - b.x0) / b.res - 0.5).toInt())
+                        val cb = min(c1, floor((xb - b.x0) / b.res - 0.5).toInt())
+                        for (c in ca..cb) {
+                            val s = sid(fi, r * cols + c)
+                            if (s >= 0) cells[s] = 1
+                        }
+                        k += 2
+                    }
+                }
+            }
+
+            fun markCell(r: Int, c: Int) {
+                if (!b.inGrid(r, c)) return
+                val s = sid(fi, r * cols + c)
+                if (s >= 0) cells[s] = 1
+            }
+            for (i in poly.indices) {
+                val (x0, y0) = poly[i]
+                val (x1, y1) = poly[(i + 1) % poly.size]
+                val steps = maxOf(1, ceil(hypot(x1 - x0, y1 - y0) / (b.res / 4.0)).toInt()).coerceAtMost(4000)
+                var pr = Int.MIN_VALUE; var pc = 0
+                for (k in 0..steps) {
+                    val t = k.toDouble() / steps
+                    val r = b.row(y0 + (y1 - y0) * t)
+                    val c = b.col(x0 + (x1 - x0) * t)
+                    if (r == pr && c == pc) continue
+                    if (pr != Int.MIN_VALUE && abs(r - pr) == 1 && abs(c - pc) == 1) markCell(pr, c)
+                    markCell(r, c)
+                    pr = r; pc = c
+                }
+            }
+        }
+    }
+
+    /** Atomically replaces all blocked cells in one lock-free-to-readers snapshot swap. */
+    fun replaceBlocked(apply: BlockedEditor.() -> Unit) {
+        val nextCells = ByteArray(total)
+        BlockedEditor(nextCells).apply()
+        synchronized(blockLock) {
+            blockedState = BlockedState(blockedState.ver + 1, nextCells)
+        }
+    }
+
+    fun clearBlocked() {
+        synchronized(blockLock) {
+            blockedState = BlockedState(blockedState.ver + 1, ByteArray(total))
+        }
+    }
 
     /** Marks a disc of passable cells as impassable (a closed passage / door). */
     fun block(fi: Int, x: Double, y: Double, radius: Double) {
-        val r0 = b.row(y); val c0 = b.col(x); val rc = ceil(radius / b.res).toInt()
-        for (dr in -rc..rc) for (dc in -rc..rc) {
-            if (dr * dr + dc * dc > rc * rc) continue
-            val r = r0 + dr; val c = c0 + dc
-            if (!b.inGrid(r, c)) continue
-            val s = sid(fi, r * cols + c)
-            if (s >= 0) blocked[s] = 1
+        synchronized(blockLock) {
+            val nextCells = blockedState.cells.copyOf()
+            BlockedEditor(nextCells).blockDisc(fi, x, y, radius)
+            blockedState = BlockedState(blockedState.ver + 1, nextCells)
         }
-        stateVer++
+    }
+
+    /** Marks the exact interior and boundary of a polygon as impassable. */
+    fun blockPolygon(fi: Int, poly: List<Pair<Double, Double>>) {
+        synchronized(blockLock) {
+            val nextCells = blockedState.cells.copyOf()
+            BlockedEditor(nextCells).blockPolygon(fi, poly)
+            blockedState = BlockedState(blockedState.ver + 1, nextCells)
+        }
     }
 
     // ------------------------------------------------------------------ reachability: connected areas of the grid
@@ -418,12 +546,13 @@ class Router(val b: Building) {
     private var labKey: String? = null; private var lab: IntArray? = null
     private var labSoftKey: String? = null; private var labSoft: IntArray? = null
 
-    private fun labels(soft: Boolean, allow: Set<String>, avoid: Set<Int>): IntArray {
-        val key = "$stateVer|$userLevel|${allow.sorted()}|${avoid.sorted()}"
+    private fun labels(soft: Boolean, allow: Set<String>, avoid: Set<Int>, bs: BlockedState): IntArray {
+        val key = "$stateVer|${bs.ver}|$userLevel|${allow.sorted()}|${avoid.sorted()}"
         if (soft) { if (labSoftKey == key) return labSoft!! } else if (labKey == key) return lab!!
+        val blk = bs.cells
         val L = IntArray(total); var comp = 0
         val queue = IntArray(total)
-        fun pass(x: Int) = fence[x].toInt() == 0 && blocked[x].toInt() == 0 && (soft || accessLevel[x] <= userLevel || oneWay.containsKey(x))
+        fun pass(x: Int) = fence[x].toInt() == 0 && blk[x].toInt() == 0 && (soft || accessLevel[x] <= userLevel || oneWay.containsKey(x))
         for (fi in 0 until nF) for (cell in 0 until nCells) {
             val s0 = sid(fi, cell); if (s0 < 0 || L[s0] != 0 || !pass(s0)) continue
             comp++; L[s0] = comp; var qh = 0; var qt = 0; queue[qt++] = cell
@@ -456,8 +585,9 @@ class Router(val b: Building) {
     /** True when no start can reach any goal for sure (different connected areas). Starts inside a restricted room: unknown. */
     @Synchronized
     fun surelyUnreachable(q: RouteQuery, soft: Boolean): Boolean {
-        if (!soft && startExempt(q.starts).isNotEmpty()) return false
-        val L = labels(soft, q.allow, q.avoidConn)
+        val bs = blockedState
+        if (!soft && startExemptWith(q.starts, bs.cells).isNotEmpty()) return false
+        val L = labels(soft, q.allow, q.avoidConn, bs)
         val sl = HashSet<Int>()
         for (st in q.starts) { val x = sid(st.fi, st.cell); if (x < 0 || L[x] == 0) return false; sl.add(L[x]) }
         for (gp in q.goals) { val x = sid(gp.fi, gp.cell); if (x >= 0 && L[x] in sl) return false }
@@ -473,8 +603,10 @@ class Router(val b: Building) {
      */
     @Synchronized
     fun crossingsFromGoal(q: RouteQuery): List<Pair<Int, AccessLine?>>? {
-        if (startExempt(q.starts).isNotEmpty() || q.goals.isEmpty()) return null
-        val L = labels(false, q.allow, q.avoidConn)
+        val bs = blockedState
+        val blk = bs.cells
+        if (startExemptWith(q.starts, blk).isNotEmpty() || q.goals.isEmpty()) return null
+        val L = labels(false, q.allow, q.avoidConn, bs)
         val sl = q.starts.mapNotNull { st -> sid(st.fi, st.cell).takeIf { it >= 0 && L[it] != 0 }?.let { L[it] } }.toSet()
         if (sl.isEmpty()) return null
         gid++; val tag = gid * 2
@@ -496,12 +628,12 @@ class Router(val b: Building) {
                     val nr = r + DR[k]; val nc = c + DC[k]
                     if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue
                     val ns = sid(f, nr * cols + nc)
-                    if (ns < 0 || fence[ns].toInt() != 0 || blocked[ns].toInt() != 0) continue
+                    if (ns < 0 || fence[ns].toInt() != 0 || blk[ns].toInt() != 0) continue
                     touch(ns, f * nCells + nr * cols + nc)
                 }
                 if (hasEdge[xs]) edges[state]?.forEach { e ->
                     if (e.conn.kind in q.allow && e.conn.id !in q.avoidConn) {
-                        val ts = sid(e.to / nCells, e.to % nCells); if (ts >= 0 && blocked[ts].toInt() == 0) touch(ts, e.to)
+                        val ts = sid(e.to / nCells, e.to % nCells); if (ts >= 0 && blk[ts].toInt() == 0) touch(ts, e.to)
                     }
                 }
             }
@@ -513,8 +645,9 @@ class Router(val b: Building) {
     /** The cell of the starts' area nearest to the goal (same rule as [nearestReachable]); -1 = unknown (use the BFS). */
     @Synchronized
     fun nearestInArea(q: RouteQuery): Int {
-        if (startExempt(q.starts).isNotEmpty() || q.goals.isEmpty()) return -1
-        val L = labels(false, q.allow, q.avoidConn)
+        val bs = blockedState
+        if (startExemptWith(q.starts, bs.cells).isNotEmpty() || q.goals.isEmpty()) return -1
+        val L = labels(false, q.allow, q.avoidConn, bs)
         val sl = q.starts.mapNotNull { st -> sid(st.fi, st.cell).takeIf { it >= 0 && L[it] != 0 }?.let { L[it] } }.toSet()
         if (sl.isEmpty()) return -1
         val gfi = q.goals.first().fi
@@ -564,6 +697,8 @@ class Router(val b: Building) {
 
     @Synchronized
     fun route(q: RouteQuery): RawPath? {
+        val bs = blockedState
+        val blk = bs.cells
         gid++
         val openTag = gid * 2; val closedTag = gid * 2 + 1
         var nGoals = 0
@@ -582,7 +717,7 @@ class Router(val b: Building) {
         val hk = if (pw) WALKED_FACTOR else 1.0          // keep the heuristic admissible under the discount
         // soft access search: from an area that does not contain the goal at least one restricted cell must be crossed
         // (+120 s) — added to the heuristic (still a lower bound), so A* does not flood ~150 m around before crossing
-        val labS: IntArray? = if (softAccess && labKey == "$stateVer|$userLevel|${q.allow.sorted()}|${q.avoidConn.sorted()}") lab else null
+        val labS: IntArray? = if (softAccess && labKey == "$stateVer|${bs.ver}|$userLevel|${q.allow.sorted()}|${q.avoidConn.sorted()}") lab else null
         val goalLab = HashSet<Int>()
         if (labS != null) for (s0 in q.goals) { val x = sid(s0.fi, s0.cell); if (x >= 0) goalLab.add(labS[x]) }
         fun h0(f: Int, r: Int, c: Int): Double {
@@ -605,11 +740,11 @@ class Router(val b: Building) {
         val penCells = q.penalCells
         if (penCells != null) for (s in penCells) { val c = sid(s / nCells, s % nCells); if (c >= 0) pen[c] = 1 }
         val penF = q.penalFactor
-        val exempt = startExempt(q.starts)
+        val exempt = startExemptWith(q.starts, blk)
         val ex: Set<Int>? = exempt.ifEmpty { null }
         val soft = softAccess
         val lvlU = userLevel
-        fun ok(f: Int, cell: Int): Boolean { val x = sid(f, cell); return x >= 0 && fence[x].toInt() == 0 && blocked[x].toInt() == 0 && (soft || accessLevel[x] <= lvlU || (ex != null && x in ex)) }
+        fun ok(f: Int, cell: Int): Boolean { val x = sid(f, cell); return x >= 0 && fence[x].toInt() == 0 && blk[x].toInt() == 0 && (soft || accessLevel[x] <= lvlU || (ex != null && x in ex)) }
         heap.clear()
         for (s in q.starts) {
             val c = sid(s.fi, s.cell); if (c < 0) continue
@@ -633,7 +768,7 @@ class Router(val b: Building) {
                 if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue
                 val ncell = nr * cols + nc
                 val ns = sid(f, ncell)
-                if (ns < 0 || fence[ns].toInt() != 0 || blocked[ns].toInt() != 0) continue
+                if (ns < 0 || fence[ns].toInt() != 0 || blk[ns].toInt() != 0) continue
                 val restricted = accessLevel[ns] > lvlU && (ex == null || ns !in ex) && !freeExit(ns, DR[k], DC[k])
                 if (restricted && !soft) continue
                 if (k >= 4 && (!ok(f, r * cols + nc) || !ok(f, nr * cols + c))) continue
@@ -651,7 +786,7 @@ class Router(val b: Building) {
                 if (e.conn.kind !in q.allow || e.conn.id in q.avoidConn) continue
                 val tf = e.to / nCells; val tc = e.to - tf * nCells
                 val ts = sid(tf, tc)
-                if (ts < 0 || blocked[ts].toInt() != 0 || (accessLevel[ts] > lvlU && !soft && (ex == null || ts !in ex)) || visit[ts] == closedTag) continue
+                if (ts < 0 || blk[ts].toInt() != 0 || (accessLevel[ts] > lvlU && !soft && (ex == null || ts !in ex)) || visit[ts] == closedTag) continue
                 val ng = gs + e.cost
                 if (visit[ts] != openTag || ng < g[ts]) {
                     g[ts] = ng.toFloat(); visit[ts] = openTag; came[ts] = s
@@ -675,13 +810,14 @@ class Router(val b: Building) {
      */
     @Synchronized
     fun nearestReachable(q: RouteQuery): Int {
+        val blk = blockedState.cells
         gid++
         val tag = gid * 2
         val goals = q.goals.filter { sid(it.fi, it.cell) >= 0 || true }
         if (goals.isEmpty()) return -1
         val gfi = goals.first().fi
         val gpts = goals.filter { it.fi == gfi }.map { doubleArrayOf(b.xOf(it.cell % cols), b.yOf(it.cell / cols)) }
-        val exempt = startExempt(q.starts)
+        val exempt = startExemptWith(q.starts, blk)
         var best = -1; var bestD = Double.MAX_VALUE
         val queue = IntArray(total.coerceAtMost(8_000_000)); var qh = 0; var qt = 0
         fun push(state: Int) {
@@ -701,7 +837,7 @@ class Router(val b: Building) {
                 val nr = r + DR[k]; val nc = c + DC[k]
                 if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue
                 val ns = sid(f, nr * cols + nc)
-                if (ns < 0 || fence[ns].toInt() != 0 || blocked[ns].toInt() != 0) continue
+                if (ns < 0 || fence[ns].toInt() != 0 || blk[ns].toInt() != 0) continue
                 if (accessLevel[ns] > userLevel && ns !in exempt && !freeExit(ns, DR[k], DC[k])) continue
                 push(f * nCells + nr * cols + nc)
             }
@@ -715,22 +851,25 @@ class Router(val b: Building) {
 
     // ------------------------------------------------------------------ path -> route
     /** Line of sight on the grid (no squeezing diagonally between two walls, closures respected). */
-    fun los(fi: Int, r0: Int, c0: Int, r1: Int, c1: Int): Boolean {
+    fun los(fi: Int, r0: Int, c0: Int, r1: Int, c1: Int): Boolean =
+        losWith(fi, r0, c0, r1, c1, blockedState.cells)
+
+    private fun losWith(fi: Int, r0: Int, c0: Int, r1: Int, c1: Int, blk: ByteArray): Boolean {
         val dr = (r1 - r0).toDouble(); val dc = (c1 - c0).toDouble()
         val n = ceil(max(abs(dr), abs(dc)) * 2).toInt()
         for (i in 1 until n) {
             val t = i.toDouble() / n
             val r = r0 + dr * t; val c = c0 + dc * t
             val ri = round(r).toInt(); val ci = round(c).toInt()
-            if (!open(fi, ri * cols + ci)) return false
+            if (!openWith(fi, ri * cols + ci, blk)) return false
             val rf = floor(r).toInt(); val cf = floor(c).toInt()
-            if (!open(fi, rf * cols + cf) && !open(fi, (rf + 1) * cols + cf + 1)) return false
-            if (!open(fi, rf * cols + cf + 1) && !open(fi, (rf + 1) * cols + cf)) return false
+            if (!openWith(fi, rf * cols + cf, blk) && !openWith(fi, (rf + 1) * cols + cf + 1, blk)) return false
+            if (!openWith(fi, rf * cols + cf + 1, blk) && !openWith(fi, (rf + 1) * cols + cf, blk)) return false
         }
         return true
     }
 
-    private fun smoothLeg(fi: Int, cells: IntArray): IntArray {
+    private fun smoothLeg(fi: Int, cells: IntArray, blk: ByteArray): IntArray {
         if (cells.size <= 2) return cells
         val out = ArrayList<Int>(); out.add(cells[0])
         var i = 0
@@ -740,7 +879,7 @@ class Router(val b: Building) {
             val ri = cells[i] / cols; val ci = cells[i] % cols
             var k = i + 2
             while (k <= lim) {
-                if (los(fi, ri, ci, cells[k] / cols, cells[k] % cols)) j = k else if (k - j > 25) break
+                if (losWith(fi, ri, ci, cells[k] / cols, cells[k] % cols, blk)) j = k else if (k - j > 25) break
                 k++
             }
             out.add(cells[j]); i = j
@@ -749,6 +888,7 @@ class Router(val b: Building) {
     }
 
     fun buildRoute(raw: RawPath, label: String): Route {
+        val blk = blockedState.cells
         val st = raw.states
         val legs = ArrayList<Leg>()
         val steps = ArrayList<ConnStep>()
@@ -758,7 +898,7 @@ class Router(val b: Building) {
         fun flush(endExcl: Int) {
             val f = st[segStart] / nCells
             val cells = IntArray(endExcl - segStart) { st[segStart + it] - f * nCells }
-            val sm = smoothLeg(f, cells)
+            val sm = smoothLeg(f, cells, blk)
             val xs = DoubleArray(sm.size) { b.xOf(sm[it] % cols) }
             val ys = DoubleArray(sm.size) { b.yOf(sm[it] / cols) }
             val ss = DoubleArray(sm.size)

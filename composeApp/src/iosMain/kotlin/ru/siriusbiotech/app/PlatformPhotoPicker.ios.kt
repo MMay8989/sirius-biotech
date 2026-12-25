@@ -62,9 +62,63 @@ import kotlin.math.roundToInt
 private const val MAX_PHOTO_SIDE_PX = 2048.0
 private const val TARGET_MAX_PHOTO_BYTES = 3_600_000
 private const val MAX_PICKED_FILE_BYTES = 10 * 1024 * 1024
+private const val MAX_PICKED_IMAGE_FILE_BYTES: ULong = 41_943_040UL
 private const val PHOTO_DOWNSCALE_FACTOR = 0.8
 private const val MIN_DOWNSCALED_SIDE_PX = 256.0
 private val JPEG_QUALITY_STEPS = doubleArrayOf(0.94, 0.88, 0.82, 0.74, 0.65, 0.55)
+private val SUPPORTED_CHAT_IMAGE_MIMES = setOf("image/jpeg", "image/png", "image/webp")
+private val SUPPORTED_CHAT_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp")
+
+private fun detectRasterImageMime(bytes: ByteArray): String? {
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() &&
+        bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    ) {
+        return "image/jpeg"
+    }
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() &&
+        bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte() &&
+        bytes[4] == 0x0D.toByte() &&
+        bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() &&
+        bytes[7] == 0x0A.toByte()
+    ) {
+        return "image/png"
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() &&
+        bytes[9] == 'E'.code.toByte() &&
+        bytes[10] == 'B'.code.toByte() &&
+        bytes[11] == 'P'.code.toByte()
+    ) {
+        return "image/webp"
+    }
+    return null
+}
+
+private fun isGifBytes(bytes: ByteArray): Boolean =
+    bytes.size >= 6 &&
+        bytes[0] == 'G'.code.toByte() &&
+        bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == '8'.code.toByte() &&
+        (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+        bytes[5] == 'a'.code.toByte()
+
+private fun ensureJpgFileName(name: String): String {
+    val trimmed = name.trim().ifBlank { "photo.jpg" }
+    val dot = trimmed.lastIndexOf('.')
+    val base = if (dot > 0) trimmed.substring(0, dot) else trimmed
+    return "$base.jpg"
+}
 
 /**
  * Retains the active UIKit picker delegate strongly until the picker finishes or is cancelled,
@@ -183,8 +237,8 @@ private class PhPickerDelegate(
         picker.dismissViewControllerAnimated(true, completion = null)
         val first = didFinishPicking.firstOrNull() as? PHPickerResult
         if (first == null) {
+            // P2-31: User cancelled PHPicker — do not invoke onResult(null) (matches Android).
             ActivePickerHolder.activeDelegate = null
-            dispatch_async(dispatch_get_main_queue()) { onResult(null) }
             return
         }
         val provider = first.itemProvider
@@ -223,8 +277,8 @@ private class ImagePickerDelegate(
 
     override fun imagePickerControllerDidCancel(picker: UIImagePickerController) {
         picker.dismissViewControllerAnimated(true, completion = null)
+        // P2-31: User cancelled camera — do not invoke onResult(null).
         ActivePickerHolder.activeDelegate = null
-        dispatch_async(dispatch_get_main_queue()) { onResult(null) }
     }
 }
 
@@ -234,33 +288,78 @@ private class DocumentPickerDelegate(
     override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
         controller.dismissViewControllerAnimated(true, completion = null)
         val url = didPickDocumentsAtURLs.firstOrNull() as? NSURL
-        val picked = url?.let { selectedUrl ->
-            val accessed = selectedUrl.startAccessingSecurityScopedResource()
-            try {
-                val data = NSData.dataWithContentsOfURL(selectedUrl) ?: return@let null
-                if (data.length == 0UL || data.length > MAX_PICKED_FILE_BYTES.toULong()) return@let null
-                val bytes = data.toPickerByteArray()
-                if (bytes.isEmpty() || bytes.size > MAX_PICKED_FILE_BYTES) return@let null
-                val name = selectedUrl.lastPathComponent?.takeIf { it.isNotBlank() } ?: "file"
-                val ext = selectedUrl.pathExtension?.lowercase().orEmpty()
-                val mime = if (ext.isNotEmpty()) {
-                    UTType.typeWithFilenameExtension(ext)?.preferredMIMEType ?: "application/octet-stream"
-                } else {
-                    "application/octet-stream"
+        if (url == null) {
+            ActivePickerHolder.activeDelegate = null
+            return
+        }
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT.convert(), 0u)) {
+            val picked = run {
+                val accessed = url.startAccessingSecurityScopedResource()
+                try {
+                    val data = NSData.dataWithContentsOfURL(url) ?: return@run null
+                    if (data.length == 0UL) return@run null
+                    val name = url.lastPathComponent?.takeIf { it.isNotBlank() } ?: "file"
+                    val ext = url.pathExtension?.lowercase().orEmpty()
+                    val rawMime = if (ext.isNotEmpty()) {
+                        UTType.typeWithFilenameExtension(ext)?.preferredMIMEType ?: "application/octet-stream"
+                    } else {
+                        "application/octet-stream"
+                    }
+                    val normalizedRawMime = rawMime.substringBefore(';').trim().lowercase().let {
+                        if (it == "image/jpg") "image/jpeg" else it
+                    }
+                    // P1-65: Compress oversized raster images (>3.6 MiB) before hitting the 4 MiB image endpoint.
+                    val isLikelyImage = ext in SUPPORTED_CHAT_IMAGE_EXTS || normalizedRawMime in SUPPORTED_CHAT_IMAGE_MIMES
+                    if (isLikelyImage && data.length > TARGET_MAX_PHOTO_BYTES.toULong() && data.length <= MAX_PICKED_IMAGE_FILE_BYTES) {
+                        val compressed = UIImage.imageWithData(data)?.let(::encodeUiImageToPickedPhoto)
+                        if (compressed != null) {
+                            return@run PickedFile(
+                                bytes = compressed.bytes,
+                                name = ensureJpgFileName(name),
+                                mimeType = compressed.mimeType,
+                            )
+                        }
+                    }
+                    if (data.length > MAX_PICKED_FILE_BYTES.toULong()) return@run null
+                    val bytes = data.toPickerByteArray()
+                    if (bytes.isEmpty() || bytes.size > MAX_PICKED_FILE_BYTES) return@run null
+                    val detectedImageMime = detectRasterImageMime(bytes)
+                    if (detectedImageMime != null) {
+                        if (bytes.size > TARGET_MAX_PHOTO_BYTES) {
+                            val compressed = UIImage.imageWithData(data)?.let(::encodeUiImageToPickedPhoto)
+                                ?: return@run null
+                            PickedFile(
+                                bytes = compressed.bytes,
+                                name = ensureJpgFileName(name),
+                                mimeType = compressed.mimeType,
+                            )
+                        } else {
+                            PickedFile(bytes = bytes, name = name, mimeType = detectedImageMime)
+                        }
+                    } else {
+                        val safeMime = when {
+                            isGifBytes(bytes) -> "image/gif"
+                            normalizedRawMime in SUPPORTED_CHAT_IMAGE_MIMES -> "application/octet-stream"
+                            normalizedRawMime.isNotBlank() -> normalizedRawMime
+                            else -> "application/octet-stream"
+                        }
+                        PickedFile(bytes = bytes, name = name, mimeType = safeMime)
+                    }
+                } finally {
+                    if (accessed) url.stopAccessingSecurityScopedResource()
                 }
-                PickedFile(bytes = bytes, name = name, mimeType = mime)
-            } finally {
-                if (accessed) selectedUrl.stopAccessingSecurityScopedResource()
+            }
+            dispatch_async(dispatch_get_main_queue()) {
+                ActivePickerHolder.activeDelegate = null
+                onResult(picked)
             }
         }
-        ActivePickerHolder.activeDelegate = null
-        dispatch_async(dispatch_get_main_queue()) { onResult(picked) }
     }
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
         controller.dismissViewControllerAnimated(true, completion = null)
+        // P2-31: User cancelled document picker — do not invoke onResult(null).
         ActivePickerHolder.activeDelegate = null
-        dispatch_async(dispatch_get_main_queue()) { onResult(null) }
     }
 }
 

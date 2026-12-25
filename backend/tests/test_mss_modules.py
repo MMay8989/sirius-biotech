@@ -558,12 +558,21 @@ def test_partner_skill_based_round_robin_slot_booking(env):
         ).status_code
         == 201
     )
-    # Alice cannot double-book herself in overlapping 14:05 slot -> 409
+    # Off-grid 14:05 slot rejected with 422 (15-minute alignment, P2-09)
     assert (
         client.post(
             f"/api/v1/partners/{pid}/book-slot",
             headers=h_alice,
             json={"slot_start": "2027-05-19T14:05:00+03:00", "topic": "R&D"},
+        ).status_code
+        == 422
+    )
+    # Alice cannot double-book herself in overlapping 14:00 slot -> 409
+    assert (
+        client.post(
+            f"/api/v1/partners/{pid}/book-slot",
+            headers=h_alice,
+            json={"slot_start": "2027-05-19T14:00:00+03:00", "topic": "R&D"},
         ).status_code
         == 409
     )

@@ -117,6 +117,8 @@ import ru.siriusbiotech.app.data.PendingAttachment
 import ru.siriusbiotech.app.data.Person
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.data.formatDayMonthYear
+import ru.siriusbiotech.app.data.isoMoscowClock
+import ru.siriusbiotech.app.data.isoMoscowDate
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.DialogActionButton
 import ru.siriusbiotech.app.design.LoadingBlock
@@ -218,8 +220,22 @@ private fun isoPreviousDay(isoDate: String): String {
     return "${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}"
 }
 
+private fun canDeleteGroupMessage(
+    myRole: String,
+    isOwn: Boolean,
+    senderRole: String,
+    isSystem: Boolean,
+    isReadOnly: Boolean,
+): Boolean {
+    if (isSystem || isReadOnly) return false
+    if (isOwn) return true
+    // P1-57: Match backend DELETE /api/v1/chats/{chat_id}/messages/{message_id}:
+    // owner may delete any non-system message; admin may delete only regular/former member messages.
+    return myRole == "owner" || (myRole == "admin" && senderRole != "owner" && senderRole != "admin")
+}
+
 private fun formatGroupDateDivider(isoDate: String, todayIso: String, yesterdayIso: String, ru: Boolean): String {
-    val d = isoDate.take(10)
+    val d = isoMoscowDate(isoDate)
     return when {
         d == todayIso -> if (ru) "Сегодня" else "Today"
         d == yesterdayIso -> if (ru) "Вчера" else "Yesterday"
@@ -230,8 +246,8 @@ private fun formatGroupDateDivider(isoDate: String, todayIso: String, yesterdayI
 
 private fun formatGroupChatListDate(isoTimestamp: String, todayIso: String, yesterdayIso: String, ru: Boolean): String {
     if (isoTimestamp.isBlank()) return ""
-    val date = isoTimestamp.take(10)
-    val time = isoTimestamp.substringAfter('T', "").take(5)
+    val date = isoMoscowDate(isoTimestamp)
+    val time = isoMoscowClock(isoTimestamp)
     return when {
         date == todayIso -> time
         date == yesterdayIso -> if (ru) "Вчера" else "Yesterday"
@@ -657,7 +673,7 @@ private fun MssGroupMessageBubble(
         state.people.firstOrNull { it.id == message.senderId }?.name.orEmpty()
     }.ifBlank { if (ru) "Участник" else "Member" }
     val showOrganizerBadge = !own && (senderRole == "owner" || senderRole == "admin")
-    val showDeleteIcon = if (own) !message.pending else (canModerateDelete && !message.pending)
+    val showDeleteIcon = canModerateDelete && !message.pending && message.id > 0
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -956,16 +972,36 @@ private fun MssBubbleAttachmentItem(
 ) {
     val isImage = attachment.mime.startsWith("image/") ||
         attachment.name.equals("Фото", ignoreCase = true) ||
+        attachment.name.equals("Изображение", ignoreCase = true) ||
         attachment.name.equals("Image", ignoreCase = true)
     val bytes = state.attachmentBytes[attachment.id]
+    val isLoadingAttachment = state.attachmentLoading[attachment.id] == true
+    val opener = rememberFileOpener()
+    var openAfterLoad by remember(attachment.id) { mutableStateOf(false) }
+    var openFailed by remember(attachment.id) { mutableStateOf(false) }
 
     LaunchedEffect(chatId, attachment.id) {
         state.loadAttachment(chatId, attachment.id, isImage)
+    }
+    LaunchedEffect(bytes, openAfterLoad) {
+        if (openAfterLoad && bytes != null) {
+            openAfterLoad = false
+            val opened = opener(
+                PickedFile(
+                    bytes = bytes,
+                    name = attachment.name.ifBlank { "file" },
+                    mimeType = attachment.mime.ifBlank { "application/octet-stream" },
+                ),
+            )
+            openFailed = !opened
+        }
     }
 
     if (isImage) {
         val bitmap = rememberImageBitmap(bytes)
         val imageShape = RoundedCornerShape(3.dp) // Widget.Eventicious.Chat.Message.Attachment.Image
+        val canRetry = bytes == null && !isLoadingAttachment
+        val undecodableBytes = bytes != null && bitmap == null
         if (bitmap != null) {
             // Exact MSS `chats/ui/chat/messages/s0.java` clamping: min 120dp x 120dp, max 250dp x 280dp
             val (boxW, boxH) = remember(bitmap.width, bitmap.height) {
@@ -1002,23 +1038,102 @@ private fun MssBubbleAttachmentItem(
                     },
             )
         } else {
+            val placeholderContentColor = if (own) Color.White else SiriusColors.Muted
             Box(
                 modifier = Modifier
                     .width(220.dp)
                     .height(140.dp)
                     .clip(imageShape)
-                    .background(if (own) Color.White.copy(alpha = 0.16f) else SiriusColors.SurfaceDim),
+                    .background(if (own) Color.White.copy(alpha = 0.16f) else SiriusColors.SurfaceDim)
+                    .clickable(enabled = enabled && (canRetry || undecodableBytes)) {
+                        openFailed = false
+                        if (canRetry) {
+                            state.loadAttachment(chatId, attachment.id, isImage = true)
+                        } else if (bytes != null) {
+                            val opened = opener(
+                                PickedFile(
+                                    bytes = bytes,
+                                    name = attachment.name.ifBlank { "image" },
+                                    mimeType = attachment.mime.ifBlank { "image/jpeg" },
+                                ),
+                            )
+                            openFailed = !opened
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(
-                    color = if (own) Color.White else SiriusColors.Accent,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(24.dp),
-                )
+                when {
+                    isLoadingAttachment -> {
+                        CircularProgressIndicator(
+                            color = if (own) Color.White else SiriusColors.Accent,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    undecodableBytes -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.FileText,
+                                contentDescription = null,
+                                tint = if (openFailed) {
+                                    if (own) Color(0xFFFFD5D5) else SiriusColors.Danger
+                                } else {
+                                    placeholderContentColor
+                                },
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            WireText(
+                                text = if (openFailed) {
+                                    if (ru) "Не удалось открыть файл" else "Unable to open file"
+                                } else {
+                                    if (ru) "Открыть файл" else "Open file"
+                                },
+                                size = 12.sp,
+                                lineHeight = 16.sp,
+                                weight = FontWeight.Medium,
+                                color = if (openFailed) {
+                                    if (own) Color(0xFFFFD5D5) else SiriusColors.Danger
+                                } else {
+                                    if (own) Color.White else SiriusColors.Ink
+                                },
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                    else -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.ImageError,
+                                contentDescription = null,
+                                tint = placeholderContentColor,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            WireText(
+                                text = if (ru) "Нажмите, чтобы повторить" else "Tap to retry",
+                                size = 12.sp,
+                                lineHeight = 16.sp,
+                                weight = FontWeight.Medium,
+                                color = placeholderContentColor,
+                                letterSpacing = 0.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
             }
         }
     } else {
-        val opener = rememberFileOpener()
         val fileBg = if (own) {
             Color.White.copy(alpha = 0.14f)
         } else {
@@ -1041,6 +1156,7 @@ private fun MssBubbleAttachmentItem(
                 .background(fileBg)
                 .mssMenuViewPress(enabled = enabled)
                 .clickable(enabled = enabled) {
+                    openFailed = false
                     if (bytes != null) {
                         val opened = opener(
                             PickedFile(
@@ -1049,7 +1165,10 @@ private fun MssBubbleAttachmentItem(
                                 mimeType = attachment.mime.ifBlank { "application/octet-stream" },
                             ),
                         )
-                        if (!opened) state.showShareUnavailable()
+                        openFailed = !opened
+                    } else {
+                        openAfterLoad = true
+                        state.loadAttachment(chatId, attachment.id, isImage = false)
                     }
                 }
                 .padding(4.dp),
@@ -1062,12 +1181,20 @@ private fun MssBubbleAttachmentItem(
                     .background(iconBoxBg),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = WireIcons.FileText,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(22.dp),
-                )
+                if (isLoadingAttachment) {
+                    CircularProgressIndicator(
+                        color = if (own) Color.White else SiriusColors.Accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = WireIcons.FileText,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(
@@ -1085,14 +1212,25 @@ private fun MssBubbleAttachmentItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val fileSubtitle = when {
+                    openFailed -> if (ru) "Не удалось открыть файл" else "Unable to open file"
+                    isLoadingAttachment -> if (ru) "Загрузка…" else "Downloading…"
+                    bytes == null -> "${formatAttachmentSize(attachment.size, ru)} · ${if (ru) "Повторить" else "Retry"}"
+                    else -> formatAttachmentSize(attachment.size, ru)
+                }
                 WireText(
-                    text = formatAttachmentSize(attachment.size, ru),
+                    text = fileSubtitle,
                     size = 10.sp,
                     lineHeight = 13.sp,
                     weight = FontWeight.Medium,
-                    color = sizeColor,
+                    color = if (openFailed) {
+                        if (own) Color(0xFFFFD5D5) else SiriusColors.Danger
+                    } else {
+                        sizeColor
+                    },
                     letterSpacing = 0.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -1485,6 +1623,7 @@ private fun MssGroupMessagesInputBar(
 private fun MssZoomableAttachmentOverlay(
     bytes: ByteArray?,
     onDismiss: () -> Unit,
+    ru: Boolean = true,
 ) {
     val visible = bytes != null && bytes.isNotEmpty()
     var lastBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -1704,11 +1843,26 @@ private fun MssZoomableAttachmentOverlay(
                         },
                 )
             } else {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(34.dp),
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 36.dp),
+                ) {
+                    Icon(
+                        imageVector = WireIcons.ImageError,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    WireText(
+                        text = if (ru) "Не удалось загрузить изображение" else "Failed to load image",
+                        size = 14.sp,
+                        lineHeight = 20.sp,
+                        color = Color.White,
+                        letterSpacing = 0.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
 
             // Top gradient toolbar (`toolbar_gradient_background.xml`: #CC000000 -> transparent)
@@ -1743,7 +1897,7 @@ private fun MssZoomableAttachmentOverlay(
                     ) {
                         Icon(
                             imageVector = WireIcons.Back,
-                            contentDescription = "Назад",
+                            contentDescription = if (ru) "Назад" else "Back",
                             tint = Color.White,
                             modifier = Modifier.size(24.dp),
                         )
@@ -2869,6 +3023,7 @@ fun GroupInfoScreen(state: AppState, groupId: String) {
             onSend = { reason, comment ->
                 state.submitReport("group", groupId, reason, comment) { reportSent = true }
             },
+            ru = ru,
         )
     }
 }
@@ -3542,7 +3697,7 @@ fun GroupChatScreen(state: AppState, groupId: String) {
 
     // Pure KMP chronological date grouping (ZERO java.util.SortedMap)
     val groupedMessages = remember(messages) {
-        messages.groupBy { it.createdAt.take(10) }.entries.sortedBy { it.key }
+        messages.groupBy { it.moscowDate }.entries.sortedBy { it.key }
     }
     val todayMoscow = currentMoscowDate()
     val yesterdayMoscow = remember(todayMoscow) { isoPreviousDay(todayMoscow) }
@@ -3596,7 +3751,8 @@ fun GroupChatScreen(state: AppState, groupId: String) {
         state.people.firstOrNull { it.id == message.senderId }?.name.orEmpty()
     }.ifBlank { if (ru) "Участник" else "Member" }
 
-    val canModerateDelete = details?.myRole == "owner" || details?.myRole == "admin"
+    val myRole = details?.myRole.orEmpty()
+    val isReadOnly = state.isChatReadOnly(groupId)
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -3747,6 +3903,13 @@ fun GroupChatScreen(state: AppState, groupId: String) {
                                             } else {
                                                 val own = message.senderId == myId
                                                 val senderRole = details?.roleOf(message.senderId).orEmpty()
+                                                val canDeleteThisMessage = canDeleteGroupMessage(
+                                                    myRole = myRole,
+                                                    isOwn = own,
+                                                    senderRole = senderRole,
+                                                    isSystem = message.kind == "system",
+                                                    isReadOnly = isReadOnly,
+                                                )
                                                 MssGroupMessageBubble(
                                                     state = state,
                                                     groupId = groupId,
@@ -3754,7 +3917,7 @@ fun GroupChatScreen(state: AppState, groupId: String) {
                                                     own = own,
                                                     ru = ru,
                                                     senderRole = senderRole,
-                                                    canModerateDelete = canModerateDelete,
+                                                    canModerateDelete = canDeleteThisMessage,
                                                     onOpenSender = if (!own) {
                                                         {
                                                             if (state.people.any { it.id == message.senderId }) {
@@ -3857,52 +4020,72 @@ fun GroupChatScreen(state: AppState, groupId: String) {
                 }
 
                 val attachmentBusy = state.chatAttachmentSending[groupId] == true
-                MssGroupMessagesInputBar(
-                    draft = draft,
-                    onDraftChange = {
-                        draft = it
-                        state.notifyTyping(groupId, it.isNotBlank())
-                    },
-                    replySender = replyTarget?.let { t ->
-                        if (t.senderId == myId) (if (ru) "Вы" else "You") else senderLabel(t)
-                    },
-                    replyText = replyTarget?.let { t ->
-                        t.text.ifBlank {
-                            t.attachments.firstOrNull()?.name
-                                ?: t.attachmentName.ifBlank { if (ru) "Вложение" else "Attachment" }
-                        }
-                    },
-                    onCancelReply = { replyTarget = null },
-                    pendingAttachments = pendingAttachments,
-                    onRemoveAttachment = { index ->
-                        pendingAttachments = pendingAttachments.filterIndexed { i, _ -> i != index }
-                    },
-                    pendingForward = forwardDraft,
-                    onRemoveForward = { state.clearPendingForward(groupId) },
-                    sending = sending || attachmentBusy,
-                    ru = ru,
-                    onAttach = { attachSheetOpen = true },
-                    onSend = {
-                        state.stopTyping(groupId)
-                        if (forwardDraft != null) {
-                            state.sendForwardAndText(groupId, forwardDraft, draft) {
-                                draft = ""
-                                replyTarget = null
+                if (isReadOnly) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SiriusColors.Surface)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WireText(
+                            text = if (ru) "Вы больше не участник этой группы" else "You are no longer a member of this group",
+                            size = 13.sp,
+                            lineHeight = 18.sp,
+                            color = SiriusColors.Muted,
+                            letterSpacing = 0.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                } else {
+                    MssGroupMessagesInputBar(
+                        draft = draft,
+                        onDraftChange = {
+                            draft = it
+                            state.notifyTyping(groupId, it.isNotBlank())
+                        },
+                        replySender = replyTarget?.let { t ->
+                            if (t.senderId == myId) (if (ru) "Вы" else "You") else senderLabel(t)
+                        },
+                        replyText = replyTarget?.let { t ->
+                            t.text.ifBlank {
+                                t.attachments.firstOrNull()?.name
+                                    ?: t.attachmentName.ifBlank { if (ru) "Вложение" else "Attachment" }
                             }
-                        } else if (pendingAttachments.isNotEmpty()) {
-                            state.sendChatAttachments(groupId, pendingAttachments, draft, replyTarget?.id) {
-                                draft = ""
-                                pendingAttachments = emptyList()
-                                replyTarget = null
+                        },
+                        onCancelReply = { replyTarget = null },
+                        pendingAttachments = pendingAttachments,
+                        onRemoveAttachment = { index ->
+                            pendingAttachments = pendingAttachments.filterIndexed { i, _ -> i != index }
+                        },
+                        pendingForward = forwardDraft,
+                        onRemoveForward = { state.clearPendingForward(groupId) },
+                        sending = sending || attachmentBusy,
+                        ru = ru,
+                        onAttach = { attachSheetOpen = true },
+                        onSend = {
+                            state.stopTyping(groupId)
+                            if (forwardDraft != null) {
+                                state.sendForwardAndText(groupId, forwardDraft, draft) {
+                                    draft = ""
+                                    replyTarget = null
+                                }
+                            } else if (pendingAttachments.isNotEmpty()) {
+                                state.sendChatAttachments(groupId, pendingAttachments, draft, replyTarget?.id) {
+                                    draft = ""
+                                    pendingAttachments = emptyList()
+                                    replyTarget = null
+                                }
+                            } else if (draft.isNotBlank()) {
+                                state.sendMessage(groupId, draft, replyTarget?.id) {
+                                    draft = ""
+                                    replyTarget = null
+                                }
                             }
-                        } else if (draft.isNotBlank()) {
-                            state.sendMessage(groupId, draft, replyTarget?.id) {
-                                draft = ""
-                                replyTarget = null
-                            }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             }
         }
 
@@ -3914,6 +4097,7 @@ fun GroupChatScreen(state: AppState, groupId: String) {
         MssZoomableAttachmentOverlay(
             bytes = zoomPhotoBytes,
             onDismiss = { zoomPhotoBytes = null },
+            ru = ru,
         )
     }
 
@@ -4105,7 +4289,15 @@ fun GroupChatScreen(state: AppState, groupId: String) {
                     onClick = { showReadReceipts = true },
                 )
             }
-            if (isOwn || canModerateDelete) {
+            val msgSenderRole = details?.roleOf(msg.senderId).orEmpty()
+            val canDeleteActionMsg = !msg.pending && msg.id > 0 && canDeleteGroupMessage(
+                myRole = myRole,
+                isOwn = isOwn,
+                senderRole = msgSenderRole,
+                isSystem = msg.kind == "system",
+                isReadOnly = isReadOnly,
+            )
+            if (canDeleteActionMsg) {
                 MssBottomSheetItem(
                     text = if (ru) "Удалить" else "Delete",
                     icon = WireIcons.Trash,
@@ -4439,6 +4631,7 @@ fun GroupChatScreen(state: AppState, groupId: String) {
             onSend = { reason, comment ->
                 state.submitReport("message", message.id.toString(), reason, comment) { reportSent = true }
             },
+            ru = ru,
         )
     }
 
@@ -4457,6 +4650,7 @@ fun GroupChatScreen(state: AppState, groupId: String) {
             onSend = { reason, comment ->
                 state.submitReport("group", groupId, reason, comment) { reportSent = true }
             },
+            ru = ru,
         )
     }
 }

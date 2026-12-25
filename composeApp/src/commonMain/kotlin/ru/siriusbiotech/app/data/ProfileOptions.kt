@@ -124,6 +124,36 @@ private val TAXONOMY_LABELS_RU: Map<String, String> = mapOf(
     "offer_cro_cdmo" to "Контрактные R&D и производство",
     "hiring" to "Поиск специалистов",
     "hr" to "Карьера и HR",
+    "career_hr" to "Карьера и HR",
+    "careers" to "Карьера и HR",
+    "gene_therapy" to "Генная терапия",
+    "car_t" to "CAR-T",
+    "crispr" to "CRISPR",
+    "mrna" to "мРНК",
+    "aav_vectors" to "AAV-векторы",
+    "lipid_nanoparticles" to "Липидные наночастицы",
+    "lnp" to "Липидные наночастицы",
+    "immunotherapy" to "Иммунотерапия",
+    "monoclonal_antibodies" to "Моноклональные антитела",
+    "vaccines" to "Вакцины",
+    "cell_technologies" to "Клеточные технологии",
+    "regenerative_medicine" to "Регенеративная медицина",
+    "preclinical" to "Доклиника",
+    "clinical_trials" to "Клинические исследования",
+    "bioinformatics" to "Биоинформатика",
+    "drug_discovery" to "Поиск лекарств",
+    "biomarkers" to "Биомаркеры",
+    "pharmacokinetics" to "Фармакокинетика",
+    "biosimilars" to "Биосимиляры",
+    "rare_diseases" to "Редкие заболевания",
+    "neuroscience" to "Нейронауки",
+    "metabolic_therapy" to "Метаболическая терапия",
+    "partnerships" to "Партнёрство",
+    "partnership" to "Партнёрство",
+    "investments" to "Инвестиции",
+    "investment" to "Инвестиции",
+    "startups" to "Стартапы",
+    "startup" to "Стартапы",
     "mentorship_offer" to "Наставничество",
     "mentorship" to "Наставничество",
     "job_mentorship" to "Карьера и наставничество",
@@ -205,6 +235,56 @@ private val TAXONOMY_LABELS_EN: Map<String, String> = mapOf(
     "contract_services" to "Contract R&D & manufacturing",
     "hiring" to "Hiring",
     "hr" to "Career & HR",
+    "career_hr" to "Career & HR",
+    "careers" to "Career & HR",
+    "gene_therapy" to "Gene therapy",
+    "car_t" to "CAR-T",
+    "crispr" to "CRISPR",
+    "mrna" to "mRNA",
+    "aav_vectors" to "AAV vectors",
+    "lipid_nanoparticles" to "Lipid nanoparticles",
+    "lnp" to "Lipid nanoparticles",
+    "immunotherapy" to "Immunotherapy",
+    "monoclonal_antibodies" to "Monoclonal antibodies",
+    "vaccines" to "Vaccines",
+    "cell_technologies" to "Cell technologies",
+    "regenerative_medicine" to "Regenerative medicine",
+    "preclinical" to "Preclinical",
+    "preclinical_ind" to "Preclinical & IND",
+    "phase_1_2" to "Phase I–II",
+    "phase_3_gmp" to "Phase III & manufacturing",
+    "student_phd" to "Student / MSc",
+    "student_phd_cand" to "PhD Candidate",
+    "postdoc_junior" to "Postdoc / Scientist",
+    "senior_pi" to "Senior PI / TTO",
+    "clinical_trials" to "Clinical trials",
+    "bioinformatics" to "Bioinformatics",
+    "drug_discovery" to "Drug discovery",
+    "biomarkers" to "Biomarkers",
+    "pharmacokinetics" to "Pharmacokinetics",
+    "biosimilars" to "Biosimilars",
+    "rare_diseases" to "Rare diseases",
+    "neuroscience" to "Neuroscience",
+    "metabolic_therapy" to "Metabolic therapy",
+    "partnerships" to "Partnerships",
+    "partnership" to "Partnerships",
+    "investments" to "Investments",
+    "investment" to "Investments",
+    "startups" to "Startups",
+    "startup" to "Startups",
+    "seek_investment" to "Fundraising",
+    "provide_investment_early" to "Early-stage investing",
+    "provide_investment_late" to "Late-stage investing",
+    "pilot_partner" to "Pilot partner",
+    "pilot_deployment" to "Pilot deployment",
+    "seek_cro_cdmo" to "Find CRO / CDMO",
+    "offer_cro_preclinical" to "Preclinical & clinical CRO",
+    "offer_cdmo_gmp" to "Contract manufacturing",
+    "offer_cro_cdmo" to "Contract R&D & manufacturing",
+    "mentorship" to "Mentorship",
+    "mentorship_offer" to "Mentorship",
+    "seek_job_internship" to "Job or internship",
+    "tech_transfer_ip" to "Tech transfer & IP",
     "gmp" to "Manufacturing",
     "cdmo" to "Contract manufacturing",
     "cro" to "Contract research",
@@ -315,6 +395,147 @@ fun localizeTaxonomyTag(raw: String, ru: Boolean = true): String {
     return clean
 }
 
+private val BIOPHARMA_CANONICAL_RU_BY_KEY: Map<String, String> =
+    BIOPHARMA_INTERESTS.associateBy { it.trim().lowercase().replace('ё', 'е') }
+
+private val TAXONOMY_RU_TO_EN: Map<String, String> = buildMap {
+    TAXONOMY_LABELS_RU.forEach { (slug, ruLabel) ->
+        val enLabel = TAXONOMY_LABELS_EN[slug]
+        if (enLabel != null) {
+            val k = ruLabel.trim().lowercase().replace('ё', 'е')
+            if (k !in this) put(k, enLabel)
+        }
+    }
+    put("генная терапия", "Gene therapy")
+    put("кар-т", "CAR-T")
+    put("car-t", "CAR-T")
+    put("crispr", "CRISPR")
+    put("мрнк", "mRNA")
+    put("aav-векторы", "AAV vectors")
+    put("липидные наночастицы", "Lipid nanoparticles")
+    put("онкология", "Oncology")
+    put("гематология", "Hematology")
+    put("иммунология", "Immunology")
+    put("иммунотерапия", "Immunotherapy")
+    put("моноклональные антитела", "Monoclonal antibodies")
+    put("вакцины", "Vaccines")
+    put("клеточные технологии", "Cell technologies")
+    put("регенеративная медицина", "Regenerative medicine")
+    put("доклиника", "Preclinical")
+    put("клинические исследования", "Clinical trials")
+    put("биоинформатика", "Bioinformatics")
+    put("поиск лекарств", "Drug discovery")
+    put("биомаркеры", "Biomarkers")
+    put("фармакокинетика", "Pharmacokinetics")
+    put("биосимиляры", "Biosimilars")
+    put("фармпроизводство", "Biomanufacturing")
+    put("редкие заболевания", "Rare diseases")
+    put("нейронауки", "Neuroscience")
+    put("метаболическая терапия", "Metabolic therapy")
+    put("трансфер технологий", "Tech transfer")
+    put("партнерство", "Partnerships")
+    put("инвестиции", "Investments")
+    put("стартапы", "Startups")
+}
+
+private val INTEREST_SLUG_TO_BIOPHARMA_RU: Map<String, String> = mapOf(
+    "oncology" to "Онкология",
+    "hematology" to "Гематология",
+    "immunology" to "Иммунология",
+    "immunotherapy" to "Иммунотерапия",
+    "gene_therapy" to "Генная терапия",
+    "cell_gene" to "Генная терапия",
+    "cell_gene_therapy" to "Генная терапия",
+    "rna_lnp" to "мРНК",
+    "rna_mrna" to "мРНК",
+    "rna_mrna_lnp" to "мРНК",
+    "mrna" to "мРНК",
+    "aav_vectors" to "AAV-векторы",
+    "lipid_nanoparticles" to "Липидные наночастицы",
+    "lnp" to "Липидные наночастицы",
+    "car_t" to "CAR-T",
+    "crispr" to "CRISPR",
+    "monoclonal_antibodies" to "Моноклональные антитела",
+    "vaccines" to "Вакцины",
+    "cell_technologies" to "Клеточные технологии",
+    "regenerative_medicine" to "Регенеративная медицина",
+    "preclinical" to "Доклиника",
+    "preclinical_ind" to "Доклиника",
+    "clinical_trials" to "Клинические исследования",
+    "bioinformatics" to "Биоинформатика",
+    "diagnostics_ai" to "Биоинформатика",
+    "diagnostics_ai_bio" to "Биоинформатика",
+    "drug_discovery" to "Поиск лекарств",
+    "biomarkers" to "Биомаркеры",
+    "pharmacokinetics" to "Фармакокинетика",
+    "biosimilars" to "Биосимиляры",
+    "gmp_manufacturing" to "Фармпроизводство",
+    "gmp_cdmo" to "Фармпроизводство",
+    "rare_orphan" to "Редкие заболевания",
+    "rare_diseases" to "Редкие заболевания",
+    "cns_neuro" to "Нейронауки",
+    "neuroscience" to "Нейронауки",
+    "metabolic_therapy" to "Метаболическая терапия",
+    "tech_transfer_ip" to "Трансфер технологий",
+    "partnerships" to "Партнёрство",
+    "partnership" to "Партнёрство",
+    "investments" to "Инвестиции",
+    "investment" to "Инвестиции",
+    "startups" to "Стартапы",
+    "startup" to "Стартапы",
+)
+
+fun normalizeInterestTag(raw: String, ru: Boolean = true): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    val key = clean.lowercase()
+    val normKey = key.replace('ё', 'е')
+    val slugKey = key.replace(Regex("[\\s\\-/]+"), "_").trim('_')
+    if (ru) {
+        BIOPHARMA_CANONICAL_RU_BY_KEY[normKey]?.let { return it }
+        INTEREST_SLUG_TO_BIOPHARMA_RU[slugKey]?.let { return it }
+        return localizeTaxonomyTag(clean, ru = true)
+    } else {
+        TAXONOMY_LABELS_EN[key]?.let { return it }
+        TAXONOMY_LABELS_EN[slugKey]?.let { return it }
+        TAXONOMY_RU_TO_EN[normKey]?.let { return it }
+        return localizeTaxonomyTag(clean, ru = false)
+    }
+}
+
+fun normalizeInterestTags(tags: List<String>, ru: Boolean = true): List<String> {
+    if (tags.isEmpty()) return emptyList()
+    val seen = LinkedHashSet<String>()
+    val result = ArrayList<String>(tags.size)
+    for (raw in tags) {
+        val label = normalizeInterestTag(raw, ru = ru).trim()
+        if (label.isEmpty()) continue
+        val dedupKey = label.lowercase().replace('ё', 'е')
+        if (seen.add(dedupKey)) {
+            result.add(label)
+        }
+    }
+    return result
+}
+
+fun partnerCategoryChips(ru: Boolean = true): List<String> = if (ru) {
+    listOf(
+        "Фарма и производство",
+        "Биотех и R&D",
+        "Исследования и наука",
+        "Оборудование и реагенты",
+        "Медиа",
+    )
+} else {
+    listOf(
+        "Pharma & Manufacturing",
+        "Biotech & R&D",
+        "Research & Science",
+        "Equipment & reagents",
+        "Media",
+    )
+}
+
 fun localizePartnerCategory(raw: String, ru: Boolean = true): String {
     val clean = raw.trim()
     if (clean.isEmpty()) return if (ru) "Биотех и R&D" else "Biotech & R&D"
@@ -328,9 +549,26 @@ fun localizePartnerCategory(raw: String, ru: Boolean = true): String {
             if (ru) "Исследования и наука" else "Research & Science"
         "equipment", "reagents", "оборудование и реагенты", "equipment & reagents" ->
             if (ru) "Оборудование и реагенты" else "Equipment & reagents"
-        "media", "медиа" ->
+        "media", "медиа", "информационные партнеры", "информационные партнёры", "media_archive", "media partner", "media partners" ->
             if (ru) "Медиа" else "Media"
         else -> localizeTaxonomyTag(clean, ru)
+    }
+}
+
+fun localizeServerStatusMessage(
+    raw: String?,
+    ru: Boolean = true,
+    fallback: String = "",
+): String {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return fallback
+    if (!ru) return clean
+    val lower = clean.lowercase()
+    return when {
+        "organizer review requested" in lower || "review requested" in lower ->
+            "Запрос отправлен организаторам на проверку"
+        containsCyrillic(clean) -> clean
+        else -> localizeUserFacingError(clean, ru = true, fallback = fallback.ifBlank { clean })
     }
 }
 
@@ -378,6 +616,20 @@ fun localizeUserFacingError(
         // Meetings / tables / slot conflicts
         "no free meeting tables" in lower ->
             "На это время нет свободных столов — выберите другой слот"
+        "daily meeting limit reached" in lower ->
+            "Достигнут дневной лимит встреч на эту дату"
+        "meeting start time must be in the future" in lower ->
+            "Выберите будущее время для встречи"
+        "within summit dates" in lower ->
+            "Дата встречи должна быть в дни саммита (20–22 мая 2027)"
+        "unknown or inactive meeting table" in lower ->
+            "Выбранный стол недоступен"
+        "organizer review requested" in lower ->
+            "Запрос отправлен организаторам на проверку"
+        "question text cannot be empty" in lower ->
+            "Введите текст вопроса"
+        "at most 1000 characters" in lower || "string_too_long" in lower ->
+            "Превышена максимальная длина текста"
         "already booked" in lower ||
             ("table" in lower && ("conflict" in lower || "occupied" in lower || "booked" in lower || "taken" in lower || "unavailable" in lower)) ||
             "slot is occupied" in lower ||

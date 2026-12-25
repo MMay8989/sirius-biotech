@@ -23,25 +23,30 @@ import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
@@ -76,6 +81,235 @@ data class SensorWifiLiveStats(
  *
  * All sensor timestamps use Android's monotonic `CLOCK_BOOTTIME` nanoseconds matching ARCore `Frame.timestamp`.
  */
+/**
+ * Single-threaded JSONL writer actor that owns the sole [BufferedWriter] handles for
+ * `imu_mag_baro.jsonl` and `wifi_scans.jsonl`. Prevents duplicate concurrent writers across
+ * rapid pause/resume cycles and provides deterministic [awaitFlush] drainage before export.
+ */
+internal class SessionJsonlWriter(
+    imuCapacity: Int = 32768,
+    wifiCapacity: Int = 1024,
+) {
+    private data class LogLine(val epoch: Long, val line: String)
+
+    private sealed interface Control {
+        data class Open(val epoch: Long, val imuFile: File, val wifiFile: File) : Control
+        data object Pause : Control
+        data class Flush(val ack: CompletableDeferred<Unit>) : Control
+    }
+
+    private val imuChannel = Channel<LogLine>(capacity = imuCapacity)
+    private val wifiChannel = Channel<LogLine>(capacity = wifiCapacity)
+    private val controlChannel = Channel<Control>(capacity = Channel.UNLIMITED)
+
+    private val nextEpoch = AtomicLong(0L)
+    private val activeEpoch = AtomicLong(0L)
+
+    @Volatile private var pausedEpoch: Long = 0L
+    @Volatile private var hasSessionFiles: Boolean = false
+    @Volatile private var actorJob: Job? = null
+
+    val isLogging: Boolean
+        get() = activeEpoch.get() > 0L
+
+    fun currentEpoch(): Long = activeEpoch.get()
+
+    fun start(scope: CoroutineScope) {
+        if (actorJob?.isActive == true) return
+        actorJob = scope.launch {
+            runActorLoop()
+        }
+    }
+
+    fun openSession(imuFile: File, wifiFile: File): Long {
+        activeEpoch.set(0L)
+        val epoch = nextEpoch.incrementAndGet()
+        pausedEpoch = epoch
+        hasSessionFiles = true
+        controlChannel.trySend(Control.Open(epoch, imuFile, wifiFile))
+        activeEpoch.set(epoch)
+        return epoch
+    }
+
+    fun pause(): Boolean {
+        val prev = activeEpoch.getAndSet(0L)
+        if (prev <= 0L) return false
+        controlChannel.trySend(Control.Pause)
+        return true
+    }
+
+    fun resume(): Long {
+        val epoch = pausedEpoch
+        if (epoch <= 0L || !hasSessionFiles) return 0L
+        return if (activeEpoch.compareAndSet(0L, epoch)) epoch else 0L
+    }
+
+    fun enqueueImu(epoch: Long, line: String): Boolean {
+        if (epoch <= 0L) return false
+        return imuChannel.trySend(LogLine(epoch, line)).isSuccess
+    }
+
+    fun enqueueWifi(epoch: Long, line: String): Boolean {
+        if (epoch <= 0L) return false
+        return wifiChannel.trySend(LogLine(epoch, line)).isSuccess
+    }
+
+    suspend fun awaitFlush() {
+        val job = actorJob
+        if (job == null || !job.isActive) return
+        val ack = CompletableDeferred<Unit>()
+        if (!controlChannel.trySend(Control.Flush(ack)).isSuccess) return
+        val handle = job.invokeOnCompletion { ack.complete(Unit) }
+        try {
+            ack.await()
+        } finally {
+            handle.dispose()
+        }
+    }
+
+    fun stop() {
+        activeEpoch.set(0L)
+        actorJob?.cancel()
+        actorJob = null
+    }
+
+    private suspend fun runActorLoop() {
+        var currentEpoch = -1L
+        var currentImuFile: File? = null
+        var currentWifiFile: File? = null
+        var imuWriter: BufferedWriter? = null
+        var wifiWriter: BufferedWriter? = null
+        var imuSinceFlush = 0
+
+        fun ensureImuWriter(): BufferedWriter? {
+            imuWriter?.let { return it }
+            val f = currentImuFile ?: return null
+            return runCatching {
+                f.parentFile?.mkdirs()
+                BufferedWriter(FileWriter(f, true), 65536).also { imuWriter = it }
+            }.onFailure { t ->
+                Log.e("SensorWifiCoLogger", "Failed opening IMU JSONL writer", t)
+            }.getOrNull()
+        }
+
+        fun ensureWifiWriter(): BufferedWriter? {
+            wifiWriter?.let { return it }
+            val f = currentWifiFile ?: return null
+            return runCatching {
+                f.parentFile?.mkdirs()
+                BufferedWriter(FileWriter(f, true), 32768).also { wifiWriter = it }
+            }.onFailure { t ->
+                Log.e("SensorWifiCoLogger", "Failed opening Wi-Fi JSONL writer", t)
+            }.getOrNull()
+        }
+
+        fun writeImu(item: LogLine) {
+            if (item.epoch != currentEpoch) return
+            val bw = ensureImuWriter() ?: return
+            runCatching {
+                bw.write(item.line)
+                bw.newLine()
+                if (++imuSinceFlush >= 200) {
+                    bw.flush()
+                    imuSinceFlush = 0
+                }
+            }.onFailure { t ->
+                Log.e("SensorWifiCoLogger", "Failed writing IMU JSONL line", t)
+            }
+        }
+
+        fun writeWifi(item: LogLine) {
+            if (item.epoch != currentEpoch) return
+            val bw = ensureWifiWriter() ?: return
+            runCatching {
+                bw.write(item.line)
+                bw.newLine()
+                bw.flush()
+            }.onFailure { t ->
+                Log.e("SensorWifiCoLogger", "Failed writing Wi-Fi JSONL line", t)
+            }
+        }
+
+        fun drainDataChannels() {
+            while (true) {
+                val item = imuChannel.tryReceive().getOrNull() ?: break
+                writeImu(item)
+            }
+            while (true) {
+                val item = wifiChannel.tryReceive().getOrNull() ?: break
+                writeWifi(item)
+            }
+            runCatching { imuWriter?.flush() }
+            imuSinceFlush = 0
+            runCatching { wifiWriter?.flush() }
+        }
+
+        fun closeWriters() {
+            runCatching { imuWriter?.flush() }
+            runCatching { imuWriter?.close() }
+            imuWriter = null
+            imuSinceFlush = 0
+            runCatching { wifiWriter?.flush() }
+            runCatching { wifiWriter?.close() }
+            wifiWriter = null
+        }
+
+        fun handleControl(cmd: Control) {
+            when (cmd) {
+                is Control.Open -> {
+                    closeWriters()
+                    currentEpoch = cmd.epoch
+                    currentImuFile = cmd.imuFile
+                    currentWifiFile = cmd.wifiFile
+                    ensureImuWriter()
+                    ensureWifiWriter()
+                }
+                is Control.Pause -> {
+                    drainDataChannels()
+                    if (activeEpoch.get() <= 0L) {
+                        closeWriters()
+                    }
+                }
+                is Control.Flush -> {
+                    try {
+                        drainDataChannels()
+                        if (activeEpoch.get() <= 0L) {
+                            closeWriters()
+                        }
+                    } finally {
+                        cmd.ack.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        try {
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                // Prioritize pending control commands so Open/Pause/Flush execute in exact order
+                val pendingCtrl = controlChannel.tryReceive().getOrNull()
+                if (pendingCtrl != null) {
+                    handleControl(pendingCtrl)
+                    continue
+                }
+                select<Unit> {
+                    controlChannel.onReceive { cmd -> handleControl(cmd) }
+                    wifiChannel.onReceive { item -> writeWifi(item) }
+                    imuChannel.onReceive { item -> writeImu(item) }
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                drainDataChannels()
+                closeWriters()
+                while (true) {
+                    val cmd = controlChannel.tryReceive().getOrNull() ?: break
+                    if (cmd is Control.Flush) cmd.ack.complete(Unit)
+                }
+            }
+        }
+    }
+}
+
 class SensorWifiCoLogger(
     private val context: Context,
     private val poseSnapshotProvider: () -> Pair<Pose6DoF?, Pose6DoF?>,
@@ -86,19 +320,16 @@ class SensorWifiCoLogger(
     private val wifiManager = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val wifiRttManager = appCtx.getSystemService(WifiRttManager::class.java)
 
+    private val lifecycleLock = Any()
     private val running = AtomicBoolean(false)
-    private val loggingToDisk = AtomicBoolean(false)
 
     private var sensorThread: HandlerThread? = null
     private var sensorHandler: Handler? = null
-    private val rttExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var rttExecutor: ExecutorService? = null
 
-    private val imuQueue = ArrayBlockingQueue<String>(32768)
-    private val wifiQueue = ArrayBlockingQueue<String>(1024)
+    private val jsonlWriter = SessionJsonlWriter()
 
     private var ioScope: CoroutineScope? = null
-    private var imuWriterJob: Job? = null
-    private var wifiWriterJob: Job? = null
     private var wifiScanLoopJob: Job? = null
     private var statsTickJob: Job? = null
 
@@ -142,113 +373,82 @@ class SensorWifiCoLogger(
      * Call [startRecording] when a capture session starts writing `imu_mag_baro.jsonl` & `wifi_scans.jsonl`.
      */
     fun startMonitoring() {
-        if (!running.compareAndSet(false, true)) return
+        synchronized(lifecycleLock) {
+            if (!running.compareAndSet(false, true)) return
 
-        val thread = HandlerThread("S24SensorCoLogger", Process.THREAD_PRIORITY_MORE_FAVORABLE).also { it.start() }
-        val handler = Handler(thread.looper)
-        sensorThread = thread
-        sensorHandler = handler
+            if (rttExecutor == null || rttExecutor?.isShutdown == true) {
+                rttExecutor = Executors.newSingleThreadExecutor()
+            }
 
-        registerSensor(Sensor.TYPE_ACCELEROMETER, 5_000, handler)                  // 200 Hz LSM6DSV
-        registerSensor(Sensor.TYPE_ACCELEROMETER_UNCALIBRATED, 5_000, handler)     // 200 Hz LSM6DSV raw+bias
-        registerSensor(Sensor.TYPE_GYROSCOPE, 5_000, handler)                      // 200 Hz LSM6DSO
-        registerSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED, 5_000, handler)         // 200 Hz LSM6DSO raw+drift
-        registerSensor(Sensor.TYPE_MAGNETIC_FIELD, 10_000, handler)                // 100 Hz AK09918
-        registerSensor(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED, 10_000, handler)   // 100 Hz AK09918 raw+bias
-        registerSensor(Sensor.TYPE_PRESSURE, 40_000, handler)                      //  25 Hz LPS22DF
-        registerSensor(Sensor.TYPE_GAME_ROTATION_VECTOR, 10_000, handler)          // 100 Hz 6-axis attitude
+            val thread = HandlerThread("S24SensorCoLogger", Process.THREAD_PRIORITY_MORE_FAVORABLE).also { it.start() }
+            val handler = Handler(thread.looper)
+            sensorThread = thread
+            sensorHandler = handler
 
-        registerWifiReceiver()
+            registerSensor(Sensor.TYPE_ACCELEROMETER, 5_000, handler)                  // 200 Hz LSM6DSV
+            registerSensor(Sensor.TYPE_ACCELEROMETER_UNCALIBRATED, 5_000, handler)     // 200 Hz LSM6DSV raw+bias
+            registerSensor(Sensor.TYPE_GYROSCOPE, 5_000, handler)                      // 200 Hz LSM6DSO
+            registerSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED, 5_000, handler)         // 200 Hz LSM6DSO raw+drift
+            registerSensor(Sensor.TYPE_MAGNETIC_FIELD, 10_000, handler)                // 100 Hz AK09918
+            registerSensor(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED, 10_000, handler)   // 100 Hz AK09918 raw+bias
+            registerSensor(Sensor.TYPE_PRESSURE, 40_000, handler)                      //  25 Hz LPS22DF
+            registerSensor(Sensor.TYPE_GAME_ROTATION_VECTOR, 10_000, handler)          // 100 Hz 6-axis attitude
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        ioScope = scope
-        lastWindowTimeMs = SystemClock.elapsedRealtime()
+            registerWifiReceiver()
 
-        statsTickJob = scope.launch {
-            while (isActive && running.get()) {
-                delay(500L)
-                val now = SystemClock.elapsedRealtime()
-                val dtS = ((now - lastWindowTimeMs).coerceAtLeast(100L)) / 1000f
-                lastWindowTimeMs = now
-                // Divide by 2 because both cal and uncal accel/gyro/mag are registered; report per-stream Hz
-                val imuHz = (windowImuCount.getAndSet(0L) / dtS) / 4f
-                val magHz = (windowMagCount.getAndSet(0L) / dtS) / 2f
-                val throttle = runCatching { wifiManager?.isScanThrottleEnabled == true }.getOrDefault(false)
-                _stats.value = SensorWifiLiveStats(
-                    isLogging = loggingToDisk.get(),
-                    gyroNormRadS = latestGyroNormRadS,
-                    accelNormMs2 = latestAccelNormMs2,
-                    magNormUt = latestMagNormUt,
-                    pressureHpa = latestPressureHpa,
-                    imuSamples = imuCount.get(),
-                    magSamples = magCount.get(),
-                    baroSamples = baroCount.get(),
-                    imuHz = imuHz,
-                    magHz = magHz,
-                    wifiScans = wifiScanCount.get(),
-                    lastWifiApCount = lastApCount,
-                    rttCapableApCount = lastRttApCount,
-                    rttRangeCount = rttCount.get(),
-                    isScanThrottleEnabled = throttle,
-                )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            ioScope = scope
+            jsonlWriter.start(scope)
+            lastWindowTimeMs = SystemClock.elapsedRealtime()
+
+            statsTickJob = scope.launch {
+                while (isActive && running.get()) {
+                    delay(500L)
+                    val now = SystemClock.elapsedRealtime()
+                    val dtS = ((now - lastWindowTimeMs).coerceAtLeast(100L)) / 1000f
+                    lastWindowTimeMs = now
+                    // Divide by 2 because both cal and uncal accel/gyro/mag are registered; report per-stream Hz
+                    val imuHz = (windowImuCount.getAndSet(0L) / dtS) / 4f
+                    val magHz = (windowMagCount.getAndSet(0L) / dtS) / 2f
+                    publishStatsSnapshot(imuHz = imuHz, magHz = magHz)
+                }
             }
         }
     }
 
-    /** Begins disk logging into [sessionDir]/imu_mag_baro.jsonl and [sessionDir]/wifi_scans.jsonl. */
-    fun startRecording(sessionDir: File) {
-        if (!running.get()) startMonitoring()
-        sessionDir.mkdirs()
-        imuFile = File(sessionDir, "imu_mag_baro.jsonl")
-        wifiFile = File(sessionDir, "wifi_scans.jsonl")
-        imuCount.set(0L)
-        magCount.set(0L)
-        baroCount.set(0L)
-        wifiScanCount.set(0L)
-        rttCount.set(0L)
-        imuQueue.clear()
-        wifiQueue.clear()
-        loggingToDisk.set(true)
+    private fun publishStatsSnapshot(
+        imuHz: Float = _stats.value.imuHz,
+        magHz: Float = _stats.value.magHz,
+    ) {
+        val throttle = runCatching { wifiManager?.isScanThrottleEnabled == true }.getOrDefault(false)
+        _stats.value = SensorWifiLiveStats(
+            isLogging = jsonlWriter.isLogging,
+            gyroNormRadS = latestGyroNormRadS,
+            accelNormMs2 = latestAccelNormMs2,
+            magNormUt = latestMagNormUt,
+            pressureHpa = latestPressureHpa,
+            imuSamples = imuCount.get(),
+            magSamples = magCount.get(),
+            baroSamples = baroCount.get(),
+            imuHz = imuHz,
+            magHz = magHz,
+            wifiScans = wifiScanCount.get(),
+            lastWifiApCount = lastApCount,
+            rttCapableApCount = lastRttApCount,
+            rttRangeCount = rttCount.get(),
+            isScanThrottleEnabled = throttle,
+        )
+    }
 
-        val scope = ioScope ?: return
-        imuWriterJob?.cancel()
-        wifiWriterJob?.cancel()
+    private fun launchWifiScanLoop(epoch: Long, logInitialCached: Boolean) {
         wifiScanLoopJob?.cancel()
-
-        imuWriterJob = scope.launch {
-            val f = imuFile ?: return@launch
-            BufferedWriter(FileWriter(f, true), 65536).use { bw ->
-                var flushCounter = 0
-                while (loggingToDisk.get() || imuQueue.isNotEmpty()) {
-                    val line = imuQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                    bw.write(line)
-                    bw.newLine()
-                    if (++flushCounter >= 200) {
-                        bw.flush()
-                        flushCounter = 0
-                    }
-                }
-                bw.flush()
-            }
-        }
-
-        wifiWriterJob = scope.launch {
-            val f = wifiFile ?: return@launch
-            BufferedWriter(FileWriter(f, true), 32768).use { bw ->
-                while (loggingToDisk.get() || wifiQueue.isNotEmpty()) {
-                    val line = wifiQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                    bw.write(line)
-                    bw.newLine()
-                    bw.flush()
-                }
-            }
-        }
-
-        // Periodic Wi-Fi scan trigger (every 3.0s when unthrottled, or 15s when Android throttling is on)
+        val scope = ioScope ?: return
+        // Periodic Wi-Fi scan trigger (every 3.2s when unthrottled, or 15s when Android throttling is on)
         wifiScanLoopJob = scope.launch {
-            // Immediately log cached results at start of session
-            handleWifiScanResults()
-            while (isActive && loggingToDisk.get()) {
+            if (logInitialCached) {
+                handleWifiScanResults()
+            }
+            while (isActive && jsonlWriter.currentEpoch() == epoch) {
                 triggerWifiScan()
                 val throttle = runCatching { wifiManager?.isScanThrottleEnabled == true }.getOrDefault(true)
                 delay(if (throttle) 15_000L else 3_200L)
@@ -256,63 +456,93 @@ class SensorWifiCoLogger(
         }
     }
 
+    /** Begins disk logging into [sessionDir]/imu_mag_baro.jsonl and [sessionDir]/wifi_scans.jsonl. */
+    fun startRecording(sessionDir: File) {
+        synchronized(lifecycleLock) {
+            if (!running.get()) startMonitoring()
+            val scope = ioScope ?: return
+            jsonlWriter.start(scope)
+            wifiScanLoopJob?.cancel()
+            wifiScanLoopJob = null
+
+            sessionDir.mkdirs()
+            val fImu = File(sessionDir, "imu_mag_baro.jsonl")
+            val fWifi = File(sessionDir, "wifi_scans.jsonl")
+            imuFile = fImu
+            wifiFile = fWifi
+
+            imuCount.set(0L)
+            magCount.set(0L)
+            baroCount.set(0L)
+            wifiScanCount.set(0L)
+            rttCount.set(0L)
+
+            val epoch = jsonlWriter.openSession(fImu, fWifi)
+            launchWifiScanLoop(epoch, logInitialCached = true)
+            publishStatsSnapshot()
+        }
+    }
+
     fun pauseRecording() {
-        loggingToDisk.set(false)
-        wifiScanLoopJob?.cancel()
+        synchronized(lifecycleLock) {
+            jsonlWriter.pause()
+            wifiScanLoopJob?.cancel()
+            wifiScanLoopJob = null
+            publishStatsSnapshot()
+        }
     }
 
     fun resumeRecording() {
-        if (imuFile == null || wifiFile == null) return
-        val dir = imuFile!!.parentFile ?: return
-        if (loggingToDisk.compareAndSet(false, true)) {
-            // Re-attach writer jobs in append mode without resetting counters
+        synchronized(lifecycleLock) {
+            if (imuFile == null || wifiFile == null) return
+            if (!running.get()) startMonitoring()
             val scope = ioScope ?: return
-            imuWriterJob = scope.launch {
-                val f = File(dir, "imu_mag_baro.jsonl")
-                BufferedWriter(FileWriter(f, true), 65536).use { bw ->
-                    var c = 0
-                    while (loggingToDisk.get() || imuQueue.isNotEmpty()) {
-                        val line = imuQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                        bw.write(line)
-                        bw.newLine()
-                        if (++c >= 200) { bw.flush(); c = 0 }
-                    }
-                    bw.flush()
-                }
-            }
-            wifiWriterJob = scope.launch {
-                val f = File(dir, "wifi_scans.jsonl")
-                BufferedWriter(FileWriter(f, true), 32768).use { bw ->
-                    while (loggingToDisk.get() || wifiQueue.isNotEmpty()) {
-                        val line = wifiQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                        bw.write(line)
-                        bw.newLine()
-                        bw.flush()
-                    }
-                }
-            }
-            wifiScanLoopJob = scope.launch {
-                while (isActive && loggingToDisk.get()) {
-                    triggerWifiScan()
-                    val throttle = runCatching { wifiManager?.isScanThrottleEnabled == true }.getOrDefault(true)
-                    delay(if (throttle) 15_000L else 3_200L)
-                }
+            jsonlWriter.start(scope)
+            val epoch = jsonlWriter.resume()
+            if (epoch > 0L) {
+                launchWifiScanLoop(epoch, logInitialCached = false)
+                publishStatsSnapshot()
             }
         }
     }
 
+    /**
+     * Deterministically drains any in-flight sensor callback and flushes all queued IMU/Mag/Baro
+     * and Wi-Fi/RTT JSONL lines to disk before session export.
+     */
+    suspend fun awaitFlush() {
+        val handler = sensorHandler
+        val thread = sensorThread
+        if (handler != null && thread?.isAlive == true) {
+            val sensorBarrier = CompletableDeferred<Unit>()
+            val posted = runCatching { handler.post { sensorBarrier.complete(Unit) } }.getOrDefault(false)
+            if (posted) {
+                withTimeoutOrNull(500L) { sensorBarrier.await() }
+            }
+        }
+        jsonlWriter.awaitFlush()
+        publishStatsSnapshot()
+    }
+
     fun stopAll() {
-        loggingToDisk.set(false)
-        if (!running.compareAndSet(true, false)) return
-        runCatching { sensorManager.unregisterListener(this) }
-        unregisterWifiReceiver()
-        wifiScanLoopJob?.cancel()
-        statsTickJob?.cancel()
-        sensorThread?.quitSafely()
-        sensorThread = null
-        sensorHandler = null
-        ioScope?.cancel()
-        ioScope = null
+        synchronized(lifecycleLock) {
+            jsonlWriter.stop()
+            if (running.compareAndSet(true, false)) {
+                runCatching { sensorManager.unregisterListener(this) }
+                unregisterWifiReceiver()
+                wifiScanLoopJob?.cancel()
+                wifiScanLoopJob = null
+                statsTickJob?.cancel()
+                statsTickJob = null
+                sensorThread?.quitSafely()
+                sensorThread = null
+                sensorHandler = null
+                ioScope?.cancel()
+                ioScope = null
+            }
+            rttExecutor?.shutdown()
+            rttExecutor = null
+        }
     }
 
     private fun registerSensor(type: Int, samplingUs: Int, handler: Handler) {
@@ -366,7 +596,8 @@ class SensorWifiCoLogger(
         lastApCount = results.size
         lastRttApCount = responders.size
 
-        if (loggingToDisk.get()) {
+        val epoch = jsonlWriter.currentEpoch()
+        if (epoch > 0L) {
             wifiScanCount.incrementAndGet()
             val (arPose, f2Pose) = poseSnapshotProvider()
             val apsJson = JSONArray()
@@ -397,22 +628,24 @@ class SensorWifiCoLogger(
                 if (f2Pose != null) put("floor2_xyz", JSONArray(listOf(f2Pose.tx, f2Pose.ty, f2Pose.tz)))
                 put("aps", apsJson)
             }.toString()
-            wifiQueue.offer(line)
+            jsonlWriter.enqueueWifi(epoch, line)
 
             // Perform IEEE 802.11mc RTT ranging if supported & venue APs advertise FTM responder
-            if (responders.isNotEmpty() && wifiRttManager != null && runCatching { wifiRttManager.isAvailable }.getOrDefault(false)) {
+            val exec = rttExecutor
+            if (exec != null && !exec.isShutdown && responders.isNotEmpty() && wifiRttManager != null && runCatching { wifiRttManager.isAvailable }.getOrDefault(false)) {
                 runCatching {
                     val maxPeers = RangingRequest.getMaxPeers()
                     val req = RangingRequest.Builder()
                         .addAccessPoints(responders.take(maxPeers))
                         .build()
-                    wifiRttManager.startRanging(req, rttExecutor, object : RangingResultCallback() {
+                    wifiRttManager.startRanging(req, exec, object : RangingResultCallback() {
                         override fun onRangingFailure(code: Int) {
                             Log.d("SensorWifiCoLogger", "802.11mc RTT ranging failed: code=$code")
                         }
 
                         override fun onRangingResults(rttResults: List<RangingResult>) {
-                            if (!loggingToDisk.get()) return
+                            val cbEpoch = jsonlWriter.currentEpoch()
+                            if (cbEpoch <= 0L) return
                             val rttTs = SystemClock.elapsedRealtimeNanos()
                             val (arP, f2P) = poseSnapshotProvider()
                             val arr = JSONArray()
@@ -440,7 +673,7 @@ class SensorWifiCoLogger(
                                     if (f2P != null) put("floor2_xyz", JSONArray(listOf(f2P.tx, f2P.ty, f2P.tz)))
                                     put("ranges", arr)
                                 }.toString()
-                                wifiQueue.offer(rttLine)
+                                jsonlWriter.enqueueWifi(cbEpoch, rttLine)
                             }
                         }
                     })
@@ -484,7 +717,8 @@ class SensorWifiCoLogger(
             }
         }
 
-        if (!loggingToDisk.get()) return
+        val epoch = jsonlWriter.currentEpoch()
+        if (epoch <= 0L) return
 
         val tag = when (type) {
             Sensor.TYPE_ACCELEROMETER -> { imuCount.incrementAndGet(); "acc" }
@@ -517,7 +751,7 @@ class SensorWifiCoLogger(
             sb.append(v[i])
         }
         sb.append("]}")
-        imuQueue.offer(sb.toString())
+        jsonlWriter.enqueueImu(epoch, sb.toString())
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {

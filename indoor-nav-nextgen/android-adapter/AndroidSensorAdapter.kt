@@ -24,13 +24,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import ru.siriusbiotech.nav30.ImuSample
 import ru.siriusbiotech.nav30.MapConstrainedRBPF
 import ru.siriusbiotech.nav30.Nav30Estimate
 import ru.siriusbiotech.nav30.NeuralDeltaPrediction
+import ru.siriusbiotech.nav30.NeuralOdometryContract
 import ru.siriusbiotech.nav30.NeuralOdometryModelRunner
 import ru.siriusbiotech.nav30.PositioningMode
-import ru.siriusbiotech.nav30.Quaternion
 import ru.siriusbiotech.nav30.RttRangeObservation
 import ru.siriusbiotech.nav30.WifiFixObservation
 import kotlin.math.abs
@@ -82,9 +81,28 @@ interface RttResponderCatalog {
 /**
  * Pluggable ONNX Runtime / TFLite-NNAPI hook implementing [NeuralOdometryModelRunner] for
  * `< 1 MB` RoNIN / TLIO / Tiny-TCN 1D-ResNet inference on Snapdragon Hexagon NPU / CPU.
+ *
+ * Canonical ONNX contract (matching `train_neural_inertial_tcn.py` & `CoreMLInertialOdometryRunner`):
+ * - Input: `[inputTensorName]` (`"imu_window"`), float32 `[1, 6, 200]` (`2.0 s @ 100 Hz`, `+X` right, `+Y` forward, `+Z` up)
+ * - Outputs: `[outputDisplacementName]` (`"displacement"`, float32 `[1, 2]` over `2.0 s`),
+ *            `[outputLogCovarianceName]` (`"log_covariance"`, float32 `[1, 3]` = `[log_var_x, log_var_y, rho]`)
  */
 interface AndroidNeuralOdometryHook : NeuralOdometryModelRunner {
+    val inputTensorName: String get() = NeuralOdometryContract.INPUT_TENSOR_NAME
+    val outputDisplacementName: String get() = NeuralOdometryContract.OUTPUT_DISPLACEMENT_NAME
+    val outputLogCovarianceName: String get() = NeuralOdometryContract.OUTPUT_LOG_COVARIANCE_NAME
+    val expectedSampleCount: Int get() = NeuralOdometryContract.WINDOW_SAMPLES
+
     fun warmUp() {}
+
+    /** Decodes raw ONNX `displacement` and `log_covariance` outputs into a valid SPD [NeuralDeltaPrediction]. */
+    fun decodeLogCovarianceOutputs(
+        dx: Double,
+        dy: Double,
+        logVarX: Double,
+        logVarY: Double,
+        rho: Double = 0.0,
+    ): NeuralDeltaPrediction? = NeuralOdometryContract.decodeLogCovariancePrediction(dx, dy, logVarX, logVarY, rho)
 }
 
 /**
@@ -160,13 +178,13 @@ class AndroidSensorAdapter(
     @Volatile
     private var running: Boolean = false
 
-    // Latest sensor states (accessed exclusively on workerThread)
+    // Latest sensor states (accessed exclusively on workerThread; primitive fields avoid per-event heap allocations)
     private var hasAccel = false
     private var lastAx = 0.0; private var lastAy = 0.0; private var lastAz = 9.80665
     private var hasGyro = false
     private var lastWx = 0.0; private var lastWy = 0.0; private var lastWz = 0.0
     private var hasAttitude = false
-    private var latestAttitude = Quaternion.IDENTITY
+    private var lastQw = 1.0; private var lastQx = 0.0; private var lastQy = 0.0; private var lastQz = 0.0
 
     // Thermal & screen-touch guard state
     @Volatile
@@ -364,7 +382,16 @@ class AndroidSensorAdapter(
                 } else {
                     sqrt(max(0.0, 1.0 - (qx * qx + qy * qy + qz * qz)))
                 }
-                latestAttitude = Quaternion(qw, qx, qy, qz).normalized()
+                val qn = sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+                if (qn > 1e-12) {
+                    val inv = 1.0 / qn
+                    lastQw = qw * inv
+                    lastQx = qx * inv
+                    lastQy = qy * inv
+                    lastQz = qz * inv
+                } else {
+                    lastQw = 1.0; lastQx = 0.0; lastQy = 0.0; lastQz = 0.0
+                }
                 hasAttitude = true
             }
 
@@ -403,7 +430,10 @@ class AndroidSensorAdapter(
                     bxBodyUt = bx,
                     byBodyUt = by,
                     bzBodyUt = bz,
-                    attitude = latestAttitude,
+                    qw = lastQw,
+                    qx = lastQx,
+                    qy = lastQy,
+                    qz = lastQz,
                 )
             }
 
@@ -427,7 +457,7 @@ class AndroidSensorAdapter(
     }
 
     private fun pushMergedImuSample(timestampNs: Long) {
-        val sample = ImuSample(
+        val est = engine.updateImuRaw(
             timestampNs = timestampNs,
             ax = lastAx,
             ay = lastAy,
@@ -435,9 +465,11 @@ class AndroidSensorAdapter(
             wx = lastWx,
             wy = lastWy,
             wz = lastWz,
-            attitude = latestAttitude,
+            qw = lastQw,
+            qx = lastQx,
+            qy = lastQy,
+            qz = lastQz,
         )
-        val est = engine.updateImu(sample)
         if (est != null) {
             onEstimate(est)
         }

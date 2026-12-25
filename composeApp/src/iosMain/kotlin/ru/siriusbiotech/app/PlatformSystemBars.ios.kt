@@ -7,13 +7,15 @@ import platform.UIKit.UIApplication
 import platform.UIKit.UIStatusBarStyle
 import platform.UIKit.UIStatusBarStyleDarkContent
 import platform.UIKit.UIStatusBarStyleLightContent
-import platform.UIKit.setStatusBarStyle
+import platform.UIKit.UIWindow
+import platform.UIKit.UIWindowScene
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 
 /**
  * Tracks the desired iOS status-bar icon style so both UIKit container view controllers
- * (`preferredStatusBarStyle`) and SwiftUI hosts can observe live changes.
+ * (`preferredStatusBarStyle`) and SwiftUI hosts (`ContentView`) can observe live changes
+ * under `UIViewControllerBasedStatusBarAppearance = true`.
  */
 object IosSystemBarStyle {
     const val NOTIFICATION_NAME = "SiriusBiotechStatusBarStyleDidChange"
@@ -21,19 +23,24 @@ object IosSystemBarStyle {
     var useLightIcons: Boolean = false
         private set
 
+    private var hasApplied: Boolean = false
+
     fun preferredStatusBarStyle(): UIStatusBarStyle =
         if (useLightIcons) UIStatusBarStyleLightContent else UIStatusBarStyleDarkContent
 
     internal fun apply(lightIcons: Boolean) {
-        if (useLightIcons == lightIcons) return
+        if (hasApplied && useLightIcons == lightIcons) return
+        hasApplied = true
         useLightIcons = lightIcons
         dispatch_async(dispatch_get_main_queue()) {
-            val style = preferredStatusBarStyle()
             runCatching {
-                @Suppress("DEPRECATION")
-                UIApplication.sharedApplication.setStatusBarStyle(style, animated = true)
-            }
-            runCatching {
+                val app = UIApplication.sharedApplication
+                app.connectedScenes
+                    .mapNotNull { it as? UIWindowScene }
+                    .flatMap { scene -> scene.windows.mapNotNull { it as? UIWindow } }
+                    .forEach { window ->
+                        window.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+                    }
                 findTopIosViewController()?.setNeedsStatusBarAppearanceUpdate()
             }
             NSNotificationCenter.defaultCenter.postNotificationName(

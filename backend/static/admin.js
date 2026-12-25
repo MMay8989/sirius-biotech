@@ -10,6 +10,7 @@ let feedbackOffset = 0;
 let generation = 0;
 let profile = null;
 let records = [];
+let recordsKind = '';
 let sessions = [];
 
 const sectionCache = new Map();
@@ -64,34 +65,46 @@ const AUDIT_ACTION_LABELS = {
   'admin.logout': 'Выход из кабинета',
   'participant.create': 'Регистрация участника',
   'participant.update': 'Изменение участника',
+  'participant.deactivate': 'Закрытие доступа участника',
   'participant.delete': 'Удаление участника',
+  'participant.reset_code': 'Перевыпуск кода доступа',
   'participant.code.rotate': 'Перевыпуск кода доступа',
+  'participant.view_code': 'Просмотр кода доступа',
   'participant.code.view': 'Просмотр кода доступа',
+  'participant.send_invitation': 'Отправка приглашения по email',
   'participant.invitation.send': 'Отправка приглашения по email',
+  'participant.upload_avatar': 'Загрузка фото участника',
   'participant.access.toggle': 'Изменение статуса доступа',
   'session.create': 'Добавление сессии',
   'session.update': 'Изменение сессии',
   'session.delete': 'Удаление сессии',
   'content.sessions.create': 'Добавление сессии',
   'content.sessions.update': 'Изменение сессии',
+  'content.sessions.publish': 'Публикация сессии',
   'content.sessions.delete': 'Удаление сессии',
   'post.create': 'Добавление новости',
   'post.update': 'Изменение новости',
   'post.delete': 'Удаление новости',
   'content.posts.create': 'Добавление новости',
   'content.posts.update': 'Изменение новости',
+  'content.posts.publish': 'Публикация новости',
   'content.posts.delete': 'Удаление новости',
   'partner.create': 'Добавление партнёра',
   'partner.update': 'Изменение партнёра',
   'partner.delete': 'Удаление партнёра',
   'content.partners.create': 'Добавление партнёра',
   'content.partners.update': 'Изменение партнёра',
+  'content.partners.publish': 'Публикация партнёра',
   'content.partners.delete': 'Удаление партнёра',
   'poll.create': 'Создание опроса',
   'poll.update': 'Изменение опроса',
+  'poll.close': 'Закрытие опроса',
+  'poll.reopen': 'Повторное открытие опроса',
   'poll.delete': 'Удаление опроса',
   'question.moderate': 'Модерация вопроса',
   'question.update': 'Ответ на вопрос',
+  'session_qa.moderate': 'Модерация вопроса к сессии',
+  'session_qa.delete': 'Удаление вопроса к сессии',
   'rating.delete': 'Удаление оценки',
   'report.resolve': 'Обработка жалобы',
   'component.update': 'Изменение флага компонента',
@@ -109,10 +122,19 @@ const AUDIT_ACTION_LABELS = {
   'map.reset': 'Сброс карты к базовой схеме'
 };
 
+const AUDIT_HTTP_VERB_LABELS = {
+  post: 'Создание',
+  put: 'Обновление',
+  patch: 'Изменение',
+  delete: 'Удаление'
+};
+
 const AUDIT_TARGET_LABELS = {
   participant: 'Участник',
+  participants: 'Участник',
   person: 'Участник',
   people: 'Участник',
+  avatar: 'Фото участника',
   session: 'Сессия',
   sessions: 'Сессия',
   post: 'Новость',
@@ -123,19 +145,71 @@ const AUDIT_TARGET_LABELS = {
   polls: 'Опрос',
   question: 'Вопрос',
   questions: 'Вопрос',
+  session_qa: 'Вопрос к сессии',
   rating: 'Оценка',
   ratings: 'Оценка',
   report: 'Жалоба',
   reports: 'Жалоба',
   component: 'Компонент',
   components: 'Компонент',
+  event_component: 'Компонент',
   meeting_table: 'Стол встреч',
+  meeting_tables: 'Стол встреч',
   map: 'Карта площадки',
   map_closure: 'Перекрытие карты',
   map_poi: 'Точка карты',
   map_masked_zone: 'Скрытая зона',
   auth: 'Сессия входа',
-  admin: 'Кабинет'
+  admin: 'Кабинет',
+  admin_resource: 'Ресурс кабинета'
+};
+
+const AUDIT_DETAIL_LABELS = {
+  role: 'Роль',
+  send_email: 'Отправка email',
+  publish_in_directory: 'В каталоге',
+  fields: 'Поля',
+  active: 'Активен',
+  is_active: 'Активен',
+  mail_id: 'ID письма',
+  status: 'Статус',
+  target_type: 'Тип объекта',
+  target_id: 'ID объекта',
+  label: 'Статус',
+  title: 'Название',
+  enabled: 'Включено',
+  zone: 'Зона',
+  capacity: 'Мест',
+  kind: 'Форма',
+  floor: 'Этаж',
+  poi_id: 'ID точки',
+  name: 'Название',
+  category: 'Категория',
+  hidden: 'Скрыто',
+  vertices: 'Вершин',
+  closures_deleted: 'Удалено перекрытий',
+  pois_deleted: 'Удалено правок точек',
+  zones_deleted: 'Удалено скрытых зон',
+  options_count: 'Вариантов',
+  has_answer: 'Есть ответ',
+  path: 'Путь'
+};
+
+const REPORT_TARGET_LABELS = {
+  person: 'Профиль участника',
+  message: 'Личное сообщение',
+  group: 'Групповой чат',
+  group_message: 'Сообщение в группе'
+};
+
+const REPORT_REASON_LABELS = {
+  spam: 'Спам',
+  harassment: 'Оскорбления или травля',
+  inappropriate: 'Неприемлемый контент',
+  abuse: 'Нарушение правил',
+  fraud: 'Мошенничество',
+  impersonation: 'Выдача себя за другого',
+  other: 'Другое'
 };
 
 const EXHIBITOR_CATEGORIES = {
@@ -615,6 +689,7 @@ function signedOut() {
   generation++;
   hideSecret();
   records = [];
+  recordsKind = '';
   sessions = [];
   $('records').replaceChildren();
   $('records').classList.remove('view-grid');
@@ -734,7 +809,7 @@ async function api(path, method = 'GET', body, snapshot = false) {
       401: 'Код не подошёл. Проверьте его и попробуйте снова.',
       403: 'Недостаточно прав для этого действия. Проверьте доступ организатора.',
       404: 'Запись больше не доступна. Обновите раздел.',
-      409: detail || 'Действие недоступно для этой записи.',
+      409: detail && /[А-Яа-я]/.test(detail) ? detail : 'Действие недоступно для этой записи.',
       422: detail && /[А-Яа-я]/.test(detail) ? detail : 'Проверьте заполнение и длину полей.',
       429: 'Слишком много попыток. Подождите и попробуйте позже.'
     };
@@ -801,7 +876,7 @@ async function v1Api(path, method = 'GET', body, {auth = true} = {}) {
       403: /[А-Яа-я]/.test(detail) ? detail : 'Недостаточно прав для этого действия. Проверьте доступ организатора.',
       404: 'Ресурс не найден. Обновите раздел.',
       409: /[А-Яа-я]/.test(detail) ? detail : 'Конфликт данных: такая запись уже существует.',
-      422: /[А-Яа-я]/.test(detail) ? detail : (detail || 'Проверьте корректность заполнения полей.'),
+      422: detail && /[А-Яа-я]/.test(detail) ? detail : 'Проверьте корректность заполнения полей.',
       429: 'Слишком много попыток. Подождите и попробуйте позже.',
       503: /[А-Яа-я]/.test(detail) ? detail : 'Сервис временно недоступен.'
     };
@@ -1146,7 +1221,7 @@ function getSecondaryFilterConfig(section, sourceItems = []) {
   return null;
 }
 
-function syncViewControls(sourceItems = null) {
+function syncViewControls(sourceItems = null, {allowReset = true} = {}) {
   const bar = $('view-controls');
   const recordsEl = $('records');
   const active = VIEW_CONTROLS_SECTIONS.has(kind);
@@ -1189,7 +1264,7 @@ function syncViewControls(sourceItems = null) {
         ? exhibitorItems
         : kind === 'polls'
           ? pollItems
-          : records;
+          : (recordsKind === kind ? records : []);
     const cfg = getSecondaryFilterConfig(kind, items);
     if (!cfg) {
       secWrap.hidden = true;
@@ -1199,7 +1274,7 @@ function syncViewControls(sourceItems = null) {
       let currentSec = getSecondaryFilter(kind);
       const opts = [...cfg.options];
       if (currentSec && !opts.some(([v]) => v === currentSec)) {
-        if (kind === 'sessions' && items.length === 0) {
+        if (!allowReset || (kind === 'sessions' && items.length === 0)) {
           opts.push([currentSec, currentSec === '__none__' ? 'Без зала' : currentSec]);
         } else {
           currentSec = '';
@@ -1646,6 +1721,17 @@ async function hydrateExhibitorBookings(ticket, owner) {
   }
 }
 
+function reportTargetLabel(targetType) {
+  const key = String(targetType || '').trim().toLowerCase();
+  return REPORT_TARGET_LABELS[key] || AUDIT_TARGET_LABELS[key] || targetType || '';
+}
+
+function reportReasonLabel(reason) {
+  const raw = String(reason || '').trim();
+  if (!raw) return 'Жалоба участника';
+  return REPORT_REASON_LABELS[raw.toLowerCase()] || raw;
+}
+
 function renderReports() {
   const query = $('search').value.trim().toLocaleLowerCase('ru');
   const openCount = reportItems.filter(r => r.status === 'open').length;
@@ -1656,11 +1742,17 @@ function renderReports() {
   ]);
   const visible = reportItems.filter(item => {
     if (!query) return true;
+    const commentText = item.comment || item.details || '';
+    const targetTypeText = reportTargetLabel(item.target_type);
+    const reasonText = reportReasonLabel(item.reason);
     const hay = [
       item.reason,
-      item.details,
+      reasonText,
+      commentText,
       item.target_type,
+      targetTypeText,
       item.target_id,
+      item.target_user_id,
       item.reporter_id,
       item.status,
       labels[item.status],
@@ -1677,7 +1769,9 @@ function renderReports() {
   const nodes = visible.map(item => {
     const card = el('article', undefined, 'record');
     const body = el('div', undefined, 'record-body');
-    const title = (item.reason || 'Жалоба участника') + (item.target_type ? ' · ' + item.target_type : '');
+    const commentText = item.comment || item.details || '';
+    const targetTypeText = reportTargetLabel(item.target_type);
+    const title = reportReasonLabel(item.reason) + (targetTypeText ? ' · ' + targetTypeText : '');
     body.append(el('h2', title));
     const metaParts = [
       dateText(item.created_at),
@@ -1687,14 +1781,15 @@ function renderReports() {
     if (metaParts.length) body.append(el('p', metaParts.join(' · '), 'meta'));
     const statusCls = item.status === 'resolved' ? 'published' : item.status === 'open' ? 'status-warn' : '';
     body.append(el('span', labels[item.status] || item.status || 'Открыта', 'badge ' + statusCls));
-    if (item.details) body.append(el('p', item.details, 'excerpt'));
+    if (commentText) body.append(el('p', commentText, 'excerpt'));
     if (item.resolution) body.append(el('p', 'Решение: ' + item.resolution, 'hint'));
 
     const actions = el('div', undefined, 'actions');
     if (!readonly && item.status === 'open') {
       actions.append(
         button('Отметить решённой', async () => {
-          const note = prompt('Комментарий к решению (необязательно):', '') ?? '';
+          const note = prompt('Комментарий к решению (необязательно):', '');
+          if (note === null) return;
           await api('/admin/api/reports/' + pathId(item.id) + '/resolve', 'POST', {status: 'resolved', resolution: note});
           await load();
           status('Жалоба отмечена как решённая.');
@@ -1889,7 +1984,13 @@ function auditActionLabel(actionName) {
   const direct = AUDIT_ACTION_LABELS[raw] || AUDIT_ACTION_LABELS[raw.toLowerCase()];
   if (direct) return direct;
   const dotted = raw.toLowerCase().replace(/[:/\s]+/g, '.');
-  return AUDIT_ACTION_LABELS[dotted] || raw;
+  if (AUDIT_ACTION_LABELS[dotted]) return AUDIT_ACTION_LABELS[dotted];
+  const parts = dotted.split('.');
+  if (parts.length === 2 && AUDIT_HTTP_VERB_LABELS[parts[0]]) {
+    const target = AUDIT_TARGET_LABELS[parts[1]];
+    if (target) return AUDIT_HTTP_VERB_LABELS[parts[0]] + ': ' + target.toLocaleLowerCase('ru');
+  }
+  return raw;
 }
 
 function normalizeAuditRow(item) {
@@ -1937,9 +2038,25 @@ function syncAuditActionFilter() {
   else select.value = '';
 }
 
-function formatAuditDetailValue(val) {
+function formatAuditDetailValue(val, key = '') {
   if (val === null || val === undefined) return '—';
   if (typeof val === 'boolean') return val ? 'да' : 'нет';
+  if (typeof val === 'string') {
+    const k = String(key || '').toLowerCase();
+    const low = val.trim().toLowerCase();
+    if ((k === 'status' || k === 'role' || k === 'label') && (labels[val] || labels[low])) {
+      return labels[val] || labels[low];
+    }
+    if (k === 'target_type' && (REPORT_TARGET_LABELS[low] || AUDIT_TARGET_LABELS[low])) {
+      return REPORT_TARGET_LABELS[low] || AUDIT_TARGET_LABELS[low];
+    }
+    if (k === 'category' && (POI_CATEGORIES[low] || EXHIBITOR_CATEGORIES[low])) {
+      return POI_CATEGORIES[low] || EXHIBITOR_CATEGORIES[low];
+    }
+    if (k === 'kind' && (low === 'circle' || low === 'polygon')) {
+      return low === 'circle' ? 'Круг' : 'Полигон';
+    }
+  }
   if (typeof val === 'object') {
     try { return JSON.stringify(val); } catch { return String(val); }
   }
@@ -2042,7 +2159,8 @@ function renderAuditLog() {
       const list = el('div', undefined, 'audit-kv-list');
       Object.entries(row.detailsObj).slice(0, 12).forEach(([k, v]) => {
         const chip = el('span', undefined, 'audit-kv');
-        chip.append(el('strong', k + ': '), document.createTextNode(formatAuditDetailValue(v)));
+        const keyLabel = AUDIT_DETAIL_LABELS[k] || k;
+        chip.append(el('strong', keyLabel + ': '), document.createTextNode(formatAuditDetailValue(v, k)));
         list.append(chip);
       });
       detailsTd.append(list);
@@ -3661,8 +3779,30 @@ const mapEditor = (() => {
     const btn = $('map-layers-btn');
     const pop = $('map-layers-popover');
     if (!btn || !pop) return;
-    pop.hidden = !open;
-    btn.setAttribute('aria-expanded', String(Boolean(open)));
+    const isOpen = Boolean(open);
+    pop.hidden = !isOpen;
+    btn.setAttribute('aria-expanded', String(isOpen));
+    const dock = typeof pop.closest === 'function' ? pop.closest('.map-floating-dock') : null;
+    if (dock) dock.classList.toggle('is-popover-open', isOpen);
+    pop.classList.remove('is-align-left', 'is-align-right');
+    if (isOpen && typeof btn.getBoundingClientRect === 'function' && typeof window !== 'undefined') {
+      const btnRect = btn.getBoundingClientRect();
+      if (btnRect && (btnRect.width > 0 || btnRect.right > 0)) {
+        const shell = typeof pop.closest === 'function' ? pop.closest('.map-stage-canvas-shell') : null;
+        const shellRect = shell && typeof shell.getBoundingClientRect === 'function' ? shell.getBoundingClientRect() : null;
+        const popW = pop.offsetWidth || 232;
+        const vw = window.innerWidth || 1280;
+        const leftBound = Math.max(8, shellRect && shellRect.width > 0 ? shellRect.left + 8 : 8);
+        const rightBound = Math.min(vw - 8, shellRect && shellRect.width > 0 ? shellRect.right - 8 : vw - 8);
+        const rightOverflowLeft = Math.max(0, leftBound - (btnRect.right - popW));
+        const leftOverflowRight = Math.max(0, (btnRect.left + popW) - rightBound);
+        if (rightOverflowLeft > 0 && leftOverflowRight <= rightOverflowLeft) {
+          pop.classList.add('is-align-left');
+        } else if (leftOverflowRight > 0 && rightOverflowLeft === 0) {
+          pop.classList.add('is-align-right');
+        }
+      }
+    }
   }
 
   function setMode(nextMode) {
@@ -4162,9 +4302,15 @@ const mapEditor = (() => {
             editClosure(hit);
             return;
           }
+          selectedClosureId = null;
+          if ($('closure-form-heading')) $('closure-form-heading').textContent = 'Новое перекрытие';
+          if ($('closure-delete')) $('closure-delete').hidden = true;
+          if ($('closure-save')) $('closure-save').textContent = 'Сохранить перекрытие';
+          if ($('closure-form-error')) $('closure-form-error').textContent = '';
           closureDraftPoly = [[lx, ly]];
           closurePolyClosed = false;
           syncClosurePolyUI();
+          renderClosureList();
           syncCanvasHint();
           scheduleDraw();
           return;
@@ -4250,6 +4396,7 @@ const mapEditor = (() => {
         zoneDraftPoly = [[lx, ly]];
         zonePolyClosed = false;
         syncZonePolyUI();
+        renderZoneList();
         syncCanvasHint();
         scheduleDraw();
         return;
@@ -4402,6 +4549,19 @@ const mapEditor = (() => {
     const endPointer = event => {
       activePointers.delete(event.pointerId);
       if (activePointers.size < 2) pinchState = null;
+
+      if (event.type === 'pointercancel') {
+        const act = pointerAction;
+        pointerAction = null;
+        draggingPoi = null;
+        if (act?.type === 'drag-poi' && selectedPoiId === act.poi?.id) {
+          if ($('poi-x')) $('poi-x').value = String(round2(act.origLocalX));
+          if ($('poi-y')) $('poi-y').value = String(round2(act.origLocalY));
+        }
+        syncCursor();
+        scheduleDraw();
+        return;
+      }
 
       if (!pointerAction) return;
       const act = pointerAction;
@@ -4834,6 +4994,7 @@ const mapEditor = (() => {
           $('map-layers-btn')?.focus();
           return;
         }
+        if (isViewer() || typing) return;
         if (addingPoi) {
           addingPoi = false;
           draftNewPoiPos = null;
@@ -5035,6 +5196,46 @@ function classifyCoreGroup(section, item, groupBy) {
   return {key: 'all', title: 'Все записи', order: 0};
 }
 
+function positionParticipantMenu(more, menu) {
+  if (!more || !menu) return;
+  menu.classList.remove('is-align-right', 'is-align-left', 'is-align-center', 'is-open-up');
+  if (!more.open || typeof window === 'undefined') return;
+  const summary = more.querySelector?.('summary');
+  if (!summary || typeof summary.getBoundingClientRect !== 'function') return;
+  const rect = summary.getBoundingClientRect();
+  if (!rect || (!rect.width && !rect.height && !rect.right && !rect.bottom)) return;
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+  const menuW = menu.offsetWidth || 248;
+  const menuH = menu.offsetHeight || 260;
+  const pad = 12;
+  const mid = (rect.left + rect.right) / 2;
+  const overflow = {
+    right: Math.max(0, pad - (rect.right - menuW)) + Math.max(0, rect.right - (vw - pad)),
+    left: Math.max(0, pad - rect.left) + Math.max(0, (rect.left + menuW) - (vw - pad)),
+    center: Math.max(0, pad - (mid - menuW / 2)) + Math.max(0, (mid + menuW / 2) - (vw - pad))
+  };
+  const isGrid = Boolean($('records')?.classList?.contains('view-grid'));
+  const order = vw <= 1020 && !isGrid ? ['left', 'right', 'center'] : ['right', 'left', 'center'];
+  let best = order[0];
+  let bestOverflow = overflow[best];
+  for (const cand of order) {
+    if (overflow[cand] < bestOverflow) {
+      best = cand;
+      bestOverflow = overflow[cand];
+    }
+  }
+  menu.classList.add('is-align-' + best);
+  const topbarEl = $('topbar');
+  const topbarBottom = topbarEl && typeof topbarEl.getBoundingClientRect === 'function' ? topbarEl.getBoundingClientRect().bottom : 0;
+  const safeTop = topbarBottom > 0 && topbarBottom < vh * 0.5 ? Math.max(pad, topbarBottom + 8) : pad;
+  const spaceBelow = vh - rect.bottom - pad;
+  const spaceAbove = rect.top - safeTop;
+  if (menuH > spaceBelow && spaceAbove > spaceBelow) {
+    menu.classList.add('is-open-up');
+  }
+}
+
 function buildCoreRecordCard(item) {
   const row = el('article', undefined, 'record');
   const text = el('div', undefined, 'record-body');
@@ -5106,7 +5307,9 @@ function buildCoreRecordCard(item) {
             if (otherRec !== rec) otherRec.classList.remove('is-menu-open');
           });
           if (rec) rec.classList.toggle('is-menu-open', more.open);
+          positionParticipantMenu(more, menu);
         } else {
+          menu.classList.remove('is-align-right', 'is-align-left', 'is-align-center', 'is-open-up');
           if (rec) rec.classList.toggle('is-menu-open', more.open);
           document.querySelectorAll('.record.is-menu-open').forEach(otherRec => {
             if (!otherRec.querySelector('.participant-actions[open]')) {
@@ -5132,16 +5335,23 @@ function buildCoreRecordCard(item) {
       }
       if (item.recovery_email && item.active) {
         menu.append(button('Отправить код по email', async () => {
+          let generatedCode = '';
           if (!item.code_available) {
             if (!confirm('Старый код восстановить нельзя. Создать новый и отправить участнику? Прежний код и сеансы перестанут работать.')) return;
             const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code', 'POST', {});
-            oneTime(result.code);
+            generatedCode = result.code || '';
+            if (generatedCode && kind === 'people' && csrf) oneTime(generatedCode);
           } else if (!confirm((item.mail_status?.status === 'unknown' ? 'Результат предыдущей отправки неизвестен. Сначала проверьте получение письма. ' : '') + 'Отправить письмо с действующим кодом на ' + item.recovery_email + '?')) {
             return;
           }
           await api(endpoint('people') + '/' + pathId(item.id) + '/invitation', 'POST', {});
-          await load();
-          status('Письмо добавлено в очередь отправки.');
+          if (kind === 'people' && csrf) {
+            await load({keepSecret: Boolean(generatedCode)});
+            if (kind === 'people' && csrf) {
+              status('Письмо добавлено в очередь отправки.');
+              if (generatedCode) oneTime(generatedCode);
+            }
+          }
         }));
       }
       menu.append(button('Новый код', async () => {
@@ -5438,7 +5648,7 @@ async function loadExtended(section, {background = false} = {}) {
       : section === 'audit'
         ? 'Поиск по исполнителю, действию, объекту или деталям'
         : section === 'reports'
-          ? 'Поиск по причине, объекту или статусу жалобы'
+          ? 'Поиск по причине, тексту, объекту или статусу жалобы'
           : 'Поиск по названию или ключу компонента';
 
   if (!background && section !== 'map') {
@@ -5521,7 +5731,7 @@ async function loadExtended(section, {background = false} = {}) {
   }
 }
 
-async function load({background = false} = {}) {
+async function load({background = false, keepSecret = false} = {}) {
   if (isExtendedSection(kind)) return loadExtended(kind, {background});
   const ticket = ++generation;
   const section = kind;
@@ -5530,7 +5740,7 @@ async function load({background = false} = {}) {
   const owner = csrf;
   loadingSections++;
   if (!background) {
-    hideSecret();
+    if (!keepSecret) hideSecret();
     status('');
   }
   syncSectionShell(section);
@@ -5554,7 +5764,18 @@ async function load({background = false} = {}) {
   if ($('audit-filters')) $('audit-filters').hidden = true;
   if ($('poll-create-panel')) $('poll-create-panel').hidden = true;
   if ($('poll-toggle-create')) $('poll-toggle-create').hidden = true;
-  syncViewControls(records);
+
+  const cached = sectionCache.get(key);
+  const hadSectionRecords = Boolean(cached) || (background && recordsKind === section);
+  if (cached) {
+    records = cached.records;
+    sessions = cached.sessions;
+    recordsKind = section;
+  } else if (!background) {
+    records = [];
+    recordsKind = section;
+  }
+  syncViewControls(records, {allowReset: hadSectionRecords});
   renderSummaryChips([]);
   $('search').placeholder = section === 'people'
     ? 'Имя, организация или email'
@@ -5562,15 +5783,11 @@ async function load({background = false} = {}) {
       ? 'Фамилия или контакт'
       : 'Поиск';
 
-  const cached = sectionCache.get(key);
   if (cached) {
-    records = cached.records;
-    sessions = cached.sessions;
     if (!background) render();
     freshness('');
     lockRecords(true);
   } else if (!background) {
-    records = [];
     $('records').replaceChildren(el('p', 'Загружаем…', 'loading'));
   }
   lockRecords(true);
@@ -5594,6 +5811,7 @@ async function load({background = false} = {}) {
       if (attempt === 2) throw new Error('Данные изменяются. Повторяем обновление.');
     }
     records = result.data;
+    recordsKind = section;
     sessions = sessionList?.data || [];
     if (isFeedback) {
       const selected = $('feedback-session').value;
@@ -5733,6 +5951,13 @@ document.addEventListener('keydown', event => {
       menu.querySelector('summary')?.focus();
     });
   }
+});
+
+window.addEventListener('resize', () => {
+  document.querySelectorAll('.participant-actions[open]').forEach(more => {
+    const menu = more.querySelector?.('.participant-actions-menu');
+    if (menu) positionParticipantMenu(more, menu);
+  });
 });
 
 document.querySelectorAll('[data-kind]').forEach(node => {

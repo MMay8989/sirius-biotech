@@ -10,14 +10,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,6 +22,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,13 +45,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,13 +60,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.currentMoscowMillis
+import ru.siriusbiotech.app.data.parseIsoToEpochMillis
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAvatar
 import ru.siriusbiotech.app.design.MssBottomSheet
 import ru.siriusbiotech.app.design.MssDivider
 import ru.siriusbiotech.app.design.MssElevation
 import ru.siriusbiotech.app.design.MssEmptyState
-import ru.siriusbiotech.app.design.MssFilterChip
 import ru.siriusbiotech.app.design.MssMotion
 import ru.siriusbiotech.app.design.MssShapes
 import ru.siriusbiotech.app.design.MssTopBar
@@ -79,19 +80,21 @@ import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.mssMenuViewPress
+import kotlin.math.abs
 
 // ---------------------------------------------------------------------------
 // Self-contained UI Models for QR Badge, Table Check-in & Contacts
 // ---------------------------------------------------------------------------
 
-const val QR_BADGE_TTL_SECONDS = 300 // 5-minute rotating code
+const val QR_BADGE_TTL_SECONDS = 300 // 5-minute server rotating HMAC token
+private const val QR_TOKEN_MAX_LENGTH = 2048
 
 data class QrBadgeProfileUi(
     val userId: String,
     val fullName: String,
     val company: String,
     val position: String,
-    val roleBadge: String = "Участник",
+    val roleBadge: String = "",
     val badgeCodePrefix: String = "SBS27",
     val avatarUrl: String? = null,
 )
@@ -102,12 +105,13 @@ data class ExchangedContactUi(
     val company: String,
     val position: String,
     val exchangedAtLabel: String,
-    val sourceLabel: String = "QR-бейдж",
+    val sourceLabel: String = "",
 )
 
 data class ActiveTableCheckInUi(
     val meetingId: String,
-    val tableNumber: Int,
+    val tableNumber: Int = 0,
+    val locationLabel: String = "",
     val partnerName: String,
     val slotLabel: String,
     val autoReleaseRemainingSec: Int = 300,
@@ -115,135 +119,501 @@ data class ActiveTableCheckInUi(
 )
 
 // ---------------------------------------------------------------------------
-// Pure-Compose Deterministic QR Matrix Generator (Zero External Dependencies)
+// Pure-Kotlin Standards-Compliant ISO/IEC 18004 QR Code Encoder (V1..V20)
+// Byte Mode (0100), ECC Level M (fallback to Level L), GF(256) Reed-Solomon,
+// Exact Alignment/Format/Version BCH, Optimal Mask 0..7 Selection
 // ---------------------------------------------------------------------------
 
-internal fun generateDeterministicQrMatrix(payload: String, size: Int = 29): Array<BooleanArray> {
-    val matrix = Array(size) { BooleanArray(size) }
-    val reserved = Array(size) { BooleanArray(size) }
-
-    fun placeFinder(top: Int, left: Int) {
-        for (r in -1..7) {
-            for (c in -1..7) {
-                val rr = top + r
-                val cc = left + c
-                if (rr !in 0 until size || cc !in 0 until size) continue
-                reserved[rr][cc] = true
-                val inOuter = r in 0..6 && c in 0..6
-                val isBorder = r == 0 || r == 6 || c == 0 || c == 6
-                val isCore = r in 2..4 && c in 2..4
-                matrix[rr][cc] = inOuter && (isBorder || isCore)
-            }
-        }
-    }
-
-    fun placeAlignment(centerRow: Int, centerCol: Int) {
-        for (r in -2..2) {
-            for (c in -2..2) {
-                val rr = centerRow + r
-                val cc = centerCol + c
-                if (rr !in 0 until size || cc !in 0 until size) continue
-                if (reserved[rr][cc]) continue
-                reserved[rr][cc] = true
-                val isBorder = r == -2 || r == 2 || c == -2 || c == 2
-                val isCenter = r == 0 && c == 0
-                matrix[rr][cc] = isBorder || isCenter
-            }
-        }
-    }
-
-    placeFinder(0, 0)
-    placeFinder(0, size - 7)
-    placeFinder(size - 7, 0)
-    if (size >= 25) {
-        placeAlignment(size - 7, size - 7)
-    }
-
-    for (i in 8 until size - 8) {
-        if (!reserved[6][i]) {
-            reserved[6][i] = true
-            matrix[6][i] = (i % 2 == 0)
-        }
-        if (!reserved[i][6]) {
-            reserved[i][6] = true
-            matrix[i][6] = (i % 2 == 0)
-        }
-    }
-
-    if (size - 8 in 0 until size && 8 in 0 until size) {
-        reserved[size - 8][8] = true
-        matrix[size - 8][8] = true
-    }
-
-    var state = -3750763034362895579L // FNV-1a 64-bit
-    val bytes = payload.encodeToByteArray()
-    for (b in bytes) {
-        state = state xor (b.toLong() and 0xFFL)
-        state *= 1099511628211L
-    }
-    if (state == 0L) state = 0x517cc1b727220a95L
-
-    fun nextBit(): Boolean {
-        state = state xor (state ushr 12)
-        state = state xor (state shl 25)
-        state = state xor (state ushr 27)
-        val mixed = state * 2685821657736338717L
-        return ((mixed ushr 63) and 1L) == 1L
-    }
-
-    for (r in 0 until size) {
-        for (c in 0 until size) {
-            if (!reserved[r][c]) {
-                val bit = nextBit()
-                val mask = ((r + c) % 2 == 0)
-                matrix[r][c] = bit xor mask
-            }
-        }
-    }
-    return matrix
+private data class QrVersionSpec(
+    val version: Int,
+    val eccFormatBits: Int, // M = 0b00, L = 0b01
+    val ecPerBlock: Int,
+    val g1Blocks: Int,
+    val g1Data: Int,
+    val g2Blocks: Int,
+    val g2Data: Int,
+) {
+    val totalDataCodewords: Int get() = g1Blocks * g1Data + g2Blocks * g2Data
 }
 
-internal fun deriveRotatingToken(userId: String, rotationStep: Int, prefix: String = "SBS27"): String {
-    var hash = -3750763034362895579L
-    val seed = "$prefix:$userId:win-$rotationStep"
-    for (b in seed.encodeToByteArray()) {
-        hash = (hash xor (b.toLong() and 0xFFL)) * 1099511628211L
-    }
-    val alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-    val code = buildString {
-        var v = hash
-        repeat(8) { idx ->
-            if (idx == 4) append('-')
-            val pos = ((v ushr (idx * 7)) and 0x1FL).toInt()
-            append(alphabet[pos])
+private val QR_ALIGNMENT_CENTERS: Array<IntArray> = arrayOf(
+    intArrayOf(), // V0 unused
+    intArrayOf(), // V1
+    intArrayOf(6, 18),
+    intArrayOf(6, 22),
+    intArrayOf(6, 26),
+    intArrayOf(6, 30),
+    intArrayOf(6, 34),
+    intArrayOf(6, 22, 38),
+    intArrayOf(6, 24, 42),
+    intArrayOf(6, 26, 46),
+    intArrayOf(6, 28, 50),
+    intArrayOf(6, 30, 54),
+    intArrayOf(6, 32, 58),
+    intArrayOf(6, 34, 62),
+    intArrayOf(6, 26, 46, 66),
+    intArrayOf(6, 26, 48, 70),
+    intArrayOf(6, 26, 50, 74),
+    intArrayOf(6, 30, 54, 78),
+    intArrayOf(6, 30, 56, 82),
+    intArrayOf(6, 30, 58, 86),
+    intArrayOf(6, 34, 62, 90),
+)
+
+// ISO/IEC 18004 Table 9 — ECC Level M (format bits = 0)
+private val QR_SPECS_M: List<QrVersionSpec> = listOf(
+    QrVersionSpec(1, 0, 10, 1, 16, 0, 0),
+    QrVersionSpec(2, 0, 16, 1, 28, 0, 0),
+    QrVersionSpec(3, 0, 26, 1, 44, 0, 0),
+    QrVersionSpec(4, 0, 18, 2, 32, 0, 0),
+    QrVersionSpec(5, 0, 24, 2, 43, 0, 0),
+    QrVersionSpec(6, 0, 16, 4, 27, 0, 0),
+    QrVersionSpec(7, 0, 18, 4, 31, 0, 0),
+    QrVersionSpec(8, 0, 22, 2, 38, 2, 39),
+    QrVersionSpec(9, 0, 22, 3, 36, 2, 37),
+    QrVersionSpec(10, 0, 26, 4, 43, 1, 44),
+    QrVersionSpec(11, 0, 30, 1, 50, 4, 51),
+    QrVersionSpec(12, 0, 22, 6, 36, 2, 37),
+    QrVersionSpec(13, 0, 22, 8, 37, 1, 38),
+    QrVersionSpec(14, 0, 24, 4, 40, 5, 41),
+    QrVersionSpec(15, 0, 24, 5, 41, 5, 42),
+    QrVersionSpec(16, 0, 28, 7, 45, 3, 46),
+    QrVersionSpec(17, 0, 28, 10, 46, 1, 47),
+    QrVersionSpec(18, 0, 26, 9, 43, 4, 44),
+    QrVersionSpec(19, 0, 26, 3, 44, 11, 45),
+    QrVersionSpec(20, 0, 26, 3, 41, 13, 42),
+)
+
+// ISO/IEC 18004 Table 9 — ECC Level L (format bits = 1) fallback for very long payloads
+private val QR_SPECS_L: List<QrVersionSpec> = listOf(
+    QrVersionSpec(1, 1, 7, 1, 19, 0, 0),
+    QrVersionSpec(2, 1, 10, 1, 34, 0, 0),
+    QrVersionSpec(3, 1, 15, 1, 55, 0, 0),
+    QrVersionSpec(4, 1, 20, 1, 80, 0, 0),
+    QrVersionSpec(5, 1, 26, 1, 108, 0, 0),
+    QrVersionSpec(6, 1, 18, 2, 68, 0, 0),
+    QrVersionSpec(7, 1, 20, 2, 78, 0, 0),
+    QrVersionSpec(8, 1, 24, 2, 97, 0, 0),
+    QrVersionSpec(9, 1, 30, 2, 116, 0, 0),
+    QrVersionSpec(10, 1, 18, 2, 68, 2, 69),
+    QrVersionSpec(11, 1, 20, 4, 81, 0, 0),
+    QrVersionSpec(12, 1, 24, 2, 92, 2, 93),
+    QrVersionSpec(13, 1, 26, 4, 107, 0, 0),
+    QrVersionSpec(14, 1, 30, 3, 115, 1, 116),
+    QrVersionSpec(15, 1, 22, 5, 87, 1, 88),
+    QrVersionSpec(16, 1, 24, 5, 98, 1, 99),
+    QrVersionSpec(17, 1, 28, 1, 107, 5, 108),
+    QrVersionSpec(18, 1, 30, 5, 120, 1, 121),
+    QrVersionSpec(19, 1, 28, 3, 113, 4, 114),
+    QrVersionSpec(20, 1, 28, 3, 107, 5, 108),
+)
+
+private fun qrGfMultiply(x: Int, y: Int): Int {
+    var result = 0
+    for (i in 7 downTo 0) {
+        result = (result shl 1) xor ((result ushr 7) * 0x11D)
+        if (((y ushr i) and 1) != 0) {
+            result = result xor x
         }
     }
-    return "$prefix-$code"
+    return result
+}
+
+private fun qrRsDivisor(degree: Int): IntArray {
+    val result = IntArray(degree)
+    result[degree - 1] = 1
+    var root = 1
+    repeat(degree) {
+        for (j in 0 until degree) {
+            result[j] = qrGfMultiply(result[j], root)
+            if (j + 1 < degree) {
+                result[j] = result[j] xor result[j + 1]
+            }
+        }
+        root = qrGfMultiply(root, 0x02)
+    }
+    return result
+}
+
+private fun qrRsRemainder(block: IntArray, divisor: IntArray): IntArray {
+    val rem = IntArray(divisor.size)
+    for (b in block) {
+        val factor = b xor rem[0]
+        for (j in 0 until rem.size - 1) {
+            rem[j] = rem[j + 1]
+        }
+        rem[rem.size - 1] = 0
+        for (j in divisor.indices) {
+            rem[j] = rem[j] xor qrGfMultiply(divisor[j], factor)
+        }
+    }
+    return rem
+}
+
+/**
+ * Encodes [payload] into a real, camera-scannable ISO/IEC 18004 QR code matrix (Byte mode, ECC M/L).
+ */
+internal fun encodeQrCodeMatrix(payload: String): Array<BooleanArray> {
+    val rawBytes = payload.encodeToByteArray()
+    val spec = QR_SPECS_M.firstOrNull { candidate ->
+        val ccBits = if (candidate.version <= 9) 8 else 16
+        4 + ccBits + rawBytes.size * 8 <= candidate.totalDataCodewords * 8
+    } ?: QR_SPECS_L.firstOrNull { candidate ->
+        val ccBits = if (candidate.version <= 9) 8 else 16
+        4 + ccBits + rawBytes.size * 8 <= candidate.totalDataCodewords * 8
+    } ?: return emptyArray()
+
+    val ver = spec.version
+    val totalDataCw = spec.totalDataCodewords
+    val ccBits = if (ver <= 9) 8 else 16
+    val capBits = totalDataCw * 8
+
+    val bits = BooleanArray(capBits)
+    var bitPos = 0
+    fun appendBits(value: Int, count: Int) {
+        for (i in count - 1 downTo 0) {
+            if (bitPos < capBits) {
+                bits[bitPos++] = ((value ushr i) and 1) != 0
+            }
+        }
+    }
+
+    // Mode indicator: Byte mode = 0100
+    appendBits(0b0100, 4)
+    appendBits(rawBytes.size, ccBits)
+    for (b in rawBytes) {
+        appendBits(b.toInt() and 0xFF, 8)
+    }
+    // Terminator (up to 4 zero bits) + byte boundary padding
+    val terminator = minOf(4, capBits - bitPos)
+    appendBits(0, terminator)
+    while (bitPos % 8 != 0 && bitPos < capBits) {
+        bits[bitPos++] = false
+    }
+    // Pad codewords 0xEC, 0x11 alternating
+    var padToggle = false
+    while (bitPos < capBits) {
+        appendBits(if (!padToggle) 0xEC else 0x11, 8)
+        padToggle = !padToggle
+    }
+
+    val dataCw = IntArray(totalDataCw)
+    for (i in 0 until totalDataCw) {
+        var byteVal = 0
+        val base = i * 8
+        for (b in 0 until 8) {
+            byteVal = (byteVal shl 1) or if (bits[base + b]) 1 else 0
+        }
+        dataCw[i] = byteVal
+    }
+
+    // Reed-Solomon blocks & interleaving
+    val divisor = qrRsDivisor(spec.ecPerBlock)
+    val totalBlocks = spec.g1Blocks + spec.g2Blocks
+    val dataBlocks = ArrayList<IntArray>(totalBlocks)
+    val ecBlocks = ArrayList<IntArray>(totalBlocks)
+    var offset = 0
+    repeat(spec.g1Blocks) {
+        val blk = dataCw.copyOfRange(offset, offset + spec.g1Data)
+        offset += spec.g1Data
+        dataBlocks.add(blk)
+        ecBlocks.add(qrRsRemainder(blk, divisor))
+    }
+    repeat(spec.g2Blocks) {
+        val blk = dataCw.copyOfRange(offset, offset + spec.g2Data)
+        offset += spec.g2Data
+        dataBlocks.add(blk)
+        ecBlocks.add(qrRsRemainder(blk, divisor))
+    }
+
+    val totalCw = totalDataCw + totalBlocks * spec.ecPerBlock
+    val interleaved = IntArray(totalCw)
+    var outIdx = 0
+    val maxDataLen = maxOf(spec.g1Data, spec.g2Data)
+    for (i in 0 until maxDataLen) {
+        for (blk in dataBlocks) {
+            if (i < blk.size) interleaved[outIdx++] = blk[i]
+        }
+    }
+    for (i in 0 until spec.ecPerBlock) {
+        for (blk in ecBlocks) {
+            interleaved[outIdx++] = blk[i]
+        }
+    }
+
+    val size = 17 + 4 * ver
+    val modules = Array(size) { BooleanArray(size) }
+    val isFunc = Array(size) { BooleanArray(size) }
+
+    fun setFunc(r: Int, c: Int, dark: Boolean) {
+        modules[r][c] = dark
+        isFunc[r][c] = true
+    }
+
+    // Timing patterns
+    for (i in 0 until size) {
+        setFunc(6, i, i % 2 == 0)
+        setFunc(i, 6, i % 2 == 0)
+    }
+
+    // Finder patterns + 1-module white separators
+    val finderCenters = arrayOf(3 to 3, 3 to (size - 4), (size - 4) to 3)
+    for ((fr, fc) in finderCenters) {
+        for (dr in -4..4) {
+            for (dc in -4..4) {
+                val rr = fr + dr
+                val cc = fc + dc
+                if (rr in 0 until size && cc in 0 until size) {
+                    val dist = maxOf(abs(dr), abs(dc))
+                    setFunc(rr, cc, dist != 2 && dist != 4)
+                }
+            }
+        }
+    }
+
+    // Alignment patterns
+    val alignCoords = QR_ALIGNMENT_CENTERS[ver]
+    for (r in alignCoords) {
+        for (c in alignCoords) {
+            val overlapsFinder =
+                (r == 6 && c == 6) ||
+                    (r == 6 && c == size - 7) ||
+                    (r == size - 7 && c == 6)
+            if (overlapsFinder) continue
+            for (dr in -2..2) {
+                for (dc in -2..2) {
+                    setFunc(r + dr, c + dc, maxOf(abs(dr), abs(dc)) != 1)
+                }
+            }
+        }
+    }
+
+    fun drawFormatBits(mask: Int) {
+        val fmtData = (spec.eccFormatBits shl 3) or mask
+        var rem = fmtData
+        repeat(10) {
+            rem = (rem shl 1) xor ((rem ushr 9) * 0x537)
+        }
+        val bits15 = ((fmtData shl 10) or rem) xor 0x5412
+        // Copy 1 (top-left)
+        for (i in 0 until 6) {
+            setFunc(i, 8, ((bits15 ushr i) and 1) != 0)
+        }
+        setFunc(7, 8, ((bits15 ushr 6) and 1) != 0)
+        setFunc(8, 8, ((bits15 ushr 7) and 1) != 0)
+        setFunc(8, 7, ((bits15 ushr 8) and 1) != 0)
+        for (i in 9 until 15) {
+            setFunc(8, 14 - i, ((bits15 ushr i) and 1) != 0)
+        }
+        // Copy 2 (top-right & bottom-left)
+        for (i in 0 until 8) {
+            setFunc(8, size - 1 - i, ((bits15 ushr i) and 1) != 0)
+        }
+        for (i in 8 until 15) {
+            setFunc(size - 15 + i, 8, ((bits15 ushr i) and 1) != 0)
+        }
+        // Always-dark module
+        setFunc(size - 8, 8, true)
+    }
+
+    fun drawVersionBits() {
+        if (ver < 7) return
+        var rem = ver
+        repeat(12) {
+            rem = (rem shl 1) xor ((rem ushr 11) * 0x1F25)
+        }
+        val bits18 = (ver shl 12) or rem
+        for (i in 0 until 18) {
+            val dark = ((bits18 ushr i) and 1) != 0
+            val a = size - 11 + (i % 3)
+            val b = i / 3
+            setFunc(a, b, dark)
+            setFunc(b, a, dark)
+        }
+    }
+
+    drawFormatBits(0)
+    drawVersionBits()
+
+    // Zigzag placement of interleaved codewords
+    var bitIdx = 0
+    val totalBits = interleaved.size * 8
+    var right = size - 1
+    while (right >= 1) {
+        if (right == 6) right = 5
+        val upward = ((right + 1) and 2) == 0
+        for (vert in 0 until size) {
+            val r = if (upward) size - 1 - vert else vert
+            for (j in 0 until 2) {
+                val c = right - j
+                if (!isFunc[r][c]) {
+                    var dark = false
+                    if (bitIdx < totalBits) {
+                        dark = ((interleaved[bitIdx ushr 3] ushr (7 - (bitIdx and 7))) and 1) != 0
+                        bitIdx++
+                    }
+                    modules[r][c] = dark
+                }
+            }
+        }
+        right -= 2
+    }
+
+    fun maskCondition(mask: Int, r: Int, c: Int): Boolean = when (mask) {
+        0 -> (r + c) % 2 == 0
+        1 -> r % 2 == 0
+        2 -> c % 3 == 0
+        3 -> (r + c) % 3 == 0
+        4 -> ((r / 2) + (c / 3)) % 2 == 0
+        5 -> ((r * c) % 2) + ((r * c) % 3) == 0
+        6 -> (((r * c) % 2) + ((r * c) % 3)) % 2 == 0
+        else -> (((r + c) % 2) + ((r * c) % 3)) % 2 == 0
+    }
+
+    fun applyMask(mask: Int) {
+        for (r in 0 until size) {
+            for (c in 0 until size) {
+                if (!isFunc[r][c] && maskCondition(mask, r, c)) {
+                    modules[r][c] = !modules[r][c]
+                }
+            }
+        }
+    }
+
+    fun evaluatePenalty(): Int {
+        var score = 0
+        // Rule 1: runs of 5+ same-colored modules in rows & columns
+        for (r in 0 until size) {
+            var runColor = modules[r][0]
+            var runLen = 1
+            for (c in 1 until size) {
+                if (modules[r][c] == runColor) {
+                    runLen++
+                } else {
+                    if (runLen >= 5) score += 3 + (runLen - 5)
+                    runColor = modules[r][c]
+                    runLen = 1
+                }
+            }
+            if (runLen >= 5) score += 3 + (runLen - 5)
+        }
+        for (c in 0 until size) {
+            var runColor = modules[0][c]
+            var runLen = 1
+            for (r in 1 until size) {
+                if (modules[r][c] == runColor) {
+                    runLen++
+                } else {
+                    if (runLen >= 5) score += 3 + (runLen - 5)
+                    runColor = modules[r][c]
+                    runLen = 1
+                }
+            }
+            if (runLen >= 5) score += 3 + (runLen - 5)
+        }
+        // Rule 2: 2x2 blocks of same color
+        for (r in 0 until size - 1) {
+            for (c in 0 until size - 1) {
+                val v = modules[r][c]
+                if (v == modules[r][c + 1] && v == modules[r + 1][c] && v == modules[r + 1][c + 1]) {
+                    score += 3
+                }
+            }
+        }
+        // Rule 4: dark/light balance
+        var darkCount = 0
+        for (r in 0 until size) {
+            for (c in 0 until size) {
+                if (modules[r][c]) darkCount++
+            }
+        }
+        val total = size * size
+        val k = abs(darkCount * 20 - total * 10) / total
+        score += k * 10
+        return score
+    }
+
+    var bestMask = 0
+    var bestPenalty = Int.MAX_VALUE
+    for (mask in 0..7) {
+        applyMask(mask)
+        drawFormatBits(mask)
+        val pen = evaluatePenalty()
+        if (pen < bestPenalty) {
+            bestPenalty = pen
+            bestMask = mask
+        }
+        applyMask(mask)
+    }
+    applyMask(bestMask)
+    drawFormatBits(bestMask)
+    return modules
+}
+
+@Suppress("UNUSED_PARAMETER")
+internal fun generateDeterministicQrMatrix(payload: String, size: Int = 29): Array<BooleanArray> =
+    encodeQrCodeMatrix(payload)
+
+private fun computeRemainingSeconds(expiresAtIso: String, fallbackTtl: Int): Int {
+    val expMs = parseIsoToEpochMillis(expiresAtIso)
+    if (expMs != null) {
+        val remSec = ((expMs - currentMoscowMillis() + 999L) / 1000L).toInt()
+        return remSec.coerceIn(0, maxOf(fallbackTtl, 600))
+    }
+    return fallbackTtl.coerceAtLeast(30)
+}
+
+private fun formatTokenPreview(token: String): String {
+    val clean = token.trim()
+    if (clean.length <= 24) return clean
+    return "${clean.take(14)}…${clean.takeLast(8)}"
 }
 
 // ---------------------------------------------------------------------------
 // Authentic MSS Digital QR Badge Screen (`com/eventicious/qr/profile/a.java`
 // & `auth/common/j.java` case 9: ContentCard + 88dp avatar + qr_frame.xml +
-// 18dp quiet zone + rounded QR modules + #F6F7F8 scan hint + icon_scan_20 CTA)
+// ISO/IEC 18004 QR matrix of real HMAC `sbsqr1.*` token + scan/check-in sheet)
 // ---------------------------------------------------------------------------
 
 @Composable
 fun QrBadgeScreen(
     profile: QrBadgeProfileUi,
+    serverToken: String = "",
+    expiresAtIso: String = "",
+    badgeLoading: Boolean = false,
+    badgeError: String? = null,
+    ru: Boolean = true,
     initialContacts: List<ExchangedContactUi> = emptyList(),
     activeTableCheckIn: ActiveTableCheckInUi? = null,
-    initialRotationStep: Int = 1,
     ttlSeconds: Int = QR_BADGE_TTL_SECONDS,
-    onRotateToken: (newToken: String, rotationStep: Int) -> Unit = { _, _ -> },
-    onExchangeContactByToken: (token: String) -> ExchangedContactUi? = { null },
-    onTableQrCheckIn: (tableCode: String) -> Boolean = { true },
+    onRefreshBadge: () -> Unit = {},
+    onExchangeContactByToken: (
+        token: String,
+        onResult: (ok: Boolean, message: String, contact: ExchangedContactUi?) -> Unit,
+    ) -> Unit = { _, onResult ->
+        onResult(false, if (ru) "Не удалось проверить QR-код" else "Failed to verify QR code", null)
+    },
+    onTableQrCheckIn: (
+        partnerToken: String,
+        meetingId: String,
+        onResult: (ok: Boolean, message: String) -> Unit,
+    ) -> Unit = { _, _, onResult ->
+        onResult(false, if (ru) "Не удалось подтвердить встречу" else "Failed to verify meeting check-in")
+    },
     onOpenContactChat: (contactId: String) -> Unit = {},
     onOpenContactProfile: (contactId: String) -> Unit = {},
     onBack: () -> Unit = {},
     onEditProfile: (() -> Unit)? = null,
 ) {
-    var rotationStep by remember(profile.userId, initialRotationStep) { mutableIntStateOf(initialRotationStep) }
-    var remainingSeconds by remember(ttlSeconds) { mutableIntStateOf(ttlSeconds.coerceAtLeast(30)) }
+    val clipboardManager = LocalClipboardManager.current
+    val cleanServerToken = serverToken.trim()
+    val hasValidToken = cleanServerToken.isNotBlank()
+
+    var remainingSeconds by remember(cleanServerToken, expiresAtIso, ttlSeconds) {
+        mutableIntStateOf(
+            if (hasValidToken) computeRemainingSeconds(expiresAtIso, ttlSeconds) else 0,
+        )
+    }
     var contacts by remember(initialContacts) { mutableStateOf(initialContacts) }
     var tableCheckInState by remember(activeTableCheckIn) { mutableStateOf(activeTableCheckIn) }
     var scanSheetOpen by remember { mutableStateOf(false) }
@@ -252,30 +622,31 @@ fun QrBadgeScreen(
 
     val scrollState = rememberScrollState()
 
-    val currentToken = remember(profile.userId, profile.badgeCodePrefix, rotationStep) {
-        deriveRotatingToken(profile.userId, rotationStep, profile.badgeCodePrefix)
-    }
-    val qrPayload = remember(profile, currentToken) {
-        buildString {
-            appendLine("BEGIN:VCARD")
-            appendLine("VERSION:3.0")
-            appendLine("FN:${profile.fullName}")
-            if (profile.company.isNotBlank()) appendLine("ORG:${profile.company}")
-            if (profile.position.isNotBlank()) appendLine("TITLE:${profile.position}")
-            appendLine("X-SBS-TOKEN:$currentToken")
-            append("END:VCARD")
+    // Drive countdown from real server expiresAtIso; auto-refresh fresh HMAC token on expiry
+    LaunchedEffect(cleanServerToken, expiresAtIso, ttlSeconds) {
+        if (cleanServerToken.isBlank()) {
+            remainingSeconds = 0
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(rotationStep, ttlSeconds) {
-        remainingSeconds = ttlSeconds.coerceAtLeast(30)
-        while (remainingSeconds > 0) {
-            delay(1000L)
-            remainingSeconds -= 1
+        val expMs = parseIsoToEpochMillis(expiresAtIso)
+        if (expMs != null) {
+            while (true) {
+                val rem = ((expMs - currentMoscowMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+                remainingSeconds = rem
+                if (rem <= 0) {
+                    onRefreshBadge()
+                    break
+                }
+                delay(1000L)
+            }
+        } else {
+            remainingSeconds = ttlSeconds.coerceAtLeast(30)
+            while (remainingSeconds > 0) {
+                delay(1000L)
+                remainingSeconds -= 1
+            }
+            onRefreshBadge()
         }
-        val nextStep = rotationStep + 1
-        rotationStep = nextStep
-        onRotateToken(deriveRotatingToken(profile.userId, nextStep, profile.badgeCodePrefix), nextStep)
     }
 
     Column(
@@ -283,25 +654,23 @@ fun QrBadgeScreen(
             .fillMaxSize()
             .background(SiriusColors.Background),
     ) {
-        // Exact MSS TopAppBar (g1.e): ← back + optional icon_edit_24 action
         MssTopBar(
-            title = "Мой QR-бейдж",
+            title = if (ru) "Мой QR-бейдж" else "My QR badge",
             onBack = onBack,
             scrolled = scrollState.value > 0,
+            backContentDescription = if (ru) "Назад" else "Back",
             backgroundColor = SiriusColors.Background,
             actions = {
                 if (onEditProfile != null) {
                     MssTopBarActionButton(
                         icon = WireIcons.Pencil,
-                        contentDescription = "Редактировать профиль",
+                        contentDescription = if (ru) "Редактировать профиль" else "Edit profile",
                         onClick = onEditProfile,
                     )
                 }
             },
         )
 
-        // Exact MSS ContentCard (`Widget.Eventicious.ContentCard` / Compose `q.i`):
-        // 10dp horizontal margins, 1dp top margin, 6dp top corners, 1dp elevation, #FFFFFF surface
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -325,7 +694,6 @@ fun QrBadgeScreen(
                     .navigationBarsPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Scrollable badge body with exact MSS 16dp bottom fade (`q.H(16.dp)`)
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -378,7 +746,7 @@ fun QrBadgeScreen(
                                 ) {
                                     Icon(
                                         imageVector = WireIcons.Close,
-                                        contentDescription = "Закрыть",
+                                        contentDescription = if (ru) "Закрыть" else "Close",
                                         tint = SiriusColors.OnTertiaryContainer,
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -388,7 +756,6 @@ fun QrBadgeScreen(
 
                         Spacer(Modifier.height(4.dp))
 
-                        // Responsive 88dp circular avatar (MSS: rendered when height >= 480dp)
                         if (showResponsiveAvatar) {
                             MssAvatar(
                                 name = profile.fullName,
@@ -399,12 +766,14 @@ fun QrBadgeScreen(
                             Spacer(Modifier.height(8.dp))
                         }
 
-                        // Badge Identity Block (`auth/common/j.java` case 9)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (profile.roleBadge.isNotBlank()) {
+                            val resolvedRoleBadge = profile.roleBadge.ifBlank {
+                                if (ru) "Участник" else "Participant"
+                            }
+                            if (resolvedRoleBadge.isNotBlank()) {
                                 Box(
                                     modifier = Modifier
                                         .clip(MssShapes.Badge)
@@ -412,7 +781,7 @@ fun QrBadgeScreen(
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                 ) {
                                     WireText(
-                                        text = profile.roleBadge,
+                                        text = resolvedRoleBadge,
                                         size = 12.sp,
                                         lineHeight = 16.sp,
                                         weight = FontWeight.Medium,
@@ -423,7 +792,6 @@ fun QrBadgeScreen(
                                 Spacer(Modifier.height(8.dp))
                             }
 
-                            // Name: titleLargeEmphasized (20sp / 26sp Medium, centered, maxLines = 2)
                             WireText(
                                 text = profile.fullName,
                                 size = 20.sp,
@@ -436,7 +804,6 @@ fun QrBadgeScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
 
-                            // Position + Company sub-column (padding top=8dp, bottom=16dp, spacedBy=4dp)
                             if (profile.position.isNotBlank() || profile.company.isNotBlank()) {
                                 Column(
                                     modifier = Modifier
@@ -477,9 +844,7 @@ fun QrBadgeScreen(
                             }
                         }
 
-                        // Exact MSS QR Frame & Code Box:
-                        // padding(horizontal = 16dp), widthIn(max = 260dp), aspectRatio(1f),
-                        // qr_frame.xml tinted colorOutline (#B1BAC6), 18dp inner padding
+                        // Authentic MSS QR Frame encoding ONLY the real server HMAC `sbsqr1.*` token
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 16.dp)
@@ -499,22 +864,85 @@ fun QrBadgeScreen(
                                     .padding(18.dp)
                                     .fillMaxSize()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.White)
-                                    .padding(6.dp),
+                                    .background(if (hasValidToken) Color.White else SiriusColors.SurfaceContainer)
+                                    .padding(4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                QrMatrixCanvas(
-                                    payload = qrPayload,
-                                    darkColor = Color(0xFF2A333D),
-                                    lightColor = Color.White,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                                when {
+                                    hasValidToken -> {
+                                        QrMatrixCanvas(
+                                            payload = cleanServerToken,
+                                            darkColor = Color(0xFF111827),
+                                            lightColor = Color.White,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    badgeLoading -> {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = SiriusColors.Accent,
+                                                strokeWidth = 3.dp,
+                                                modifier = Modifier.size(32.dp),
+                                            )
+                                            WireText(
+                                                text = if (ru) "Получение QR-бейджа…" else "Loading QR badge…",
+                                                size = 12.sp,
+                                                lineHeight = 16.sp,
+                                                color = SiriusColors.Muted,
+                                                letterSpacing = 0.sp,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = WireIcons.NoConnection,
+                                                contentDescription = null,
+                                                tint = SiriusColors.Muted,
+                                                modifier = Modifier.size(32.dp),
+                                            )
+                                            WireText(
+                                                text = badgeError?.takeIf { it.isNotBlank() } ?: if (ru) {
+                                                    "Подключитесь к сети для получения QR-бейджа"
+                                                } else {
+                                                    "Connect to the network to load your QR badge"
+                                                },
+                                                size = 12.sp,
+                                                lineHeight = 16.sp,
+                                                color = SiriusColors.Muted,
+                                                letterSpacing = 0.sp,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            WireText(
+                                                text = if (ru) "Повторить" else "Retry",
+                                                size = 13.sp,
+                                                lineHeight = 18.sp,
+                                                weight = FontWeight.Medium,
+                                                color = SiriusColors.Accent,
+                                                letterSpacing = 0.sp,
+                                                modifier = Modifier
+                                                    .clip(MssShapes.Badge)
+                                                    .mssMenuViewPress()
+                                                    .clickable(onClick = onRefreshBadge)
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
                         Spacer(Modifier.height(8.dp))
 
-                        // Rotating 5-minute code strip styled in MSS colorSurfaceContainer (#F6F7F8, 12dp radius)
+                        // Rotating 5-minute server HMAC token strip
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -531,45 +959,75 @@ fun QrBadgeScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 WireText(
-                                    text = currentToken,
-                                    size = 14.sp,
-                                    lineHeight = 20.sp,
+                                    text = if (hasValidToken) {
+                                        formatTokenPreview(cleanServerToken)
+                                    } else if (badgeLoading) {
+                                        if (ru) "Обновление токена…" else "Refreshing token…"
+                                    } else {
+                                        if (ru) "Токен недоступен" else "Token unavailable"
+                                    },
+                                    size = 13.sp,
+                                    lineHeight = 18.sp,
                                     weight = FontWeight.Medium,
                                     color = SiriusColors.Ink,
                                     letterSpacing = 0.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 WireText(
-                                    text = "Обновится через ${formatMmSs(remainingSeconds)}",
+                                    text = if (hasValidToken) {
+                                        if (ru) {
+                                            "Обновится через ${formatMmSs(remainingSeconds)}"
+                                        } else {
+                                            "Refreshes in ${formatMmSs(remainingSeconds)}"
+                                        }
+                                    } else {
+                                        if (ru) "Требуется подключение к серверу" else "Server connection required"
+                                    },
                                     size = 12.sp,
                                     lineHeight = 16.sp,
                                     color = SiriusColors.Muted,
                                     letterSpacing = 0.sp,
                                 )
                             }
+                            if (hasValidToken) {
+                                WireText(
+                                    text = if (ru) "Копия" else "Copy",
+                                    size = 13.sp,
+                                    lineHeight = 18.sp,
+                                    weight = FontWeight.Medium,
+                                    color = SiriusColors.Accent,
+                                    letterSpacing = 0.sp,
+                                    modifier = Modifier
+                                        .clip(MssShapes.Badge)
+                                        .mssMenuViewPress()
+                                        .clickable {
+                                            clipboardManager.setText(AnnotatedString(cleanServerToken))
+                                            feedbackBanner = if (ru) {
+                                                "QR-токен скопирован"
+                                            } else {
+                                                "QR token copied"
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
                             WireText(
-                                text = "Обновить",
-                                size = 14.sp,
-                                lineHeight = 20.sp,
+                                text = if (ru) "Обновить" else "Refresh",
+                                size = 13.sp,
+                                lineHeight = 18.sp,
                                 weight = FontWeight.Medium,
-                                color = SiriusColors.Accent,
+                                color = if (badgeLoading) SiriusColors.Muted else SiriusColors.Accent,
                                 letterSpacing = 0.sp,
                                 modifier = Modifier
                                     .clip(MssShapes.Badge)
-                                    .mssMenuViewPress()
-                                    .clickable {
-                                        val nextStep = rotationStep + 1
-                                        rotationStep = nextStep
-                                        onRotateToken(
-                                            deriveRotatingToken(profile.userId, nextStep, profile.badgeCodePrefix),
-                                            nextStep,
-                                        )
-                                    }
+                                    .mssMenuViewPress(enabled = !badgeLoading)
+                                    .clickable(enabled = !badgeLoading, onClick = onRefreshBadge)
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                             )
                         }
 
-                        // Exact MSS Scan Hint Box (`colorSurfaceContainer` #F6F7F8, 12dp radius, 12dp padding,
-                        // bodyMedium 14sp/20sp Regular, colorOnSurface, centered)
+                        // Scan hint box
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -579,7 +1037,11 @@ fun QrBadgeScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             WireText(
-                                text = "Покажите этот QR-код другому участнику для быстрого обмена контактами",
+                                text = if (ru) {
+                                    "Покажите этот QR-код другому участнику для обмена контактами или подтверждения встречи 1:1"
+                                } else {
+                                    "Show this QR code to another participant to exchange contacts or verify a 1:1 meeting"
+                                },
                                 size = 14.sp,
                                 lineHeight = 20.sp,
                                 weight = FontWeight.Normal,
@@ -589,11 +1051,12 @@ fun QrBadgeScreen(
                             )
                         }
 
-                        // Active table check-in card styled per MSS attendee_meeting_item_* (8dp radius, #EDEFF2 surface)
+                        // Active table check-in card
                         tableCheckInState?.let { activeMeeting ->
                             Spacer(Modifier.height(4.dp))
                             ActiveTableCheckInCard(
                                 activeMeeting = activeMeeting,
+                                ru = ru,
                                 onOpenCheckIn = {
                                     scanSheetInitialTab = 1
                                     scanSheetOpen = true
@@ -613,7 +1076,11 @@ fun QrBadgeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             WireText(
-                                text = if (contacts.isEmpty()) "Обмен контактами" else "Обмен контактами (${contacts.size})",
+                                text = if (contacts.isEmpty()) {
+                                    if (ru) "Обмен контактами" else "Exchanged contacts"
+                                } else {
+                                    if (ru) "Обмен контактами (${contacts.size})" else "Exchanged contacts (${contacts.size})"
+                                },
                                 size = 14.sp,
                                 lineHeight = 20.sp,
                                 weight = FontWeight.Medium,
@@ -622,7 +1089,7 @@ fun QrBadgeScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             WireText(
-                                text = "Отметиться за столом",
+                                text = if (ru) "Отметка встречи" else "Meeting check-in",
                                 size = 13.sp,
                                 lineHeight = 16.sp,
                                 weight = FontWeight.Medium,
@@ -641,7 +1108,11 @@ fun QrBadgeScreen(
 
                         if (contacts.isEmpty()) {
                             MssEmptyState(
-                                message = "Пока нет сохранённых контактов",
+                                message = if (ru) {
+                                    "Пока нет сохранённых контактов"
+                                } else {
+                                    "No saved contacts yet"
+                                },
                                 icon = null,
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
@@ -653,6 +1124,7 @@ fun QrBadgeScreen(
                                     }
                                     ExchangedContactRow(
                                         contact = contact,
+                                        ru = ru,
                                         onChat = { onOpenContactChat(contact.id) },
                                         onProfile = { onOpenContactProfile(contact.id) },
                                     )
@@ -663,7 +1135,6 @@ fun QrBadgeScreen(
                         Spacer(Modifier.height(12.dp))
                     }
 
-                    // Exact MSS `fadeBottom(16.dp)` edge gradient (`gradient_to_surface.xml`)
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -677,9 +1148,6 @@ fun QrBadgeScreen(
                     )
                 }
 
-                // Exact MSS pinned bottom Scan QR CTA (`a.f20125b` / `s.java` case 21):
-                // fillMaxWidth, padding(horizontal = 12dp, bottom = 12dp), 12dp radius,
-                // icon_scan_20 (20dp) + 8dp gap + single-line label
                 MssDivider()
                 Box(
                     modifier = Modifier
@@ -712,7 +1180,7 @@ fun QrBadgeScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             WireText(
-                                text = "Сканировать QR-код",
+                                text = if (ru) "Ввести QR-код участника" else "Enter participant QR code",
                                 size = 14.sp,
                                 lineHeight = 20.sp,
                                 weight = FontWeight.Medium,
@@ -731,37 +1199,55 @@ fun QrBadgeScreen(
     if (scanSheetOpen) {
         QrScanAndCheckInSheet(
             initialTab = scanSheetInitialTab,
-            activeTableNumber = tableCheckInState?.tableNumber,
+            activeMeeting = tableCheckInState,
+            ru = ru,
             onDismiss = { scanSheetOpen = false },
-            onSubmitContactToken = { rawToken ->
-                val clean = rawToken.trim().uppercase()
-                val resolved = onExchangeContactByToken(clean) ?: ExchangedContactUi(
-                    id = "qr-contact-${clean.hashCode()}",
-                    name = "Участник ($clean)",
-                    company = "Сириус.Биотех 2027",
-                    position = "Участник саммита",
-                    exchangedAtLabel = "Только что",
-                    sourceLabel = "QR-бейдж",
-                )
-                if (contacts.none { it.id == resolved.id }) {
-                    contacts = listOf(resolved) + contacts
+            onSubmitContactToken = { rawToken, onResult ->
+                val clean = rawToken.trim()
+                onExchangeContactByToken(clean) { ok, message, resolvedContact ->
+                    if (ok) {
+                        if (resolvedContact != null && contacts.none { it.id == resolvedContact.id }) {
+                            contacts = listOf(resolvedContact) + contacts
+                        }
+                        val banner = message.ifBlank {
+                            if (resolvedContact != null) {
+                                if (ru) "Контакт «${resolvedContact.name}» сохранён"
+                                else "Contact \"${resolvedContact.name}\" saved"
+                            } else {
+                                if (ru) "Контакт сохранён" else "Contact saved"
+                            }
+                        }
+                        feedbackBanner = banner
+                        onResult(true, banner)
+                    } else {
+                        onResult(
+                            false,
+                            message.ifBlank {
+                                if (ru) "Не удалось проверить QR-токен" else "Failed to verify QR token"
+                            },
+                        )
+                    }
                 }
-                feedbackBanner = "Контакт «${resolved.name}» сохранён"
-                "Контакт «${resolved.name}» сохранён"
             },
-            onSubmitTableCheckIn = { tableCode, tableNum ->
-                val ok = onTableQrCheckIn(tableCode)
-                if (ok) {
-                    tableCheckInState = (tableCheckInState ?: ActiveTableCheckInUi(
-                        meetingId = "table-$tableNum",
-                        tableNumber = tableNum,
-                        partnerName = "Встреча 1:1",
-                        slotLabel = "Текущий слот",
-                    )).copy(tableNumber = tableNum, checkedIn = true)
-                    feedbackBanner = "Присутствие за столом №$tableNum подтверждено"
-                    "Присутствие за столом №$tableNum подтверждено"
-                } else {
-                    null
+            onSubmitTableCheckIn = { partnerToken, meetingId, onResult ->
+                onTableQrCheckIn(partnerToken.trim(), meetingId) { ok, message ->
+                    if (ok) {
+                        tableCheckInState = tableCheckInState?.copy(checkedIn = true)
+                        val banner = message.ifBlank {
+                            if (ru) "Присутствие на встрече подтверждено"
+                            else "Meeting check-in confirmed"
+                        }
+                        feedbackBanner = banner
+                        onResult(true, banner)
+                    } else {
+                        onResult(
+                            false,
+                            message.ifBlank {
+                                if (ru) "Не удалось подтвердить присутствие"
+                                else "Failed to confirm meeting check-in"
+                            },
+                        )
+                    }
                 }
             },
         )
@@ -771,10 +1257,17 @@ fun QrBadgeScreen(
 @Composable
 private fun ActiveTableCheckInCard(
     activeMeeting: ActiveTableCheckInUi,
+    ru: Boolean,
     onOpenCheckIn: () -> Unit,
 ) {
     val headerBg = if (activeMeeting.checkedIn) SiriusColors.Green else SiriusColors.Accent
-    val cardShape = MssShapes.Badge // 8dp corner radius per attendee_meeting_item_*.xml
+    val cardShape = MssShapes.Badge
+    val placeLabel = when {
+        activeMeeting.tableNumber > 0 ->
+            if (ru) "Стол №${activeMeeting.tableNumber}" else "Table #${activeMeeting.tableNumber}"
+        activeMeeting.locationLabel.isNotBlank() -> activeMeeting.locationLabel
+        else -> if (ru) "Зона партнёринга" else "Partnering zone"
+    }
 
     Column(
         modifier = Modifier
@@ -791,7 +1284,6 @@ private fun ActiveTableCheckInCard(
                 },
             ),
     ) {
-        // MSS colored header strip (confirmed = #0FC42E, action needed = #356AFF)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -807,7 +1299,11 @@ private fun ActiveTableCheckInCard(
             )
             Spacer(Modifier.width(10.dp))
             WireText(
-                text = if (activeMeeting.checkedIn) "Присутствие подтверждено" else "Подтвердите встречу",
+                text = if (activeMeeting.checkedIn) {
+                    if (ru) "Присутствие подтверждено" else "Check-in confirmed"
+                } else {
+                    if (ru) "Подтвердите встречу" else "Confirm your meeting"
+                },
                 size = 15.sp,
                 lineHeight = 20.sp,
                 weight = FontWeight.Medium,
@@ -848,7 +1344,7 @@ private fun ActiveTableCheckInCard(
                 }
                 Spacer(Modifier.width(12.dp))
                 WireText(
-                    text = "Стол №${activeMeeting.tableNumber} · ${activeMeeting.partnerName}",
+                    text = "$placeLabel · ${activeMeeting.partnerName}",
                     size = 14.sp,
                     lineHeight = 20.sp,
                     weight = FontWeight.Medium,
@@ -876,7 +1372,11 @@ private fun ActiveTableCheckInCard(
                     text = if (activeMeeting.checkedIn) {
                         activeMeeting.slotLabel
                     } else {
-                        "${activeMeeting.slotLabel} · отметьтесь за столом в течение 5 минут"
+                        if (ru) {
+                            "${activeMeeting.slotLabel} · подтвердите QR-код собеседника в течение 5 минут"
+                        } else {
+                            "${activeMeeting.slotLabel} · verify your partner's QR badge within 5 minutes"
+                        }
                     },
                     size = 14.sp,
                     lineHeight = 20.sp,
@@ -889,73 +1389,45 @@ private fun ActiveTableCheckInCard(
 }
 
 /**
- * Pure-Compose deterministic QR code matrix painter styled after MSS `qrose`
- * (rounded finder frames, rounded finder balls, rounded dark pixel dots).
+ * Crisp ISO/IEC 18004 QR code painter with a mandatory 4-module white quiet zone
+ * and solid contiguous dark modules for reliable camera scanning on iOS & Android.
  */
 @Composable
 fun QrMatrixCanvas(
     payload: String,
     modifier: Modifier = Modifier,
-    darkColor: Color = Color(0xFF2A333D),
+    darkColor: Color = Color(0xFF111827),
     lightColor: Color = Color.White,
 ) {
-    val matrix = remember(payload) { generateDeterministicQrMatrix(payload, size = 29) }
+    val matrix = remember(payload) { encodeQrCodeMatrix(payload) }
     Canvas(modifier = modifier) {
         val count = matrix.size
         if (count == 0) return@Canvas
+        val quietZone = 4
+        val totalModules = count + quietZone * 2
         val side = minOf(size.width, size.height)
-        val cell = side / count.toFloat()
+        val cell = side / totalModules.toFloat()
         val offsetX = (size.width - side) / 2f
         val offsetY = (size.height - side) / 2f
 
-        drawRect(color = lightColor, topLeft = Offset(offsetX, offsetY), size = Size(side, side))
+        // Full light backdrop including 4-module quiet zone
+        drawRect(
+            color = lightColor,
+            topLeft = Offset(offsetX, offsetY),
+            size = Size(side, side),
+        )
 
-        fun isInFinder(r: Int, c: Int): Boolean {
-            val topLeft = r in 0..6 && c in 0..6
-            val topRight = r in 0..6 && c in (count - 7) until count
-            val bottomLeft = r in (count - 7) until count && c in 0..6
-            return topLeft || topRight || bottomLeft
-        }
-
-        // Draw authentic rounded MSS finder patterns (frame + inner ball)
-        fun drawRoundedFinder(topRow: Int, leftCol: Int) {
-            val fx = offsetX + leftCol * cell
-            val fy = offsetY + topRow * cell
-            val frameSide = 7f * cell
-            val outerStroke = cell
-            drawRoundRect(
-                color = darkColor,
-                topLeft = Offset(fx + outerStroke / 2f, fy + outerStroke / 2f),
-                size = Size(frameSide - outerStroke, frameSide - outerStroke),
-                cornerRadius = CornerRadius(cell * 1.6f, cell * 1.6f),
-                style = Stroke(width = outerStroke),
-            )
-            drawRoundRect(
-                color = darkColor,
-                topLeft = Offset(fx + 2f * cell, fy + 2f * cell),
-                size = Size(3f * cell, 3f * cell),
-                cornerRadius = CornerRadius(cell * 0.85f, cell * 0.85f),
-            )
-        }
-
-        drawRoundedFinder(0, 0)
-        drawRoundedFinder(0, count - 7)
-        drawRoundedFinder(count - 7, 0)
-
-        // Draw rounded dark pixel dots for data modules
-        val dotRadius = CornerRadius(cell * 0.32f, cell * 0.32f)
-        val dotInset = cell * 0.06f
-        val dotSide = (cell - dotInset * 2f).coerceAtLeast(1f)
+        // Slight +0.4f overlap avoids sub-pixel white hairlines between adjacent dark modules
+        val drawSize = Size(cell + 0.4f, cell + 0.4f)
         for (r in 0 until count) {
             val row = matrix[r]
-            val y = offsetY + r * cell + dotInset
+            val y = offsetY + (r + quietZone) * cell
             for (c in 0 until count) {
-                if (row[c] && !isInFinder(r, c)) {
-                    drawRoundRect(
+                if (row[c]) {
+                    drawRect(
                         color = darkColor,
-                        topLeft = Offset(offsetX + c * cell + dotInset, y),
-                        size = Size(dotSide, dotSide),
-                        cornerRadius = dotRadius,
+                        topLeft = Offset(offsetX + (c + quietZone) * cell, y),
+                        size = drawSize,
                     )
                 }
             }
@@ -1022,16 +1494,14 @@ private fun TtlCountdownRing(
     }
 }
 
-/**
- * Exact MSS `attendee_item.xml` geometry for exchanged contact rows:
- * 56dp avatar, 8dp horizontal gap, 16sp/20sp Medium name, 13sp/17sp Medium company/position.
- */
 @Composable
 private fun ExchangedContactRow(
     contact: ExchangedContactUi,
+    ru: Boolean,
     onChat: () -> Unit,
     onProfile: () -> Unit,
 ) {
+    val source = contact.sourceLabel.ifBlank { if (ru) "QR-бейдж" else "QR badge" }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1074,7 +1544,7 @@ private fun ExchangedContactRow(
                 )
             }
             WireText(
-                text = "${contact.sourceLabel} · ${contact.exchangedAtLabel}",
+                text = "$source · ${contact.exchangedAtLabel}",
                 size = 12.sp,
                 lineHeight = 16.sp,
                 color = SiriusColors.Muted,
@@ -1094,7 +1564,7 @@ private fun ExchangedContactRow(
         ) {
             Icon(
                 imageVector = WireIcons.Chat,
-                contentDescription = "Написать",
+                contentDescription = if (ru) "Написать" else "Message",
                 tint = SiriusColors.Accent,
                 modifier = Modifier.size(18.dp),
             )
@@ -1103,29 +1573,38 @@ private fun ExchangedContactRow(
 }
 
 /**
- * MSS `ModalBottomSheet` (`QrRequestSheet` `qr/scanner/components/a.java#c` + `bottom_sheet_view.xml`)
- * supporting contact exchange by QR badge code, meeting table QR check-in, and `qr_complete.xml` confirmation state.
+ * MSS `ModalBottomSheet` supporting case-preserving HMAC `sbsqr1.*` token entry
+ * for mutual contact exchange and accepted-meeting check-in (`POST /api/v1/qr/scan`).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QrScanAndCheckInSheet(
     initialTab: Int,
-    activeTableNumber: Int?,
+    activeMeeting: ActiveTableCheckInUi?,
+    ru: Boolean,
     onDismiss: () -> Unit,
-    onSubmitContactToken: (String) -> String,
-    onSubmitTableCheckIn: (tableCode: String, tableNumber: Int) -> String?,
+    onSubmitContactToken: (rawToken: String, onResult: (ok: Boolean, message: String) -> Unit) -> Unit,
+    onSubmitTableCheckIn: (partnerToken: String, meetingId: String, onResult: (ok: Boolean, message: String) -> Unit) -> Unit,
 ) {
+    val clipboardManager = LocalClipboardManager.current
     var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var contactToken by remember { mutableStateOf("") }
-    var tableToken by remember(activeTableNumber) { mutableStateOf("") }
-    var selectedTableNum by remember(activeTableNumber) { mutableIntStateOf(activeTableNumber ?: 5) }
+    var partnerCheckInToken by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var completedMessage by remember { mutableStateOf<String?>(null) }
 
     MssBottomSheet(
         visible = true,
-        onDismiss = onDismiss,
-        title = if (completedMessage != null) null else if (tab == 0) "Обмен контактом" else "Отметка за столом",
-        showCloseButton = completedMessage == null,
+        onDismiss = { if (!submitting) onDismiss() },
+        title = if (completedMessage != null) {
+            null
+        } else if (tab == 0) {
+            if (ru) "Обмен контактом" else "Contact exchange"
+        } else {
+            if (ru) "Отметка встречи" else "Meeting check-in"
+        },
+        showCloseButton = completedMessage == null && !submitting,
+        useDialog = true,
     ) {
         AnimatedContent(
             targetState = completedMessage,
@@ -1136,7 +1615,6 @@ private fun QrScanAndCheckInSheet(
             label = "QrSheetState",
         ) { successText ->
             if (successText != null) {
-                // Exact MSS QrRequestSheet Success state (`qr_complete.xml` + centered message + OK CTA)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1161,7 +1639,7 @@ private fun QrScanAndCheckInSheet(
                     )
                     Spacer(Modifier.height(24.dp))
                     SiriusButton(
-                        text = "ОК",
+                        text = if (ru) "ОК" else "OK",
                         onClick = onDismiss,
                         kind = SiriusButtonKind.Primary,
                         height = 48.dp,
@@ -1171,77 +1649,265 @@ private fun QrScanAndCheckInSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .imePadding()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
-                    // Exact MSS Compose SegmentedControl (`g1.c`)
                     SegmentedTabs(
-                        options = listOf("Контакт", "Стол встречи"),
+                        options = if (ru) listOf("Контакт", "Встреча") else listOf("Contact", "Meeting"),
                         selectedIndex = tab,
-                        onSelect = { tab = it },
+                        onSelect = {
+                            if (!submitting) {
+                                tab = it
+                                errorMessage = null
+                            }
+                        },
                     )
                     Spacer(Modifier.height(16.dp))
 
                     if (tab == 0) {
                         WireText(
-                            text = "Введите код с бейджа коллеги, чтобы сохранить его контакт.",
+                            text = if (ru) {
+                                "Отсканируйте QR-бейдж коллеги системной камерой и вставьте полученный токен (sbsqr1…), чтобы обменяться контактами."
+                            } else {
+                                "Scan a colleague's QR badge with your device camera and paste the decoded token (sbsqr1…) to exchange contacts."
+                            },
                             size = 14.sp,
                             lineHeight = 20.sp,
                             color = SiriusColors.Muted,
                             letterSpacing = 0.sp,
                         )
                         Spacer(Modifier.height(12.dp))
+                        // Case-sensitive Base64URL `sbsqr1.*` token input (max 2048 chars)
                         SiriusTextField(
-                            label = "Код бейджа",
+                            label = if (ru) "QR-токен участника" else "Participant QR token",
                             value = contactToken,
-                            onValueChange = { contactToken = it.uppercase().take(24) },
-                            placeholder = "SBS27-XXXX-XXXX",
+                            onValueChange = {
+                                contactToken = it.replace("\n", "").replace("\r", "").take(QR_TOKEN_MAX_LENGTH)
+                                errorMessage = null
+                            },
+                            placeholder = "sbsqr1.…",
+                            enabled = !submitting,
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            WireText(
+                                text = if (ru) "Вставить из буфера" else "Paste from clipboard",
+                                size = 13.sp,
+                                lineHeight = 18.sp,
+                                weight = FontWeight.Medium,
+                                color = if (submitting) SiriusColors.Muted else SiriusColors.Accent,
+                                letterSpacing = 0.sp,
+                                modifier = Modifier
+                                    .clip(MssShapes.Badge)
+                                    .mssMenuViewPress(enabled = !submitting)
+                                    .clickable(enabled = !submitting) {
+                                        val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                                        if (clip.isNotBlank()) {
+                                            contactToken = clip.replace("\n", "").replace("\r", "").take(QR_TOKEN_MAX_LENGTH)
+                                            errorMessage = null
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (!errorMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            WireText(
+                                text = errorMessage.orEmpty(),
+                                size = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SiriusColors.Danger,
+                                letterSpacing = 0.sp,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
                         SiriusButton(
-                            text = "Сохранить контакт",
-                            onClick = { completedMessage = onSubmitContactToken(contactToken) },
-                            enabled = contactToken.trim().length >= 4,
+                            text = if (ru) "Сохранить контакт" else "Save contact",
+                            onClick = {
+                                val clean = contactToken.trim()
+                                if (clean.length < 10) {
+                                    errorMessage = if (ru) {
+                                        "Введите полный QR-токен участника (sbsqr1…)"
+                                    } else {
+                                        "Enter the full participant QR token (sbsqr1…)"
+                                    }
+                                    return@SiriusButton
+                                }
+                                submitting = true
+                                errorMessage = null
+                                onSubmitContactToken(clean) { ok, message ->
+                                    submitting = false
+                                    if (ok) {
+                                        completedMessage = message
+                                    } else {
+                                        errorMessage = message
+                                    }
+                                }
+                            },
+                            enabled = contactToken.trim().length >= 10 && !submitting,
+                            loading = submitting,
                             height = 48.dp,
                         )
                     } else {
-                        WireText(
-                            text = "Выберите переговорный стол, чтобы подтвердить начало встречи.",
-                            size = 14.sp,
-                            lineHeight = 20.sp,
-                            color = SiriusColors.Muted,
-                            letterSpacing = 0.sp,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            (1..12).forEach { num ->
-                                MssFilterChip(
-                                    text = "Стол $num",
-                                    selected = selectedTableNum == num,
-                                    onClick = { selectedTableNum = num },
+                        if (activeMeeting == null) {
+                            WireText(
+                                text = if (ru) {
+                                    "Сейчас нет подтверждённых встреч для отметки. Сначала примите приглашение во вкладке «Встречи»."
+                                } else {
+                                    "You have no accepted meetings to check in. Accept a meeting first under Meetings."
+                                },
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                color = SiriusColors.Muted,
+                                letterSpacing = 0.sp,
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            SiriusButton(
+                                text = if (ru) "Понятно" else "Got it",
+                                onClick = onDismiss,
+                                kind = SiriusButtonKind.Secondary,
+                                height = 48.dp,
+                            )
+                        } else if (activeMeeting.checkedIn) {
+                            WireText(
+                                text = if (ru) {
+                                    "Присутствие на встрече с ${activeMeeting.partnerName} (${activeMeeting.slotLabel}) уже подтверждено."
+                                } else {
+                                    "Check-in for your meeting with ${activeMeeting.partnerName} (${activeMeeting.slotLabel}) is already confirmed."
+                                },
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                color = SiriusColors.OnTertiaryContainer,
+                                letterSpacing = 0.sp,
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            SiriusButton(
+                                text = if (ru) "Закрыть" else "Close",
+                                onClick = onDismiss,
+                                kind = SiriusButtonKind.Primary,
+                                height = 48.dp,
+                            )
+                        } else {
+                            val placeLabel = when {
+                                activeMeeting.tableNumber > 0 ->
+                                    if (ru) "Стол №${activeMeeting.tableNumber}" else "Table #${activeMeeting.tableNumber}"
+                                activeMeeting.locationLabel.isNotBlank() -> activeMeeting.locationLabel
+                                else -> if (ru) "Партнёринг" else "Partnering"
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MssShapes.Badge)
+                                    .background(SiriusColors.SurfaceContainer)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                WireText(
+                                    text = "$placeLabel · ${activeMeeting.partnerName}",
+                                    size = 14.sp,
+                                    lineHeight = 20.sp,
+                                    weight = FontWeight.Medium,
+                                    color = SiriusColors.Ink,
+                                    letterSpacing = 0.sp,
+                                )
+                                WireText(
+                                    text = activeMeeting.slotLabel,
+                                    size = 13.sp,
+                                    lineHeight = 18.sp,
+                                    color = SiriusColors.Muted,
+                                    letterSpacing = 0.sp,
                                 )
                             }
+                            Spacer(Modifier.height(12.dp))
+                            WireText(
+                                text = if (ru) {
+                                    "Отсканируйте QR-бейдж собеседника системной камерой и вставьте его токен (sbsqr1…), чтобы подтвердить начало встречи."
+                                } else {
+                                    "Scan your meeting partner's QR badge with your camera and paste their token (sbsqr1…) to confirm check-in."
+                                },
+                                size = 14.sp,
+                                lineHeight = 20.sp,
+                                color = SiriusColors.Muted,
+                                letterSpacing = 0.sp,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            SiriusTextField(
+                                label = if (ru) "QR-токен собеседника" else "Partner's QR token",
+                                value = partnerCheckInToken,
+                                onValueChange = {
+                                    partnerCheckInToken = it.replace("\n", "").replace("\r", "").take(QR_TOKEN_MAX_LENGTH)
+                                    errorMessage = null
+                                },
+                                placeholder = "sbsqr1.…",
+                                enabled = !submitting,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                WireText(
+                                    text = if (ru) "Вставить из буфера" else "Paste from clipboard",
+                                    size = 13.sp,
+                                    lineHeight = 18.sp,
+                                    weight = FontWeight.Medium,
+                                    color = if (submitting) SiriusColors.Muted else SiriusColors.Accent,
+                                    letterSpacing = 0.sp,
+                                    modifier = Modifier
+                                        .clip(MssShapes.Badge)
+                                        .mssMenuViewPress(enabled = !submitting)
+                                        .clickable(enabled = !submitting) {
+                                            val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                                            if (clip.isNotBlank()) {
+                                                partnerCheckInToken = clip.replace("\n", "").replace("\r", "").take(QR_TOKEN_MAX_LENGTH)
+                                                errorMessage = null
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (!errorMessage.isNullOrBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                WireText(
+                                    text = errorMessage.orEmpty(),
+                                    size = 13.sp,
+                                    lineHeight = 18.sp,
+                                    color = SiriusColors.Danger,
+                                    letterSpacing = 0.sp,
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            SiriusButton(
+                                text = if (ru) "Подтвердить встречу" else "Confirm check-in",
+                                onClick = {
+                                    val clean = partnerCheckInToken.trim()
+                                    if (clean.length < 10) {
+                                        errorMessage = if (ru) {
+                                            "Введите полный QR-токен собеседника (sbsqr1…)"
+                                        } else {
+                                            "Enter your partner's full QR token (sbsqr1…)"
+                                        }
+                                        return@SiriusButton
+                                    }
+                                    submitting = true
+                                    errorMessage = null
+                                    onSubmitTableCheckIn(clean, activeMeeting.meetingId) { ok, message ->
+                                        submitting = false
+                                        if (ok) {
+                                            completedMessage = message
+                                        } else {
+                                            errorMessage = message
+                                        }
+                                    }
+                                },
+                                enabled = partnerCheckInToken.trim().length >= 10 && !submitting,
+                                loading = submitting,
+                                height = 48.dp,
+                            )
                         }
-                        Spacer(Modifier.height(12.dp))
-                        SiriusTextField(
-                            label = "Код с таблички стола",
-                            value = tableToken,
-                            onValueChange = { tableToken = it.uppercase().take(24) },
-                            placeholder = "Необязательно",
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        SiriusButton(
-                            text = "Подтвердить · Стол №$selectedTableNum",
-                            onClick = {
-                                val canonical = "TABLE-${selectedTableNum.toString().padStart(2, '0')}"
-                                val code = tableToken.trim().ifBlank { canonical }
-                                completedMessage = onSubmitTableCheckIn(code, selectedTableNum)
-                            },
-                            height = 48.dp,
-                        )
                     }
                     Spacer(Modifier.height(8.dp))
                 }

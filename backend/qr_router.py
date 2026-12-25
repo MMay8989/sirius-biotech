@@ -11,7 +11,7 @@ import sqlite3
 import sys
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -21,6 +21,7 @@ router = APIRouter(tags=["qr"])
 
 QR_TOKEN_PREFIX = "sbsqr1"
 QR_TTL_SECONDS = 300  # 5-minute rotating window prevents static screenshot replay
+MEETING_CHECKIN_GRACE_MINUTES = 5
 _MAX_CLOCK_SKEW_SECONDS = 60
 _MAX_ALLOWED_TTL_SECONDS = 600
 _db_fn: Callable | None = None
@@ -74,14 +75,53 @@ def _b64url_decode(encoded: str) -> bytes:
     return base64.urlsafe_b64decode((encoded + padding).encode("ascii"))
 
 
-def _qr_signing_key() -> bytes:
-    secret = (
-        os.environ.get("SBS_QR_SECRET")
-        or os.environ.get("SBS_SECRET")
-        or os.environ.get("ADMIN_CODE")
-        or "sbs-2027-dev-secret"
-    )
+_DEV_QR_SECRET = "sbs-2027-dev-secret"
+
+
+def _is_local_demo_or_testing() -> bool:
+    env_mode = (os.environ.get("SBS_ENV") or "").strip().lower()
+    return env_mode == "local-demo" or os.environ.get("SBS_TESTING", "0").strip() == "1"
+
+
+def _derive_qr_key(secret: str) -> bytes:
     return hmac.new(secret.encode("utf-8"), b"sbs-qr-v1-signing-key", hashlib.sha256).digest()
+
+
+def _qr_signing_key() -> bytes:
+    """Return active HMAC-SHA256 signing key; fail closed in production against missing/dev/weak secret (P3-02)."""
+    secret = ""
+    for env_name in ("SBS_QR_SECRET", "SBS_SECRET", "ADMIN_CODE"):
+        candidate = (os.environ.get(env_name) or "").strip()
+        if candidate:
+            secret = candidate
+            break
+    if not secret:
+        if _is_local_demo_or_testing():
+            secret = _DEV_QR_SECRET
+        else:
+            raise RuntimeError("SBS_QR_SECRET (or SBS_SECRET/ADMIN_CODE) must be configured in production")
+    elif not _is_local_demo_or_testing():
+        if secret == _DEV_QR_SECRET or len(secret) < 16:
+            raise RuntimeError(
+                "QR signing secret must be at least 16 characters and must not use the dev secret in production"
+            )
+    return _derive_qr_key(secret)
+
+
+def _qr_verification_keys() -> list[bytes]:
+    """Return active signing key plus optional rotated previous key(s) from `SBS_QR_SECRET_PREV` (P3-02)."""
+    keys = [_qr_signing_key()]
+    prev_raw = (os.environ.get("SBS_QR_SECRET_PREV") or "").strip()
+    if prev_raw:
+        for prev in (p.strip() for p in prev_raw.split(",")):
+            if not prev:
+                continue
+            if not _is_local_demo_or_testing() and (prev == _DEV_QR_SECRET or len(prev) < 16):
+                continue
+            derived = _derive_qr_key(prev)
+            if derived not in keys:
+                keys.append(derived)
+    return keys
 
 
 def sign_qr_token(
@@ -122,8 +162,11 @@ def verify_qr_token(token: str, *, now: int | None = None) -> dict:
         signing_input = f"{prefix}.{payload_b64}".encode("ascii")
     except UnicodeEncodeError:
         raise HTTPException(status_code=400, detail="Malformed QR token")
-    expected_sig_b64 = _b64url_encode(hmac.new(_qr_signing_key(), signing_input, hashlib.sha256).digest())
-    if not hmac.compare_digest(expected_sig_b64, sig_b64):
+    sig_valid = any(
+        hmac.compare_digest(_b64url_encode(hmac.new(k, signing_input, hashlib.sha256).digest()), sig_b64)
+        for k in _qr_verification_keys()
+    )
+    if not sig_valid:
         raise HTTPException(status_code=403, detail="Invalid QR token signature")
 
     try:
@@ -184,17 +227,104 @@ def _get_db():
     return _default_db()
 
 
+def _host_candidates() -> list:
+    candidates: list = []
+    if _db_fn is not None:
+        fn = _db_fn
+        while hasattr(fn, "__wrapped__"):
+            fn = fn.__wrapped__
+        db_globals = getattr(fn, "__globals__", None)
+        if isinstance(db_globals, dict):
+            candidates.append(db_globals)
+    for mod_name in ("main", "sbs_main", "backend.main"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            candidates.append(mod)
+    return candidates
+
+
+def _host_attr(name: str):
+    for target in _host_candidates():
+        val = target.get(name) if isinstance(target, dict) else getattr(target, name, None)
+        if val is not None:
+            return val
+    return None
+
+
+def _reconcile_meetings(conn: sqlite3.Connection) -> None:
+    if not (_table_exists(conn, "meetings") and _column_exists(conn, "meetings", "created_at")):
+        return
+    reconcile_fn = _host_attr("reconcile_meeting_statuses")
+    if callable(reconcile_fn):
+        reconcile_fn(conn)
+
+
+def _admin_idle_seconds() -> float:
+    raw = os.environ.get("SBS_ADMIN_IDLE_SECONDS")
+    if raw is not None and raw.strip() != "":
+        try:
+            return max(1.0, float(raw.strip()))
+        except ValueError:
+            return 1800.0
+    return 1800.0
+
+
 def _create_tables(conn: sqlite3.Connection) -> None:
+    was_in_tx = conn.in_transaction
     for stmt in _SCHEMA_STATEMENTS:
         conn.execute(stmt)
+    if not was_in_tx and conn.in_transaction:
+        conn.commit()
+
+
+_REQUIRED_TABLES: tuple[str, ...] = ("qr_contact_exchanges", "meeting_checkins")
 
 
 def _ensure_tables(conn: sqlite3.Connection) -> None:
-    has_table = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='qr_contact_exchanges'"
-    ).fetchone()
-    if not has_table:
+    placeholders = ",".join("?" for _ in _REQUIRED_TABLES)
+    present = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+        _REQUIRED_TABLES,
+    ).fetchone()[0]
+    if int(present) < len(_REQUIRED_TABLES):
         _create_tables(conn)
+
+
+def is_meeting_checked_in(conn: sqlite3.Connection, meeting_id: str) -> bool:
+    """Return True if at least one participant checked in via QR with `auto_release_prevented=1` (P2-10)."""
+    if not meeting_id or not _table_exists(conn, "meeting_checkins"):
+        return False
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM meeting_checkins WHERE meeting_id=? AND auto_release_prevented=1 LIMIT 1",
+            (meeting_id,),
+        ).fetchone()
+    )
+
+
+def should_auto_release_meeting(
+    conn: sqlite3.Connection,
+    meeting_id: str,
+    starts_at: str | datetime,
+    *,
+    now: datetime | None = None,
+    grace_minutes: int = MEETING_CHECKIN_GRACE_MINUTES,
+) -> bool:
+    """Return True when an accepted meeting passed its 5-minute check-in window without QR check-in (P2-10)."""
+    if is_meeting_checked_in(conn, meeting_id):
+        return False
+    try:
+        if isinstance(starts_at, datetime):
+            start_dt = starts_at
+        else:
+            start_dt = datetime.fromisoformat(str(starts_at).strip())
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=timezone(timedelta(hours=3)))
+        start_utc = start_dt.astimezone(timezone.utc)
+    except Exception:
+        return False
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    return now_utc >= (start_utc + timedelta(minutes=int(grace_minutes)))
 
 
 def init_tables(db_fn: Callable | sqlite3.Connection | None = None) -> None:
@@ -236,11 +366,9 @@ def _column_exists(conn: sqlite3.Connection, table_name: str, col_name: str) -> 
 
 
 def _onboarding_gate_enabled() -> bool:
-    for mod_name in ("main", "sbs_main"):
-        mod = sys.modules.get(mod_name)
-        fn = getattr(mod, "onboarding_gate_enabled", None) if mod is not None else None
-        if callable(fn):
-            return bool(fn())
+    fn = _host_attr("onboarding_gate_enabled")
+    if callable(fn):
+        return bool(fn())
     raw = os.environ.get("SBS_REQUIRE_VERIFIED_ONBOARDING")
     if raw is not None and raw.strip() != "":
         return raw.strip().lower() not in ("0", "false", "no", "off")
@@ -250,11 +378,9 @@ def _onboarding_gate_enabled() -> bool:
 
 
 def _raise_onboarding_required(email_verified: bool, profile_completed: bool) -> None:
-    for mod_name in ("main", "sbs_main"):
-        mod = sys.modules.get(mod_name)
-        err_cls = getattr(mod, "OnboardingRequiredError", None) if mod is not None else None
-        if err_cls is not None:
-            raise err_cls(email_verified, profile_completed)
+    err_cls = _host_attr("OnboardingRequiredError")
+    if err_cls is not None:
+        raise err_cls(email_verified, profile_completed)
     raise HTTPException(status_code=403, detail="onboarding_required")
 
 
@@ -286,7 +412,7 @@ def get_current_user(request: Request) -> dict:
         if not row or ("deleted" in row.keys() and row["deleted"]):
             raise HTTPException(status_code=401, detail="Session expired or invalid")
         if has_idle and row["role"] in ("admin", "organizer", "viewer"):
-            idle_sec = float(os.environ.get("SBS_ADMIN_IDLE_SECONDS") or 1800)
+            idle_sec = _admin_idle_seconds()
             last_act = row["last_activity_at"]
             if last_act is None:
                 last_act = row["token_last_seen"] if row["token_last_seen"] is not None else (row["token_created"] or 0.0)
@@ -437,70 +563,116 @@ def scan_qr_badge(
             raise HTTPException(status_code=403, detail="Meeting check-in unavailable for blocked user")
 
         participants_to_check_in = [(target_id, scanner_id)]
+        deferred_error: tuple[int, str] | None = None
         if _table_exists(conn, "meetings"):
             # Reconcile stale pending/completed meetings before checking status when main.py schema is present.
-            if _column_exists(conn, "meetings", "created_at"):
-                for mod_name in ("main", "sbs_main"):
-                    mod = sys.modules.get(mod_name)
-                    reconcile_fn = getattr(mod, "reconcile_meeting_statuses", None) if mod is not None else None
-                    if callable(reconcile_fn):
-                        reconcile_fn(conn)
-                        break
+            _reconcile_meetings(conn)
             meeting_row = conn.execute(
                 "SELECT * FROM meetings WHERE id=?",
                 (meeting_id,),
             ).fetchone()
+            # P2-10: Capture validation errors AFTER reconcile_meeting_statuses so exiting `with _get_db()`
+            # COMMITS reconciled meeting statuses instead of rolling them back on HTTPException!
             if not meeting_row:
-                raise HTTPException(status_code=404, detail="Meeting not found")
-            if meeting_row["status"] != "accepted":
-                raise HTTPException(status_code=409, detail="Meeting must be accepted for check-in")
-            meeting_members = {meeting_row["owner_id"], meeting_row["person_id"]}
-            if target_id not in meeting_members:
-                raise HTTPException(status_code=403, detail="Badge holder is not a participant of this meeting")
-            is_staff = user.get("role") in ("admin", "organizer")
-            if scanner_id not in meeting_members and not is_staff:
-                raise HTTPException(status_code=403, detail="Only meeting participants or organizers can confirm check-in")
-            if scanner_id in meeting_members and scanner_id != target_id:
-                participants_to_check_in.append((scanner_id, target_id))
+                deferred_error = (404, "Meeting not found")
+            elif meeting_row["status"] != "accepted":
+                deferred_error = (409, "Meeting must be accepted for check-in")
+            else:
+                meeting_members = {meeting_row["owner_id"], meeting_row["person_id"]}
+                if target_id not in meeting_members:
+                    deferred_error = (403, "Badge holder is not a participant of this meeting")
+                else:
+                    is_staff = user.get("role") in ("admin", "organizer")
+                    if scanner_id not in meeting_members and not is_staff:
+                        deferred_error = (403, "Only meeting participants or organizers can confirm check-in")
+                    elif scanner_id in meeting_members and scanner_id != target_id:
+                        participants_to_check_in.append((scanner_id, target_id))
         else:
             if scanner_id != target_id:
                 participants_to_check_in.append((scanner_id, target_id))
 
-        for person_id, verified_by in participants_to_check_in:
-            conn.execute(
-                "INSERT INTO meeting_checkins("
-                "id, meeting_id, person_id, verified_by, token_jti, checked_in_at, auto_release_prevented"
-                ") VALUES(?, ?, ?, ?, ?, ?, 1) "
-                "ON CONFLICT(meeting_id, person_id) DO UPDATE SET "
-                "verified_by=excluded.verified_by, token_jti=excluded.token_jti, "
-                "checked_in_at=excluded.checked_in_at, auto_release_prevented=1",
-                ("mci_" + secrets.token_hex(8), meeting_id, person_id, verified_by, token_jti, now_iso),
-            )
+        if deferred_error is None:
+            for person_id, verified_by in participants_to_check_in:
+                conn.execute(
+                    "INSERT INTO meeting_checkins("
+                    "id, meeting_id, person_id, verified_by, token_jti, checked_in_at, auto_release_prevented"
+                    ") VALUES(?, ?, ?, ?, ?, ?, 1) "
+                    "ON CONFLICT(meeting_id, person_id) DO UPDATE SET "
+                    "verified_by=excluded.verified_by, token_jti=excluded.token_jti, "
+                    "checked_in_at=excluded.checked_in_at, auto_release_prevented=1",
+                    ("mci_" + secrets.token_hex(8), meeting_id, person_id, verified_by, token_jti, now_iso),
+                )
 
+            checked_rows = conn.execute(
+                "SELECT person_id, checked_in_at, verified_by FROM meeting_checkins "
+                "WHERE meeting_id=? ORDER BY checked_in_at ASC",
+                (meeting_id,),
+            ).fetchall()
+
+            return {
+                "ok": True,
+                "context": "meeting_checkin",
+                "meeting_id": meeting_id,
+                "checked_in": True,
+                "auto_release_prevented": True,
+                "checked_in_at": now_iso,
+                "checked_in_person_id": target_id,
+                "checked_in_participants": [
+                    {
+                        "person_id": r["person_id"],
+                        "checked_in_at": r["checked_in_at"],
+                        "verified_by": r["verified_by"],
+                    }
+                    for r in checked_rows
+                ],
+                "contact": target_summary,
+            }
+
+    if deferred_error is not None:
+        raise HTTPException(status_code=deferred_error[0], detail=deferred_error[1])
+
+
+@router.get("/api/v1/qr/meetings/{meeting_id}/checkin-status")
+def get_meeting_checkin_status(
+    meeting_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """Inspect meeting QR check-in / auto-release prevention state (P2-10)."""
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        meeting_row = None
+        if _table_exists(conn, "meetings"):
+            meeting_row = conn.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+            if not meeting_row:
+                raise HTTPException(status_code=404, detail="Meeting not found")
+            if user["id"] not in (meeting_row["owner_id"], meeting_row["person_id"]) and user.get("role") not in ("admin", "organizer"):
+                raise HTTPException(status_code=403, detail="Only meeting participants or organizers can view check-in status")
+            _reconcile_meetings(conn)
+            meeting_row = conn.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
         checked_rows = conn.execute(
-            "SELECT person_id, checked_in_at, verified_by FROM meeting_checkins "
+            "SELECT person_id, checked_in_at, verified_by, auto_release_prevented FROM meeting_checkins "
             "WHERE meeting_id=? ORDER BY checked_in_at ASC",
             (meeting_id,),
         ).fetchall()
-
-        return {
-            "ok": True,
-            "context": "meeting_checkin",
-            "meeting_id": meeting_id,
-            "checked_in": True,
-            "auto_release_prevented": True,
-            "checked_in_at": now_iso,
-            "checked_in_person_id": target_id,
-            "checked_in_participants": [
-                {
-                    "person_id": r["person_id"],
-                    "checked_in_at": r["checked_in_at"],
-                    "verified_by": r["verified_by"],
-                }
-                for r in checked_rows
-            ],
-            "contact": target_summary,
-        }
+        auto_release_prevented = is_meeting_checked_in(conn, meeting_id)
+        auto_release_due = False
+        if meeting_row is not None and meeting_row["status"] == "accepted" and meeting_row["starts_at"]:
+            auto_release_due = should_auto_release_meeting(conn, meeting_id, meeting_row["starts_at"])
+    checked_in = bool(checked_rows)
+    return {
+        "meeting_id": meeting_id,
+        "checked_in": checked_in,
+        "auto_release_prevented": auto_release_prevented,
+        "auto_release_due": auto_release_due,
+        "checked_in_participants": [
+            {
+                "person_id": r["person_id"],
+                "checked_in_at": r["checked_in_at"],
+                "verified_by": r["verified_by"],
+            }
+            for r in checked_rows
+        ],
+    }
 
 
 @router.get("/api/v1/qr/contacts")

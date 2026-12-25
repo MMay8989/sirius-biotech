@@ -246,8 +246,8 @@ def test_bug_cc_01_client_sends_table_id_and_avoids_visual_double_booking(client
     # and parse "table_id" in parseMeeting so the UI table matches the server-allocated table.
     android_src = ANDROID_REPO_KT.read_text(encoding="utf-8")
     ios_src = IOS_REPO_KT.read_text(encoding="utf-8")
-    m_android = re.search(r"override suspend fun createMeeting[\s\S]{0,600}", android_src)
-    m_ios = re.search(r"override suspend fun createMeeting[\s\S]{0,600}", ios_src)
+    m_android = re.search(r"override suspend fun createMeeting[\s\S]{0,1800}override suspend fun counterMeeting", android_src)
+    m_ios = re.search(r"override suspend fun createMeeting[\s\S]{0,1800}override suspend fun counterMeeting", ios_src)
     assert m_android and '"table_id"' in m_android.group(0), (
         "BUG-CC-01: AndroidAppRepository.createMeeting never sends table_id to POST /api/v1/meetings"
     )
@@ -303,7 +303,7 @@ def test_bug_cc_02b_ios_meeting_options_parses_json_array():
     """BUG-CC-02 (iOS half): IosAppRepository.getMeetingOptions reads available.self/peer as Object.items
     instead of JSON Array, so availability is ALWAYS empty on iOS."""
     ios_src = IOS_REPO_KT.read_text(encoding="utf-8")
-    ios_opt = re.search(r"override suspend fun getMeetingOptions[\s\S]{0,1400}override suspend fun createMeeting", ios_src)
+    ios_opt = re.search(r"override suspend fun getMeetingOptions[\s\S]{0,2400}override suspend fun createMeeting", ios_src)
     assert ios_opt is not None
     assert 'available?.obj("self")' not in ios_opt.group(0), (
         "BUG-CC-02: IosAppRepository.getMeetingOptions calls available?.obj('self'), "

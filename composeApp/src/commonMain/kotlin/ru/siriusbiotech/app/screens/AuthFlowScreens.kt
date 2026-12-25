@@ -57,9 +57,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.PlatformBackHandler
+import ru.siriusbiotech.app.currentMoscowMillis
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.AuthCandidate
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
+import ru.siriusbiotech.app.data.normalizeInterestTag
+import ru.siriusbiotech.app.data.normalizeInterestTags
 import ru.siriusbiotech.app.design.DashedAddButton
 import ru.siriusbiotech.app.design.MssAnimatedProgressBar
 import ru.siriusbiotech.app.design.MssAvatar
@@ -82,7 +87,10 @@ import ru.siriusbiotech.app.rememberPhotoPicker
 // =============================================================================
 
 @Composable
-fun OtpScreen(state: AppState) {
+fun OtpScreen(
+    state: AppState,
+    selectedCandidate: AuthCandidate? = null,
+) {
     val ru = state.lang != "en"
     val canvasColor = SiriusColors.Background
     val cardColor = SiriusColors.SurfaceContainerLowest
@@ -91,8 +99,15 @@ fun OtpScreen(state: AppState) {
     val ctaColor = SiriusColors.Dark
 
     var code by rememberSaveable { mutableStateOf("") }
-    var secondsLeft by rememberSaveable { mutableIntStateOf(60) }
-    var resendTick by remember { mutableIntStateOf(0) }
+    // P2-30: Persist wall-clock deadline so recomposition doesn't reset countdown to 60s,
+    // and only restart 60s lockout when resend actually succeeds (no loginError).
+    var cooldownUntilMs by rememberSaveable(state.otpContact) {
+        mutableStateOf(currentMoscowMillis() + 60_000L)
+    }
+    var secondsLeft by remember {
+        mutableIntStateOf(((cooldownUntilMs - currentMoscowMillis() + 999L) / 1000L).toInt().coerceAtLeast(0))
+    }
+    var resendPending by remember { mutableStateOf(false) }
     var showHelpSheet by remember { mutableStateOf(false) }
 
     var errorShakeTrigger by remember { mutableIntStateOf(0) }
@@ -107,12 +122,21 @@ fun OtpScreen(state: AppState) {
         lastErrorSeen = current
     }
 
-    // Exact MSS VerifyOtp countdown (`0s` initial delay -> `60s` countdown, `CountdownKt`)
-    LaunchedEffect(resendTick) {
-        secondsLeft = 60
-        while (secondsLeft > 0) {
-            delay(1000L)
-            secondsLeft -= 1
+    LaunchedEffect(state.loginBusy, resendPending) {
+        if (resendPending && !state.loginBusy) {
+            resendPending = false
+            if (state.loginError.isNullOrBlank()) {
+                cooldownUntilMs = currentMoscowMillis() + 60_000L
+            }
+        }
+    }
+
+    LaunchedEffect(cooldownUntilMs) {
+        while (true) {
+            val rem = ((cooldownUntilMs - currentMoscowMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+            secondsLeft = rem
+            if (rem <= 0) break
+            delay(500L)
         }
     }
 
@@ -127,7 +151,7 @@ fun OtpScreen(state: AppState) {
     val sentLine = remember(ru, contactTarget, mutedColor, inkColor) {
         buildAnnotatedString {
             withStyle(SpanStyle(color = mutedColor, fontWeight = FontWeight.Normal)) {
-                append(if (ru) "Код был отправлен на email адрес: " else "Code has been sent to the email: ")
+                append(if (ru) "Код отправлен на электронную почту: " else "Code has been sent to the email: ")
             }
             withStyle(SpanStyle(color = inkColor, fontWeight = FontWeight.Medium)) {
                 append(contactTarget)
@@ -145,6 +169,7 @@ fun OtpScreen(state: AppState) {
         MssAuthTopBar(
             title = if (ru) "Подтверждение" else "Verification",
             inkColor = inkColor,
+            ru = ru,
             onBack = { state.backToLoginScreen() },
         )
 
@@ -209,6 +234,7 @@ fun OtpScreen(state: AppState) {
                             hasError = !state.loginError.isNullOrBlank(),
                             shakeTrigger = errorShakeTrigger,
                             initiallyMasked = false,
+                            ru = ru,
                             focusRequester = focusRequester,
                             onComplete = {
                                 if (code.length == 6 && !state.loginBusy) {
@@ -256,8 +282,12 @@ fun OtpScreen(state: AppState) {
                                 if (ru) "Отправить код повторно" else "Resend code"
                             },
                             onClick = {
-                                resendTick += 1
-                                state.resendOtpCode()
+                                resendPending = true
+                                if (selectedCandidate != null) {
+                                    state.chooseAuthCandidate(selectedCandidate)
+                                } else {
+                                    state.resendOtpCode()
+                                }
                             },
                             enabled = secondsLeft == 0 && !state.loginBusy,
                         )
@@ -331,6 +361,7 @@ fun NoAccessScreen(state: AppState) {
         MssAuthTopBar(
             title = if (ru) "Нет доступа" else "No access",
             inkColor = inkColor,
+            ru = ru,
             onBack = { state.backToLoginScreen() },
         )
 
@@ -432,6 +463,15 @@ fun RecoveryScreen(state: AppState) {
         lastErrorSeen = activeError
     }
 
+    // P2-29: System Back on stage 1 (code + new password) returns to stage 0 (email entry).
+    PlatformBackHandler(enabled = stage == 1 && !state.recoveryBusy) {
+        code = ""
+        password = ""
+        repeatPassword = ""
+        localError = null
+        state.editRecoveryEmail()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -442,6 +482,7 @@ fun RecoveryScreen(state: AppState) {
         MssAuthTopBar(
             title = if (ru) "Восстановление" else "Recovery",
             inkColor = inkColor,
+            ru = ru,
             onBack = {
                 if (stage == 1 && !state.recoveryBusy) {
                     code = ""
@@ -624,6 +665,7 @@ fun RecoveryScreen(state: AppState) {
                                         hasError = !activeError.isNullOrBlank() && code.length < 6,
                                         shakeTrigger = errorShakeTrigger,
                                         initiallyMasked = false,
+                                        ru = ru,
                                     )
                                 }
 
@@ -678,7 +720,8 @@ fun RecoveryScreen(state: AppState) {
                                     onClick = {
                                         localError = when {
                                             code.length != 6 -> if (ru) "Введите 6-значный код" else "Enter 6-digit code"
-                                            password.length < 12 -> if (ru) "Минимум 12 символов" else "At least 12 characters"
+                                            password.isBlank() -> if (ru) "Пароль не может состоять только из пробелов" else "Password cannot be only spaces"
+                                            password.length !in 12..128 -> if (ru) "Пароль должен содержать 12–128 символов" else "Password must be 12–128 characters"
                                             password != repeatPassword -> if (ru) "Пароли не совпадают" else "Passwords don't match"
                                             else -> null
                                         }
@@ -805,7 +848,7 @@ fun OnboardingScreen(state: AppState) {
     }
 
     val pickPhoto = rememberPhotoPicker { picked ->
-        if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
+        if (picked != null) state.uploadAvatar(picked)
     }
 
     Column(
@@ -822,6 +865,7 @@ fun OnboardingScreen(state: AppState) {
                 if (ru) "Пароль" else "Password"
             },
             inkColor = inkColor,
+            ru = ru,
             onBack = { state.onboardingBack() },
         )
 
@@ -852,7 +896,50 @@ fun OnboardingScreen(state: AppState) {
                         .padding(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (!state.onboardingNotice.isNullOrBlank() && currentStep == 0) {
+                    if (state.needsEmailVerificationForOnboarding && (currentStep == 0 || currentStep == 2)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MssShapes.Control)
+                                .background(SiriusColors.PrimaryContainer)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = WireIcons.Info,
+                                    contentDescription = null,
+                                    tint = SiriusColors.Primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                WireText(
+                                    text = if (ru) {
+                                        "Для завершения входа требуется подтвердить электронную почту одноразовым кодом."
+                                    } else {
+                                        "Verify your email with a one-time code to finish signing in."
+                                    },
+                                    size = 13.sp,
+                                    lineHeight = 18.sp,
+                                    color = inkColor,
+                                    letterSpacing = 0.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            MssSecondaryButton(
+                                text = if (ru) "Подтвердить почту кодом" else "Verify email with code",
+                                onClick = {
+                                    state.startOnboardingEmailVerification(
+                                        state.draftEmail.ifBlank { state.profile?.email.orEmpty() },
+                                    )
+                                },
+                                enabled = !state.onboardingBusy && !state.loginBusy,
+                                height = 42.dp,
+                            )
+                        }
+                    } else if (!state.onboardingNotice.isNullOrBlank() && currentStep == 0) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1052,7 +1139,7 @@ fun OnboardingScreen(state: AppState) {
                         }
 
                         2 -> {
-                            val verifiedEmail = state.profile?.email.orEmpty()
+                            val verifiedEmail = state.profile?.takeIf { it.emailVerified }?.email.orEmpty()
                             MssFlatField(
                                 label = if (ru) "Электронная почта" else "Email",
                                 value = if (verifiedEmail.isNotBlank()) verifiedEmail else state.draftEmail,
@@ -1064,7 +1151,7 @@ fun OnboardingScreen(state: AppState) {
                             MssFlatField(
                                 label = if (ru) "Телефон" else "Phone",
                                 value = state.draftPhone,
-                                onValueChange = { state.draftPhone = it },
+                                onValueChange = { state.draftPhone = it.take(40) },
                                 placeholder = "+7 (999) 123-45-67",
                                 keyboardType = KeyboardType.Phone,
                             )
@@ -1139,11 +1226,17 @@ fun OnboardingScreen(state: AppState) {
                                 letterSpacing = 0.sp,
                             )
                             InterestTagsRow(
-                                interests = state.draftInterests,
+                                interests = normalizeInterestTags(state.draftInterests, ru = ru),
+                                ru = ru,
                                 chipBg = SiriusColors.PrimaryContainer,
                                 chipInk = inkColor,
                                 addLabel = if (ru) "+ Добавить" else "+ Add",
-                                onRemove = { value -> state.draftInterests = state.draftInterests - value },
+                                onRemove = { value ->
+                                    val removeKey = normalizeInterestTag(value, ru = ru).lowercase().replace('ё', 'е')
+                                    state.draftInterests = state.draftInterests.filterNot {
+                                        normalizeInterestTag(it, ru = ru).lowercase().replace('ё', 'е') == removeKey
+                                    }
+                                },
                                 onAdd = { interestsSheetOpen = true },
                             )
                         }
@@ -1230,13 +1323,10 @@ fun OnboardingScreen(state: AppState) {
                             enabled = !state.onboardingBusy,
                             background = ctaColor,
                         )
+                        // P1-42: Skipping step 3 advances without erasing pre-filled/existing bio & interests.
                         MssSecondaryButton(
                             text = if (ru) "Пропустить" else "Skip",
-                            onClick = {
-                                state.draftBio = ""
-                                state.draftInterests = emptyList()
-                                state.onboardingStepNext()
-                            },
+                            onClick = { state.onboardingStepNext() },
                             enabled = !state.onboardingBusy,
                         )
                     }
@@ -1246,7 +1336,8 @@ fun OnboardingScreen(state: AppState) {
                             text = if (ru) "Установить пароль" else "Set password",
                             onClick = {
                                 localError = when {
-                                    password.length < 12 -> if (ru) "Минимум 12 символов" else "At least 12 characters"
+                                    password.isBlank() -> if (ru) "Пароль не может состоять только из пробелов" else "Password cannot be only spaces"
+                                    password.length !in 12..128 -> if (ru) "Пароль должен содержать 12–128 символов" else "Password must be 12–128 characters"
                                     password != repeatPassword -> if (ru) "Пароли не совпадают" else "Passwords don't match"
                                     else -> null
                                 }
@@ -1297,9 +1388,13 @@ fun OnboardingScreen(state: AppState) {
                 PillButton(
                     text = "+",
                     onClick = {
-                        val clean = customInterest.trim()
-                        if (clean.isNotEmpty() && clean !in state.draftInterests && state.draftInterests.size < 20) {
-                            state.draftInterests = state.draftInterests + clean
+                        val clean = normalizeInterestTag(customInterest.trim(), ru = ru)
+                        val cleanKey = clean.lowercase().replace('ё', 'е')
+                        val existingKeys = state.draftInterests.map {
+                            normalizeInterestTag(it, ru = ru).lowercase().replace('ё', 'е')
+                        }.toSet()
+                        if (clean.isNotEmpty() && cleanKey !in existingKeys && state.draftInterests.size < 20) {
+                            state.draftInterests = normalizeInterestTags(state.draftInterests + clean, ru = ru)
                         }
                         customInterest = ""
                     },
@@ -1319,12 +1414,17 @@ fun OnboardingScreen(state: AppState) {
                 letterSpacing = 0.sp,
             )
             InterestSuggestionChips(
-                selected = state.draftInterests,
+                selected = normalizeInterestTags(state.draftInterests, ru = ru),
+                ru = ru,
                 onToggle = { value ->
+                    val normalizedValue = normalizeInterestTag(value, ru = ru)
+                    val valueKey = normalizedValue.lowercase().replace('ё', 'е')
+                    val currentNormalized = normalizeInterestTags(state.draftInterests, ru = ru)
+                    val isSelected = currentNormalized.any { it.lowercase().replace('ё', 'е') == valueKey }
                     state.draftInterests = when {
-                        value in state.draftInterests -> state.draftInterests - value
-                        state.draftInterests.size >= 20 -> state.draftInterests
-                        else -> state.draftInterests + value
+                        isSelected -> currentNormalized.filterNot { it.lowercase().replace('ё', 'е') == valueKey }
+                        currentNormalized.size >= 20 -> currentNormalized
+                        else -> currentNormalized + normalizedValue
                     }
                 },
             )
@@ -1349,6 +1449,7 @@ fun OnboardingScreen(state: AppState) {
 @Composable
 private fun InterestTagsRow(
     interests: List<String>,
+    ru: Boolean,
     chipBg: Color,
     chipInk: Color,
     addLabel: String,
@@ -1369,7 +1470,7 @@ private fun InterestTagsRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WireText(
-                    text = interest,
+                    text = normalizeInterestTag(interest, ru = ru),
                     size = 13.sp,
                     lineHeight = 17.sp,
                     weight = FontWeight.Medium,
@@ -1388,7 +1489,7 @@ private fun InterestTagsRow(
                 ) {
                     Icon(
                         imageVector = WireIcons.Close,
-                        contentDescription = "Удалить",
+                        contentDescription = if (ru) "Удалить" else "Remove",
                         tint = chipInk,
                         modifier = Modifier.size(14.dp),
                     )
@@ -1403,17 +1504,22 @@ private fun InterestTagsRow(
 @Composable
 private fun InterestSuggestionChips(
     selected: List<String>,
+    ru: Boolean,
     onToggle: (String) -> Unit,
 ) {
+    val localizedCatalog = remember(ru) { normalizeInterestTags(BIOPHARMA_INTERESTS, ru = ru) }
+    val selectedKeys = remember(selected, ru) {
+        selected.map { normalizeInterestTag(it, ru = ru).lowercase().replace('ё', 'е') }.toSet()
+    }
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        BIOPHARMA_INTERESTS.forEach { item ->
+        localizedCatalog.forEach { item ->
             WireChip(
                 text = item,
-                selected = item in selected,
+                selected = item.lowercase().replace('ё', 'е') in selectedKeys,
                 onClick = { onToggle(item) },
             )
         }

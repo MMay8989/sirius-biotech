@@ -4,8 +4,30 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.hypot
 
-/** A passage closed by the user ("перекрыто"): a disc of the grid, or a whole connector (lift out of order…). */
-class Closure(val id: Int, val floor: Int, val x: Double, val y: Double, val radius: Double, val connId: Int = 0, val title: String = "")
+/** A closed passage ("перекрыто"): a disc, an exact polygon footprint (with visual badge anchors), or a connector. */
+class Closure(
+    val id: Int,
+    val floor: Int,
+    val x: Double,
+    val y: Double,
+    val radius: Double,
+    val connId: Int = 0,
+    val title: String = "",
+    val polygon: List<Pair<Double, Double>> = emptyList(),
+    val badgePoints: List<Pair<Double, Double>> = emptyList(),
+)
+
+/** Specification used by [Planner.replaceClosures] to swap closures + blocked grid cells atomically. */
+data class ClosureSpec(
+    val floor: Int,
+    val x: Double,
+    val y: Double,
+    val radius: Double = 0.0,
+    val connId: Int = 0,
+    val title: String = "",
+    val polygon: List<Pair<Double, Double>> = emptyList(),
+    val badgePoints: List<Pair<Double, Double>> = emptyList(),
+)
 
 /**
  * Route alternatives through genuinely different paths (port of runRoute() in gmc_nav/web/js/app.js):
@@ -14,23 +36,92 @@ class Closure(val id: Int, val floor: Int, val x: Double, val y: Double, val rad
  * >75 % shared cells) and much slower ones are dropped.
  */
 class Planner(val b: Building, val router: Router) {
-    val closures = ArrayList<Closure>()
+    private val closureLock = Any()
+    @Volatile private var closuresSnapshot: List<Closure> = emptyList()
+    private var extraBlockedPolygons: List<Pair<Int, List<Pair<Double, Double>>>> = emptyList()
     private var nextId = 1
 
-    fun addClosure(floor: Int, x: Double, y: Double, radius: Double = 2.5, connId: Int = 0, title: String = ""): Closure {
-        val c = Closure(nextId++, floor, x, y, radius, connId, title)
-        closures.add(c); applyClosures(); return c
+    /** Immutable snapshot of active closures (safe to iterate from any thread while config updates). */
+    val closures: List<Closure>
+        get() = closuresSnapshot
+
+    fun addClosure(
+        floor: Int,
+        x: Double,
+        y: Double,
+        radius: Double = 2.5,
+        connId: Int = 0,
+        title: String = "",
+        polygon: List<Pair<Double, Double>> = emptyList(),
+        badgePoints: List<Pair<Double, Double>> = emptyList(),
+    ): Closure = synchronized(closureLock) {
+        val c = Closure(nextId++, floor, x, y, radius, connId, title, polygon, badgePoints)
+        closuresSnapshot = closuresSnapshot + c
+        applyClosuresLocked()
+        c
     }
 
-    fun removeClosure(id: Int) { closures.removeAll { it.id == id }; applyClosures() }
-    fun clearClosures() { closures.clear(); applyClosures() }
-
-    fun applyClosures() {
-        router.clearBlocked()
-        for (c in closures) if (c.connId == 0) router.block(b.fi(c.floor), c.x, c.y, c.radius)
+    fun removeClosure(id: Int) = synchronized(closureLock) {
+        closuresSnapshot = closuresSnapshot.filterNot { it.id == id }
+        applyClosuresLocked()
     }
 
-    private fun closedConns(): Set<Int> = closures.filter { it.connId != 0 }.map { it.connId }.toSet()
+    fun clearClosures() = synchronized(closureLock) {
+        closuresSnapshot = emptyList()
+        extraBlockedPolygons = emptyList()
+        applyClosuresLocked()
+    }
+
+    /** Atomically replaces all closures and extra blocked polygons (e.g. masked zones) in a single router snapshot swap. */
+    fun replaceClosures(
+        specs: List<ClosureSpec>,
+        maskedPolygons: List<Pair<Int, List<Pair<Double, Double>>>> = emptyList(),
+    ): List<Closure> = synchronized(closureLock) {
+        val created = specs.map { s ->
+            Closure(
+                id = nextId++,
+                floor = s.floor,
+                x = s.x,
+                y = s.y,
+                radius = s.radius,
+                connId = s.connId,
+                title = s.title,
+                polygon = s.polygon,
+                badgePoints = s.badgePoints,
+            )
+        }
+        closuresSnapshot = created
+        extraBlockedPolygons = maskedPolygons.toList()
+        applyClosuresLocked()
+        created
+    }
+
+    fun applyClosures() = synchronized(closureLock) {
+        applyClosuresLocked()
+    }
+
+    private fun applyClosuresLocked() {
+        val snapshot = closuresSnapshot
+        val extraPolys = extraBlockedPolygons
+        router.replaceBlocked {
+            for (c in snapshot) {
+                if (c.connId != 0) continue
+                val fi = b.fi(c.floor)
+                if (fi < 0) continue
+                if (c.polygon.size >= 3) {
+                    blockPolygon(fi, c.polygon)
+                } else if (c.radius > 0.0) {
+                    blockDisc(fi, c.x, c.y, c.radius)
+                }
+            }
+            for ((fl, poly) in extraPolys) {
+                val fi = b.fi(fl)
+                if (fi >= 0 && poly.size >= 3) blockPolygon(fi, poly)
+            }
+        }
+    }
+
+    private fun closedConns(): Set<Int> = closuresSnapshot.filter { it.connId != 0 }.map { it.connId }.toSet()
 
     /** A closure placed at a point: on a connector -> the connector; near a door -> the whole door opening. */
     fun closureAt(floor: Int, x: Double, y: Double): Triple<Double, Double, Pair<Double, Connector?>> {
@@ -46,7 +137,7 @@ class Planner(val b: Building, val router: Router) {
 
     fun plan(a: Place, z: Place, accessible: Boolean = false, extraAvoid: Set<Int> = emptySet()): List<Route> {
         if (a.goals.isEmpty() || z.goals.isEmpty()) return emptyList()
-        router.myGen.set(++router.gen)                // a newer plan stops this one (see Router.cancelled)
+        router.myGen.set(router.bumpGen())            // a newer plan or closure update stops this one (see Router.cancelled)
         router.refreshSchedule(clock())          // Учебный офис: open without a pass in its time windows
         router.preferWalked = router.userLevel <= 1   // guests / basic pass: prefer the paths walked during calibration
         val allow = if (accessible) setOf("lift") else setOf("stair", "lift", "escalator")
@@ -54,6 +145,7 @@ class Planner(val b: Building, val router: Router) {
         val q = RouteQuery(a.goals.take(1).takeIf { a.kind != "conn" && a.kind != "zone" } ?: a.goals, z.goals, allow, avoid)
         val bestRaw = (if (router.surelyUnreachable(q, soft = false)) null else router.route(q))
             ?: return if (router.cancelled()) emptyList() else accessFallback(a, z, q).ifEmpty { if (router.cancelled()) emptyList() else nearestFallback(a, z, q) }
+        if (router.cancelled()) return emptyList()
         val best = router.buildRoute(bestRaw, "Быстрый")
         val out = arrayListOf(best)
         val multi = best.connSteps.isNotEmpty()
@@ -66,6 +158,7 @@ class Planner(val b: Building, val router: Router) {
         }
         tries.add("Другой путь" to RouteQuery(q.starts, q.goals, allow, avoid, penalCells = dilate(best.states), penalFactor = 3.0))
         for ((label, qq) in tries) {
+            if (router.cancelled()) return emptyList()
             val raw = router.route(qq) ?: continue
             val r = router.buildRoute(raw, label)
             if (label == "via") r.label = "Через " + (r.connSteps.firstOrNull()?.conn?.shortName?.replaceFirstChar { it.lowercase() }
@@ -75,13 +168,14 @@ class Planner(val b: Building, val router: Router) {
             out.add(r)
         }
         // single-floor: one more corridor avoiding both previous ones
-        if (!multi && out.size == 2) {
+        if (!multi && out.size == 2 && !router.cancelled()) {
             val pen = dilate(best.states + out[1].states)
             router.route(RouteQuery(q.starts, q.goals, allow, avoid, penalCells = pen, penalFactor = 3.0))?.let { raw ->
                 val r = router.buildRoute(raw, "Ещё вариант")
                 if (!isDup(out, r) && r.cost <= best.cost * 2.2 + 60) out.add(r)
             }
         }
+        if (router.cancelled()) return emptyList()
         for (r in out) {
             r.startTitle = a.title; r.goalTitle = z.title
             r.maneuvers = ManeuverBuilder.build(b, r)

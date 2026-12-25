@@ -49,6 +49,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,14 +70,23 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import ru.siriusbiotech.app.AppFontFamily
+import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.data.AppNotification
 import ru.siriusbiotech.app.data.AppNotificationKind
 import ru.siriusbiotech.app.data.AppState
@@ -140,15 +150,50 @@ private val MssFeedScrollUpVector: ImageVector by lazy {
 }
 
 private val MarkdownImageRegex = Regex("""!\[[^\]]*]\((https?://[^)\s]+)\)""")
-private val BareUrlRegex = Regex("""https?://[^\s<>)\]]+""")
+private val MarkdownLinkRegex = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
+private val HtmlImgTagRegex = Regex("""<img\b[^>]*\bsrc\s*=\s*["'](https?://[^"'\s]+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+private val HtmlAnchorTagRegex = Regex("""<a\b[^>]*\bhref\s*=\s*["'](https?://[^"'\s]+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+private val HtmlStrongTagRegex = Regex("""<strong\b[^>]*>([\s\S]*?)</strong>""", RegexOption.IGNORE_CASE)
+private val HtmlBoldTagRegex = Regex("""<b\b[^>]*>([\s\S]*?)</b>""", RegexOption.IGNORE_CASE)
+private val HtmlEmTagRegex = Regex("""<em\b[^>]*>([\s\S]*?)</em>""", RegexOption.IGNORE_CASE)
+private val HtmlItalicTagRegex = Regex("""<i\b[^>]*>([\s\S]*?)</i>""", RegexOption.IGNORE_CASE)
+private val HtmlBlockBreakRegex = Regex("""<br\s*/?>|</(?:p|div|h[1-6]|li|tr|blockquote)>""", RegexOption.IGNORE_CASE)
+private val HtmlListItemOpenRegex = Regex("""<li\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val HtmlAnyTagRegex = Regex("""</?[a-zA-Z][^>]*>""")
+private val HtmlEntityRegex = Regex("""&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);""")
+private val BareUrlRegex = Regex("""https?://[^\s<>)\]"']+""")
+private val MarkdownHeadingPrefixRegex = Regex("""^\s{0,3}#{1,6}\s+(.*)$""")
+private val MarkdownListPrefixRegex = Regex("""^\s*[-*+]\s+(.*)$""")
+private val MarkdownQuotePrefixRegex = Regex("""^\s*>\s?(.*)$""")
+private val MarkdownRuleRegex = Regex("""^\s*([-*_])\s*\1\s*\1[\s\-*_]*$""")
+private val MultiSpaceRegex = Regex("""[ \t]{2,}""")
+private val WhitespaceCollapseRegex = Regex("""\s+""")
+
+private object NewsLikesStore {
+    private val likesByAccount = mutableStateMapOf<String, Set<String>>()
+
+    private fun accountKey(state: AppState): String =
+        state.profile?.id?.takeIf { it.isNotBlank() } ?: if (state.isGuest) "__guest__" else "__anon__"
+
+    fun isLiked(state: AppState, postId: String): Boolean =
+        postId in (likesByAccount[accountKey(state)] ?: emptySet())
+
+    fun toggle(state: AppState, postId: String) {
+        val key = accountKey(state)
+        val current = likesByAccount[key] ?: emptySet()
+        likesByAccount[key] = if (postId in current) current - postId else current + postId
+    }
+}
 
 private data class ParsedPostContent(
     val leadText: String,
     val extraParagraphs: List<String>,
     val allBodyParagraphs: List<String>,
+    val plainShareSummary: String,
     val imageUrls: List<String>,
     val linkUrl: String?,
     val linkHost: String?,
+    val linkTitle: String?,
     val tags: List<String>,
 )
 
@@ -158,7 +203,10 @@ private fun isImageUrl(url: String): Boolean {
         clean.endsWith(".jpeg") ||
         clean.endsWith(".png") ||
         clean.endsWith(".webp") ||
-        clean.endsWith(".gif")
+        clean.endsWith(".gif") ||
+        clean.endsWith(".avif") ||
+        "/uploads/" in clean ||
+        "/media/" in clean
 }
 
 private fun extractHost(url: String): String {
@@ -167,42 +215,262 @@ private fun extractHost(url: String): String {
     return hostPort.removePrefix("www.")
 }
 
-private fun parsePostContent(post: PostItem): ParsedPostContent {
-    val rawJoined = listOf(post.summary, post.body).filter { it.isNotBlank() }.joinToString("\n")
-    val imageUrls = LinkedHashSet<String>()
-    MarkdownImageRegex.findAll(rawJoined).forEach { match ->
-        val candidate = match.groupValues.getOrNull(1)?.trim().orEmpty()
-        if (candidate.isNotBlank()) imageUrls.add(candidate)
+private fun decodeHtmlEntities(input: String): String {
+    if ('&' !in input) return input
+    return HtmlEntityRegex.replace(input) { match ->
+        val token = match.groupValues[1]
+        when {
+            token.startsWith("#x", ignoreCase = true) -> {
+                val code = token.substring(2).toIntOrNull(16)
+                if (code != null && code in 1..0xFFFF) code.toChar().toString() else match.value
+            }
+            token.startsWith("#") -> {
+                val code = token.substring(1).toIntOrNull()
+                if (code != null && code in 1..0xFFFF) code.toChar().toString() else match.value
+            }
+            else -> when (token.lowercase()) {
+                "nbsp" -> " "
+                "amp" -> "&"
+                "quot" -> "\""
+                "apos" -> "'"
+                "lt" -> "<"
+                "gt" -> ">"
+                "mdash" -> "—"
+                "ndash" -> "–"
+                "laquo" -> "«"
+                "raquo" -> "»"
+                "hellip" -> "…"
+                "copy" -> "©"
+                "reg" -> "®"
+                "bull" -> "•"
+                else -> match.value
+            }
+        }
     }
+}
 
-    var firstLinkUrl: String? = null
-    BareUrlRegex.findAll(rawJoined).forEach { match ->
-        val candidate = match.value.trimEnd('.', ',', ';', ')', ']')
-        if (isImageUrl(candidate)) {
-            imageUrls.add(candidate)
+private fun stripInlineMarkdown(text: String): String {
+    if (text.isBlank()) return ""
+    val sb = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    sb.append(text, i + 2, end)
+                    i = end + 2
+                } else {
+                    sb.append(text[i])
+                    i++
+                }
+            }
+            text.startsWith("__", i) -> {
+                val end = text.indexOf("__", i + 2)
+                if (end > i + 2) {
+                    sb.append(text, i + 2, end)
+                    i = end + 2
+                } else {
+                    sb.append(text[i])
+                    i++
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    sb.append(text, i + 1, end)
+                    i = end + 1
+                } else {
+                    sb.append(text[i])
+                    i++
+                }
+            }
+            text[i] == '*' && i + 1 < text.length && !text[i + 1].isWhitespace() -> {
+                val end = text.indexOf('*', i + 1)
+                if (end > i + 1 && !text[end - 1].isWhitespace()) {
+                    sb.append(text, i + 1, end)
+                    i = end + 1
+                } else {
+                    sb.append(text[i])
+                    i++
+                }
+            }
+            else -> {
+                sb.append(text[i])
+                i++
+            }
+        }
+    }
+    return sb.toString()
+}
+
+private fun renderRichNewsText(text: String): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(text.substring(i + 2, end))
+                    }
+                    i = end + 2
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text.startsWith("__", i) -> {
+                val end = text.indexOf("__", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(text.substring(i + 2, end))
+                    }
+                    i = end + 2
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+                        append(text.substring(i + 1, end))
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text[i] == '*' && i + 1 < text.length && !text[i + 1].isWhitespace() -> {
+                val end = text.indexOf('*', i + 1)
+                if (end > i + 1 && !text[end - 1].isWhitespace()) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append(text.substring(i + 1, end))
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            else -> {
+                append(text[i])
+                i++
+            }
+        }
+    }
+}
+
+private fun normalizeParagraphKey(raw: String): String =
+    WhitespaceCollapseRegex.replace(stripInlineMarkdown(raw).trim().lowercase().replace('ё', 'е'), " ")
+
+private fun parsePostContent(
+    post: PostItem,
+    extraImageUrl: String = "",
+    extraLinkUrl: String = "",
+): ParsedPostContent {
+    val imageUrls = LinkedHashSet<String>()
+    if (extraImageUrl.isNotBlank()) {
+        imageUrls.add(extraImageUrl.trim())
+    }
+    var firstLinkUrl: String? = extraLinkUrl.trim().takeIf { it.isNotBlank() }
+    var firstLinkTitle: String? = null
+
+    fun recordLink(url: String, label: String?) {
+        val cleanUrl = url.trim().trimEnd('.', ',', ';', ')', ']', '"', '\'')
+        if (cleanUrl.isBlank()) return
+        if (isImageUrl(cleanUrl)) {
+            imageUrls.add(cleanUrl)
         } else if (firstLinkUrl == null) {
-            firstLinkUrl = candidate
+            firstLinkUrl = cleanUrl
+            firstLinkTitle = label?.trim()?.takeIf { it.isNotBlank() && !it.equals(cleanUrl, ignoreCase = true) }
         }
     }
 
-    fun cleanText(raw: String): String {
-        var out = MarkdownImageRegex.replace(raw, "")
+    fun extractParagraphs(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        var out = raw.replace("\r\n", "\n").replace('\r', '\n')
+
+        // 1. Extract HTML <img> and Markdown ![]() images
+        out = HtmlImgTagRegex.replace(out) { m ->
+            val src = m.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (src.isNotBlank()) imageUrls.add(src)
+            "\n"
+        }
+        out = MarkdownImageRegex.replace(out) { m ->
+            val src = m.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (src.isNotBlank()) imageUrls.add(src)
+            "\n"
+        }
+
+        // 2. Extract HTML <a> and Markdown []() links, keeping readable anchor text
+        out = HtmlAnchorTagRegex.replace(out) { m ->
+            val href = m.groupValues.getOrNull(1)?.trim().orEmpty()
+            val label = decodeHtmlEntities(HtmlAnyTagRegex.replace(m.groupValues.getOrNull(2).orEmpty(), "")).trim()
+            recordLink(href, label)
+            label
+        }
+        out = MarkdownLinkRegex.replace(out) { m ->
+            val label = m.groupValues.getOrNull(1)?.trim().orEmpty()
+            val href = m.groupValues.getOrNull(2)?.trim().orEmpty()
+            recordLink(href, label)
+            label
+        }
+
+        // 3. Convert HTML inline formatting & block breaks to normalized markup before stripping tags
+        out = HtmlStrongTagRegex.replace(out) { m -> "**${m.groupValues[1].trim()}**" }
+        out = HtmlBoldTagRegex.replace(out) { m -> "**${m.groupValues[1].trim()}**" }
+        out = HtmlEmTagRegex.replace(out) { m -> "*${m.groupValues[1].trim()}*" }
+        out = HtmlItalicTagRegex.replace(out) { m -> "*${m.groupValues[1].trim()}*" }
+        out = HtmlListItemOpenRegex.replace(out, "\n• ")
+        out = HtmlBlockBreakRegex.replace(out, "\n")
+        out = HtmlAnyTagRegex.replace(out, "")
+        out = decodeHtmlEntities(out)
+
+        // 4. Scan remaining bare URLs (extract images & primary link)
+        BareUrlRegex.findAll(out).forEach { m ->
+            val candidate = m.value.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+            recordLink(candidate, null)
+        }
         imageUrls.forEach { img -> out = out.replace(img, "") }
-        return out.trim()
+
+        // 5. Split into clean, formatted paragraphs (strip raw Markdown headings/rules/quotes)
+        return out.split("\n").mapNotNull { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || MarkdownRuleRegex.matches(trimmed)) return@mapNotNull null
+            if (firstLinkUrl != null && trimmed == firstLinkUrl) return@mapNotNull null
+            var line = MarkdownHeadingPrefixRegex.matchEntire(trimmed)?.let { m ->
+                val heading = m.groupValues[1].trim()
+                if (heading.isNotEmpty()) "**${stripInlineMarkdown(heading)}**" else ""
+            } ?: MarkdownListPrefixRegex.matchEntire(trimmed)?.let { m ->
+                "• ${m.groupValues[1].trim()}"
+            } ?: MarkdownQuotePrefixRegex.matchEntire(trimmed)?.let { m ->
+                m.groupValues[1].trim()
+            } ?: trimmed
+            line = MultiSpaceRegex.replace(line, " ").trim()
+            line.takeIf { it.isNotEmpty() }
+        }
     }
 
-    val cleanedSummary = cleanText(post.summary)
-    val cleanedBodyParagraphs = post.body
-        .split("\n")
-        .map { cleanText(it) }
-        .filter { it.isNotEmpty() }
+    // P1-53: Deduplicate multi-paragraph summary vs body paragraph-by-paragraph
+    val summaryParagraphs = extractParagraphs(post.summary)
+    val bodyParagraphs = extractParagraphs(post.body)
 
-    val leadText = cleanedSummary.ifBlank { cleanedBodyParagraphs.firstOrNull().orEmpty() }
-    val extraParagraphs = if (cleanedSummary.isNotBlank()) {
-        cleanedBodyParagraphs.filterNot { it == cleanedSummary }
-    } else {
-        cleanedBodyParagraphs.drop(1)
+    val seenKeys = LinkedHashSet<String>()
+    val unifiedParagraphs = mutableListOf<String>()
+    (summaryParagraphs + bodyParagraphs).forEach { para ->
+        val normKey = normalizeParagraphKey(para)
+        if (normKey.isNotEmpty() && seenKeys.add(normKey)) {
+            unifiedParagraphs.add(para)
+        }
     }
+
+    val leadText = unifiedParagraphs.firstOrNull().orEmpty()
+    val extraParagraphs = unifiedParagraphs.drop(1)
+    val plainShareSummary = unifiedParagraphs.joinToString("\n\n") { stripInlineMarkdown(it) }
 
     val tags = listOf("Сириус.Биотех", "2027", post.tag)
         .map { it.trim() }
@@ -212,10 +480,12 @@ private fun parsePostContent(post: PostItem): ParsedPostContent {
     return ParsedPostContent(
         leadText = leadText,
         extraParagraphs = extraParagraphs,
-        allBodyParagraphs = cleanedBodyParagraphs.ifEmpty { listOfNotNull(cleanedSummary.takeIf { it.isNotBlank() }) },
+        allBodyParagraphs = unifiedParagraphs,
+        plainShareSummary = plainShareSummary,
         imageUrls = imageUrls.toList(),
         linkUrl = firstLinkUrl,
         linkHost = firstLinkUrl?.let { extractHost(it) },
+        linkTitle = firstLinkTitle,
         tags = tags,
     )
 }
@@ -228,13 +498,17 @@ private fun parsePostContent(post: PostItem): ParsedPostContent {
 fun NewsFeedScreen(state: AppState) {
     val ru = state.lang != "en"
     val share = rememberShareAction()
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var expandedPostIds by remember { mutableStateOf(setOf<String>()) }
-    var likedPostIds by remember { mutableStateOf(setOf<String>()) }
     var zoomedImageUrl by remember { mutableStateOf<String?>(null) }
+
+    PlatformBackHandler(enabled = zoomedImageUrl != null) {
+        zoomedImageUrl = null
+    }
 
     val categories = remember(state.posts) {
         state.posts.map { it.category.trim() }.filter { it.isNotBlank() }.distinct()
@@ -274,9 +548,15 @@ fun NewsFeedScreen(state: AppState) {
     }
 
     val sharePost = { item: PostItem ->
+        val parsed = parsePostContent(item)
         val text = buildString {
             append(item.title)
-            if (item.summary.isNotBlank()) append("\n\n").append(item.summary)
+            if (parsed.plainShareSummary.isNotBlank()) {
+                append("\n\n").append(parsed.plainShareSummary)
+            }
+            if (!parsed.linkUrl.isNullOrBlank()) {
+                append("\n\n").append(parsed.linkUrl)
+            }
         }
         if (!share(item.title, text)) state.showShareUnavailable()
     }
@@ -388,7 +668,7 @@ fun NewsFeedScreen(state: AppState) {
                                                 ru = ru,
                                                 showCategoryInMeta = selectedTabIndex == 0,
                                                 expanded = post.id in expandedPostIds,
-                                                liked = post.id in likedPostIds,
+                                                liked = NewsLikesStore.isLiked(state, post.id),
                                                 onToggleExpand = {
                                                     expandedPostIds = if (post.id in expandedPostIds) {
                                                         expandedPostIds - post.id
@@ -396,15 +676,10 @@ fun NewsFeedScreen(state: AppState) {
                                                         expandedPostIds + post.id
                                                     }
                                                 },
-                                                onToggleLike = {
-                                                    likedPostIds = if (post.id in likedPostIds) {
-                                                        likedPostIds - post.id
-                                                    } else {
-                                                        likedPostIds + post.id
-                                                    }
-                                                },
+                                                onToggleLike = { NewsLikesStore.toggle(state, post.id) },
                                                 onShare = { sharePost(post) },
                                                 onImageClick = { url -> zoomedImageUrl = url },
+                                                onOpenLink = { url -> runCatching { uriHandler.openUri(url) } },
                                                 onOpenDetail = { state.openPost(post.id) },
                                             )
                                             if (index < visiblePosts.lastIndex) {
@@ -491,9 +766,11 @@ private fun MssFeedPostItem(
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
     onImageClick: (String) -> Unit,
+    onOpenLink: (String) -> Unit,
     onOpenDetail: () -> Unit,
 ) {
     val parsed = remember(post.id, post.summary, post.body, post.tag) { parsePostContent(post) }
+    val richLead = remember(parsed.leadText) { renderRichNewsText(parsed.leadText) }
     var leadHasOverflow by remember(post.id) { mutableStateOf(false) }
     val hasExtraBlock = parsed.extraParagraphs.isNotEmpty()
     val canExpand = hasExtraBlock || leadHasOverflow
@@ -532,7 +809,7 @@ private fun MssFeedPostItem(
         if (parsed.leadText.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = parsed.leadText,
+                text = richLead,
                 fontFamily = AppFontFamily,
                 fontSize = 14.sp,
                 lineHeight = 22.sp,
@@ -567,11 +844,12 @@ private fun MssFeedPostItem(
                         .padding(horizontal = 16.dp),
                 ) {
                     parsed.extraParagraphs.forEach { paragraph ->
-                        WireText(
-                            text = paragraph,
-                            size = 14.sp,
+                        Text(
+                            text = remember(paragraph) { renderRichNewsText(paragraph) },
+                            fontFamily = AppFontFamily,
+                            fontSize = 14.sp,
                             lineHeight = 22.sp,
-                            weight = FontWeight.Normal,
+                            fontWeight = FontWeight.Normal,
                             color = SiriusColors.Ink,
                             letterSpacing = 0.sp,
                             modifier = Modifier.padding(top = 8.dp),
@@ -647,11 +925,13 @@ private fun MssFeedPostItem(
         }
 
         // 4. Optional OpenGraph link preview (`feed_post.xml` `#linkPreviewIndicator` 2dp accent bar)
-        if (!parsed.linkUrl.isNullOrBlank() && !parsed.linkHost.isNullOrBlank()) {
+        val previewLinkUrl = parsed.linkUrl
+        val previewLinkHost = parsed.linkHost
+        if (!previewLinkUrl.isNullOrBlank() && !previewLinkHost.isNullOrBlank()) {
             MssFeedLinkPreview(
-                host = parsed.linkHost,
-                url = parsed.linkUrl,
-                onClick = onOpenDetail,
+                host = previewLinkHost,
+                subtitle = parsed.linkTitle ?: previewLinkUrl,
+                onClick = { onOpenLink(previewLinkUrl) },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
             )
         }
@@ -726,10 +1006,15 @@ fun PostDetailScreen(state: AppState, postId: String) {
     val ru = state.lang != "en"
     val post = state.posts.firstOrNull { it.id == postId }
     val share = rememberShareAction()
+    val uriHandler = LocalUriHandler.current
     val scrollState = rememberScrollState()
     val isScrolled by remember { derivedStateOf { scrollState.value > 0 } }
-    var liked by rememberSaveable(postId) { mutableStateOf(false) }
+    val liked = NewsLikesStore.isLiked(state, postId)
     var zoomedImageUrl by remember { mutableStateOf<String?>(null) }
+
+    PlatformBackHandler(enabled = zoomedImageUrl != null) {
+        zoomedImageUrl = null
+    }
 
     LaunchedEffect(postId) {
         if (state.posts.none { it.id == postId }) {
@@ -738,9 +1023,15 @@ fun PostDetailScreen(state: AppState, postId: String) {
     }
 
     val sharePost = { item: PostItem ->
+        val parsed = parsePostContent(item)
         val text = buildString {
             append(item.title)
-            if (item.summary.isNotBlank()) append("\n\n").append(item.summary)
+            if (parsed.plainShareSummary.isNotBlank()) {
+                append("\n\n").append(parsed.plainShareSummary)
+            }
+            if (!parsed.linkUrl.isNullOrBlank()) {
+                append("\n\n").append(parsed.linkUrl)
+            }
         }
         if (!share(item.title, text)) state.showShareUnavailable()
     }
@@ -857,31 +1148,28 @@ fun PostDetailScreen(state: AppState, postId: String) {
                                 Spacer(Modifier.height(16.dp))
                                 MssDivider()
 
-                                // Lead summary (`16sp/24sp Medium`)
-                                if (post.summary.isNotBlank()) {
-                                    WireText(
-                                        text = parsed.leadText,
-                                        size = 16.sp,
+                                // Lead paragraph (`16sp/24sp Medium`)
+                                if (parsed.leadText.isNotBlank()) {
+                                    Text(
+                                        text = remember(parsed.leadText) { renderRichNewsText(parsed.leadText) },
+                                        fontFamily = AppFontFamily,
+                                        fontSize = 16.sp,
                                         lineHeight = 24.sp,
-                                        weight = FontWeight.Medium,
+                                        fontWeight = FontWeight.Medium,
                                         color = SiriusColors.Ink,
                                         letterSpacing = 0.sp,
                                         modifier = Modifier.padding(top = 16.dp),
                                     )
                                 }
 
-                                // Body paragraphs (`15sp/23sp Normal`)
-                                val detailParagraphs = if (post.summary.isNotBlank()) {
-                                    parsed.extraParagraphs
-                                } else {
-                                    parsed.allBodyParagraphs
-                                }
-                                detailParagraphs.forEach { paragraph ->
-                                    WireText(
-                                        text = paragraph,
-                                        size = 15.sp,
+                                // Remaining unique body paragraphs (`15sp/23sp Normal`)
+                                parsed.extraParagraphs.forEach { paragraph ->
+                                    Text(
+                                        text = remember(paragraph) { renderRichNewsText(paragraph) },
+                                        fontFamily = AppFontFamily,
+                                        fontSize = 15.sp,
                                         lineHeight = 23.sp,
-                                        weight = FontWeight.Normal,
+                                        fontWeight = FontWeight.Normal,
                                         color = SiriusColors.Ink,
                                         letterSpacing = 0.sp,
                                         modifier = Modifier.padding(top = 12.dp),
@@ -898,12 +1186,14 @@ fun PostDetailScreen(state: AppState, postId: String) {
                                     )
                                 }
 
-                                // Optional OpenGraph link preview (`feed_post.xml` 2dp vertical accent bar)
-                                if (!parsed.linkUrl.isNullOrBlank() && !parsed.linkHost.isNullOrBlank()) {
+                                // Optional OpenGraph link preview (`feed_post.xml` 2dp vertical accent bar) -> opens browser
+                                val detailLinkUrl = parsed.linkUrl
+                                val detailLinkHost = parsed.linkHost
+                                if (!detailLinkUrl.isNullOrBlank() && !detailLinkHost.isNullOrBlank()) {
                                     MssFeedLinkPreview(
-                                        host = parsed.linkHost,
-                                        url = parsed.linkUrl,
-                                        onClick = { sharePost(post) },
+                                        host = detailLinkHost,
+                                        subtitle = parsed.linkTitle ?: detailLinkUrl,
+                                        onClick = { runCatching { uriHandler.openUri(detailLinkUrl) } },
                                         modifier = Modifier.padding(top = 14.dp),
                                     )
                                 }
@@ -943,7 +1233,7 @@ fun PostDetailScreen(state: AppState, postId: String) {
                                     MssFeedLikeButton(
                                         liked = liked,
                                         count = if (liked) 1 else 0,
-                                        onClick = { liked = !liked },
+                                        onClick = { NewsLikesStore.toggle(state, postId) },
                                         modifier = Modifier.offset(x = (-8).dp),
                                     )
                                     Spacer(Modifier.weight(1f))
@@ -1001,6 +1291,12 @@ fun NotificationsScreen(state: AppState) {
     val scrollState = rememberScrollState()
     val isScrolled by remember { derivedStateOf { scrollState.value > 0 } }
 
+    LaunchedEffect(state.profile?.id, state.isGuest) {
+        if (!state.isGuest && state.profile != null) {
+            state.refreshServerNotifications()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1049,7 +1345,10 @@ fun NotificationsScreen(state: AppState) {
             Box(modifier = Modifier.fillMaxSize()) {
                 SwipeRefreshBox(
                     refreshing = state.refreshing,
-                    onRefresh = { state.refreshAll() },
+                    onRefresh = {
+                        state.refreshServerNotifications()
+                        state.refreshAll()
+                    },
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     when {
@@ -1166,6 +1465,7 @@ private fun SwipeDeleteNotificationRow(
     val scope = rememberCoroutineScope()
     var offsetX by remember(item.id) { mutableFloatStateOf(0f) }
     var deleting by remember(item.id) { mutableStateOf(false) }
+    var animJob by remember(item.id) { mutableStateOf<Job?>(null) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1205,20 +1505,29 @@ private fun SwipeDeleteNotificationRow(
                 .offset { IntOffset(offsetX.roundToInt(), 0) }
                 .pointerInput(item.id, rowWidth, revealWidth) {
                     detectHorizontalDragGestures(
+                        onDragStart = {
+                            if (deleting) return@detectHorizontalDragGestures
+                            animJob?.cancel()
+                            animJob = null
+                        },
                         onHorizontalDrag = { change, dragAmount ->
                             if (deleting) return@detectHorizontalDragGestures
+                            animJob?.cancel()
+                            animJob = null
                             change.consume()
                             offsetX = (offsetX + dragAmount).coerceIn(-revealWidth, 0f)
                         },
                         onDragEnd = {
                             if (deleting) return@detectHorizontalDragGestures
-                            scope.launch {
+                            animJob?.cancel()
+                            animJob = scope.launch {
                                 if (offsetX <= -revealWidth * 0.35f) {
                                     deleting = true
                                     val start = offsetX
-                                    val duration = (180f * (rowWidth - start) / rowWidth)
+                                    val remaining = (rowWidth + start).coerceIn(0f, rowWidth)
+                                    val duration = (180f * remaining / rowWidth)
                                         .toInt()
-                                        .coerceIn(140, 220)
+                                        .coerceIn(100, 220)
                                     animate(
                                         initialValue = start,
                                         targetValue = -rowWidth,
@@ -1236,7 +1545,8 @@ private fun SwipeDeleteNotificationRow(
                         },
                         onDragCancel = {
                             if (!deleting) {
-                                scope.launch {
+                                animJob?.cancel()
+                                animJob = scope.launch {
                                     animate(
                                         initialValue = offsetX,
                                         targetValue = 0f,
@@ -1526,7 +1836,7 @@ private fun MssFeedAttachedImage(
 @Composable
 private fun MssFeedLinkPreview(
     host: String,
-    url: String,
+    subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1558,7 +1868,7 @@ private fun MssFeedLinkPreview(
             )
             Spacer(Modifier.height(2.dp))
             WireText(
-                text = url,
+                text = subtitle,
                 size = 13.sp,
                 lineHeight = 17.sp,
                 weight = FontWeight.Normal,

@@ -52,6 +52,7 @@ import ru.siriusbiotech.app.data.AppNotification
 import ru.siriusbiotech.app.data.AppRepository
 import ru.siriusbiotech.app.data.AppStage
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.AuthCandidate
 import ru.siriusbiotech.app.data.AuthScreen
 import ru.siriusbiotech.app.data.AvailabilitySlot
 import ru.siriusbiotech.app.data.BOOKING_TABLE_COUNT
@@ -142,7 +143,7 @@ import ru.siriusbiotech.app.screens.SpeakerScreen
 import ru.siriusbiotech.app.screens.SplashScreen
 import ru.siriusbiotech.app.screens.SupportScreen
 import ru.siriusbiotech.app.screens.WelcomeScreen
-import ru.siriusbiotech.app.screens.defaultSummitPolls
+import ru.siriusbiotech.app.screens.resetHomeMenuEntrance
 
 // =============================================================================
 // Root Stage & Main Navigation State Machines
@@ -282,10 +283,21 @@ fun App(repository: AppRepository) {
         else -> RootStage.Main
     }
 
-    val useLightSystemBarIcons = rootStage == RootStage.Splash || state.darkTheme
+    val showArchiveBanner = state.forumClosed &&
+        rootStage != RootStage.Splash &&
+        rootStage != RootStage.Maintenance
+    // P3-07: Use light status-bar icons whenever dark ArchiveBanner (#252650) sits behind the status bar
+    val useLightSystemBarIcons = rootStage == RootStage.Splash || state.darkTheme || showArchiveBanner
     PlatformSystemBars(useLightSystemBarIcons)
     PlatformBackHandler(enabled = !state.maintenance && state.canHandleBack()) {
         state.handleBack()
+    }
+
+    // P2-32: Reset home menu entrance animation whenever leaving Main (logout from Home, Profile, 401, Delete Account)
+    LaunchedEffect(rootStage) {
+        if (rootStage != RootStage.Main) {
+            resetHomeMenuEntrance()
+        }
     }
 
     SiriusTheme(darkTheme = state.darkTheme) {
@@ -301,9 +313,6 @@ fun App(repository: AppRepository) {
                 .background(rootBg),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                val showArchiveBanner = state.forumClosed &&
-                    rootStage != RootStage.Splash &&
-                    rootStage != RootStage.Maintenance
                 AnimatedVisibility(
                     visible = showArchiveBanner,
                     enter = expandVertically(
@@ -334,7 +343,10 @@ fun App(repository: AppRepository) {
                     label = "MssRootStage",
                 ) { stage ->
                     when (stage) {
-                        RootStage.Maintenance -> MaintenanceScreen(onRetry = { state.retrySystemConfig() })
+                        RootStage.Maintenance -> MaintenanceScreen(
+                            onRetry = { state.retrySystemConfig() },
+                            ru = state.lang != "en",
+                        )
                         RootStage.Splash -> SplashScreen()
                         RootStage.Welcome -> WelcomeScreen(state)
                         RootStage.Login -> AuthFlowShell(state)
@@ -425,6 +437,15 @@ fun App(repository: AppRepository) {
 
 @Composable
 private fun AuthFlowShell(state: AppState) {
+    // P2-30: Remember the candidate picked during multi-profile email login so OTP Resend
+    // re-targets that exact profile instead of always falling back to the 1st candidate.
+    var selectedCandidate by remember { mutableStateOf<AuthCandidate?>(null) }
+    LaunchedEffect(state.authScreen) {
+        if (state.authScreen != AuthScreen.Login && state.authScreen != AuthScreen.Otp) {
+            selectedCandidate = null
+        }
+    }
+
     AnimatedContent(
         targetState = state.authScreen,
         modifier = Modifier.fillMaxSize(),
@@ -440,8 +461,14 @@ private fun AuthFlowShell(state: AppState) {
         label = "MssAuthFlow",
     ) { screen ->
         when (screen) {
-            AuthScreen.Login -> LoginScreen(state)
-            AuthScreen.Otp -> OtpScreen(state)
+            AuthScreen.Login -> LoginScreen(
+                state = state,
+                onAuthCandidateChosen = { selectedCandidate = it },
+            )
+            AuthScreen.Otp -> OtpScreen(
+                state = state,
+                selectedCandidate = selectedCandidate,
+            )
             AuthScreen.NoAccess -> NoAccessScreen(state)
             AuthScreen.Onboarding -> OnboardingScreen(state)
             AuthScreen.Recovery -> RecoveryScreen(state)
@@ -562,9 +589,33 @@ private fun MainShell(state: AppState) {
     var nativeMapFallbackActive by remember { mutableStateOf(false) }
     var lastLaunchedNonce by remember { mutableStateOf<Long?>(null) }
 
+    // P2-29: Collapse accidental consecutive duplicate routes pushed by rapid double-taps
+    LaunchedEffect(state.stack) {
+        val currentStack = state.stack
+        if (currentStack.size >= 2 && currentStack[currentStack.lastIndex] == currentStack[currentStack.lastIndex - 1]) {
+            state.handleBack()
+        }
+    }
+
+    val handleBackFromMap: () -> Unit = {
+        val hasReturnStack = state.mapFocus?.returnStack?.isNotEmpty() == true
+        when {
+            hasReturnStack -> state.handleBack()
+            tracker.tabBeforeMap != MainTab.Home && tracker.tabBeforeMap != MainTab.Map -> {
+                state.selectTab(tracker.tabBeforeMap)
+            }
+            else -> state.handleBack()
+        }
+    }
+
     val isMapTabAtRoot = !showOnboardingOverlay && route == null && state.tab == MainTab.Map
     val isStaleMapPop = isMapTabAtRoot && tracker.hadRouteOnMapTab && !hasExplicitMapTarget
     val shouldLaunchNativeMap = isMapTabAtRoot && !isStaleMapPop
+
+    // P2-29: System Back on root Map returns to `tabBeforeMap` when `returnStack` is empty
+    PlatformBackHandler(enabled = isMapTabAtRoot) {
+        handleBackFromMap()
+    }
 
     val resolvedDestPoi = remember(state.pendingAutoRoutePoiId) {
         state.pendingAutoRoutePoiId?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
@@ -595,7 +646,7 @@ private fun MainShell(state: AppState) {
             nativeMapFallbackActive = false
             lastLaunchedNonce = null
             if (state.tab == MainTab.Map && state.currentRoute == null) {
-                state.handleBack()
+                handleBackFromMap()
             }
         },
     )
@@ -641,10 +692,14 @@ private fun MainShell(state: AppState) {
     }
 
     val effectiveTabForDepth = if (state.tab == MainTab.Map) tracker.tabBeforeMap else state.tab
+    val uniqueStackDepth = remember(state.stack) {
+        val s = state.stack
+        if (s.isEmpty()) 0 else 1 + s.zipWithNext().count { (a, b) -> a != b }
+    }
     val effectiveDestination: MainNavDestination = when {
         showOnboardingOverlay -> {
             val baseDepth = when {
-                route != null -> if (effectiveTabForDepth == MainTab.Home) state.stack.size else state.stack.size + 1
+                route != null -> if (effectiveTabForDepth == MainTab.Home) uniqueStackDepth else uniqueStackDepth + 1
                 effectiveTabForDepth == MainTab.Home -> 0
                 else -> 1
             }
@@ -652,7 +707,7 @@ private fun MainShell(state: AppState) {
         }
         route != null -> MainNavDestination.RoutePage(
             route = route,
-            stackDepth = state.stack.size,
+            stackDepth = uniqueStackDepth,
             fromMenu = effectiveTabForDepth == MainTab.Home,
         )
         isStaleMapPop -> {
@@ -704,6 +759,7 @@ private fun MainShell(state: AppState) {
                     state = state,
                     tab = destination.tab,
                     mapSuggestions = mapSuggestions,
+                    onBackFromMap = handleBackFromMap,
                 )
                 is MainNavDestination.RoutePage -> RouteContent(state, destination.route)
                 is MainNavDestination.OnboardingOverlay -> MicroOnboardingRoute(state)
@@ -761,6 +817,7 @@ private fun MainDestination(
     state: AppState,
     tab: MainTab,
     mapSuggestions: List<ru.siriusbiotech.app.data.UpcomingRouteSuggestion>,
+    onBackFromMap: () -> Unit,
 ) {
     when (tab) {
         MainTab.Home -> HomeScreen(state)
@@ -776,7 +833,7 @@ private fun MainDestination(
             autoRoutePoiId = state.pendingAutoRoutePoiId,
             routeSuggestions = mapSuggestions,
             onAutoRouteConsumed = { state.consumePendingAutoRoute() },
-            onBackToMenu = { state.handleBack() },
+            onBackToMenu = onBackFromMap,
         )
     }
 }
@@ -913,16 +970,42 @@ private fun buildMeetingTableOptions(serverSlots: List<MeetingTableSlot>?): List
 @Composable
 private fun MicroOnboardingRoute(state: AppState) {
     val initialLang = if (state.lang == "en") MicroOnboardingLanguage.EN else MicroOnboardingLanguage.RU
-    val preselected = remember(state.interestProfile.personaRole) {
-        val raw = state.interestProfile.personaRole.trim().lowercase()
-        val canonical = if (raw == "academia_career") "academia_talent" else raw
+    val interest = state.interestProfile
+    val preselected = remember(interest.personaRole) {
+        val raw = interest.personaRole.trim().lowercase()
+        val canonical = when (raw) {
+            "pharma" -> "pharma_bd"
+            "startup" -> "biotech_startup"
+            "investor", "vc" -> "investor_vc"
+            "academia_career", "academia", "early_career", "student" -> "academia_talent"
+            "cro", "cdmo" -> "cro_cdmo"
+            else -> raw
+        }
         OnboardingPersonaOption.entries.firstOrNull {
             it.id.equals(canonical, ignoreCase = true)
         }
     }
+    val preselectedIntents = remember(interest.seekingIntents, interest.offeringIntents, interest.goals) {
+        (interest.seekingIntents + interest.offeringIntents + interest.goals)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val preselectedStage = remember(interest.stageFocus) {
+        interest.stageFocus.firstOrNull { it.isNotBlank() }
+    }
+    val preselectedTopics = remember(interest.modalities, interest.therapeuticAreas) {
+        (interest.modalities + interest.therapeuticAreas)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
     MicroOnboardingScreen(
         initialLanguage = initialLang,
         preselectedPersona = preselected,
+        preselectedIntents = preselectedIntents,
+        preselectedStage = preselectedStage,
+        preselectedTopics = preselectedTopics,
         userDisplayName = state.firstName(),
         onComplete = { result ->
             state.completeMicroOnboarding(
@@ -945,32 +1028,30 @@ private fun PollsRoute(state: AppState) {
             state.loadPolls()
         }
     }
+    // P1-44: Render ONLY real server polls (empty list -> authentic empty state, NEVER fake demo polls)
     val uiPolls = remember(state.polls, state.sessions) {
-        if (state.polls.isEmpty()) {
-            defaultSummitPolls()
-        } else {
-            state.polls.map { poll ->
-                val sessionTitle = poll.sessionId.takeIf { it.isNotBlank() }?.let { sid ->
-                    state.sessions.firstOrNull { it.id == sid }?.let { s ->
-                        listOf(s.title, s.room).filter { it.isNotBlank() }.joinToString(" · ")
-                    }
+        state.polls.map { poll ->
+            val sessionTitle = poll.sessionId.takeIf { it.isNotBlank() }?.let { sid ->
+                state.sessions.firstOrNull { it.id == sid }?.let { s ->
+                    listOf(s.title, s.room).filter { it.isNotBlank() }.joinToString(" · ")
                 }
-                val normalizedStatus = poll.status.trim().lowercase()
-                val selectedOptionId = poll.myOptionId?.takeIf { it.isNotBlank() }
-                    ?: poll.myOptionIds.firstOrNull { it.isNotBlank() }
-                PollItemUi(
-                    id = poll.id,
-                    title = poll.title,
-                    subtitle = poll.description,
-                    sessionTitle = sessionTitle,
-                    isLive = normalizedStatus in setOf("available", "active", "live"),
-                    isClosed = normalizedStatus == "closed",
-                    options = poll.options.map { opt ->
-                        PollOptionUi(id = opt.id, label = opt.text, votes = opt.votes)
-                    },
-                    selectedOptionId = selectedOptionId,
-                )
             }
+            val normalizedStatus = poll.status.trim().lowercase()
+            val selectedOptionId = poll.myOptionId?.takeIf { it.isNotBlank() }
+                ?: poll.myOptionIds.firstOrNull { it.isNotBlank() }
+            PollItemUi(
+                id = poll.id,
+                title = poll.title,
+                subtitle = poll.description,
+                sessionTitle = sessionTitle,
+                isLive = normalizedStatus in setOf("available", "active", "live"),
+                isClosed = normalizedStatus == "closed",
+                isPending = normalizedStatus == "pending",
+                options = poll.options.map { opt ->
+                    PollOptionUi(id = opt.id, label = opt.text, votes = opt.votes)
+                },
+                selectedOptionId = selectedOptionId,
+            )
         }
     }
     PollsScreen(
@@ -1032,26 +1113,35 @@ private fun PartnersRoute(state: AppState) {
 
 @Composable
 private fun QrBadgeRoute(state: AppState) {
+    val ru = state.lang != "en"
     val profile = state.profile
     val badge = state.qrBadge
-    val badgeUi = remember(profile, badge) {
+    val badgeUi = remember(profile, badge, ru) {
         QrBadgeProfileUi(
             userId = badge?.personId?.ifBlank { profile?.id.orEmpty() } ?: profile?.id.orEmpty().ifBlank { "participant" },
-            fullName = badge?.fullName?.ifBlank { profile?.name.orEmpty() } ?: profile?.name.orEmpty().ifBlank { "Участник Саммита" },
+            fullName = badge?.fullName?.ifBlank { profile?.name.orEmpty() }
+                ?: profile?.name.orEmpty().ifBlank { if (ru) "Участник Саммита" else "Summit Participant" },
             company = badge?.company?.ifBlank { profile?.company.orEmpty() } ?: profile?.company.orEmpty(),
             position = badge?.position?.ifBlank { profile?.position.orEmpty() } ?: profile?.position.orEmpty(),
-            roleBadge = badge?.category?.ifBlank { profile?.category.orEmpty() }?.ifBlank { "Участник" } ?: "Участник",
+            roleBadge = badge?.category?.ifBlank { profile?.category.orEmpty() }
+                ?.ifBlank { if (ru) "Участник" else "Participant" }
+                ?: if (ru) "Участник" else "Participant",
+            avatarUrl = profile?.avatarUrl?.takeIf { it.isNotBlank() },
         )
     }
-    val contactsUi = remember(state.qrContacts) {
+    val contactsUi = remember(state.qrContacts, ru) {
         state.qrContacts.map { c ->
             ExchangedContactUi(
                 id = c.personId.ifBlank { c.id },
                 name = c.name,
                 company = c.company,
                 position = c.position,
-                exchangedAtLabel = c.scannedAt.substringAfter('T', "").take(5).ifBlank { "Сегодня" },
-                sourceLabel = if (c.context == "booth") "Стенд" else "QR-бейдж",
+                exchangedAtLabel = c.scannedMoscowClock.ifBlank { if (ru) "Сегодня" else "Today" },
+                sourceLabel = if (c.context == "booth") {
+                    if (ru) "Стенд" else "Booth"
+                } else {
+                    if (ru) "QR-бейдж" else "QR badge"
+                },
             )
         }
     }
@@ -1060,36 +1150,63 @@ private fun QrBadgeRoute(state: AppState) {
     }
     QrBadgeScreen(
         profile = badgeUi,
+        serverToken = state.qrBadgeToken,
+        expiresAtIso = state.qrBadgeExpiresAt,
+        badgeLoading = state.qrLoading,
+        badgeError = state.qrBadgeError,
+        ru = ru,
         initialContacts = contactsUi,
         activeTableCheckIn = activeCheckIn,
-        onRotateToken = { _, _ -> state.loadQrBadge() },
-        onExchangeContactByToken = { token ->
-            state.scanQr(token = token, context = "contact")
-            val matched = state.people.firstOrNull { person ->
-                token.contains(person.id, ignoreCase = true)
-            }
-            matched?.let { p ->
-                ExchangedContactUi(
-                    id = p.id,
-                    name = p.name,
-                    company = p.company,
-                    position = p.position,
-                    exchangedAtLabel = "Только что",
-                    sourceLabel = "QR-бейдж",
-                )
+        onRefreshBadge = { state.refreshQrBadge() },
+        onExchangeContactByToken = { token, onResult ->
+            state.scanQr(token = token, context = "contact") { res ->
+                if (res.isSuccess) {
+                    val person = res.person
+                        ?: state.people.firstOrNull { it.id == res.personId }
+                    val contactUi = person?.let { p ->
+                        ExchangedContactUi(
+                            id = p.id,
+                            name = p.name,
+                            company = p.company,
+                            position = p.position,
+                            exchangedAtLabel = if (ru) "Только что" else "Just now",
+                            sourceLabel = if (ru) "QR-бейдж" else "QR badge",
+                        )
+                    }
+                    val successMsg = res.message.ifBlank {
+                        if (contactUi != null) {
+                            if (ru) "Контакт «${contactUi.name}» сохранён" else "Contact \"${contactUi.name}\" saved"
+                        } else {
+                            if (ru) "Контакт сохранён" else "Contact saved"
+                        }
+                    }
+                    onResult(true, successMsg, contactUi)
+                } else {
+                    val errMsg = res.message.ifBlank {
+                        if (ru) "Не удалось проверить QR-токен" else "Failed to verify QR token"
+                    }
+                    onResult(false, errMsg, null)
+                }
             }
         },
-        onTableQrCheckIn = { tableCode ->
-            if (tableCode.isNotBlank()) {
-                state.scanQr(
-                    token = tableCode,
-                    context = "meeting_checkin",
-                    meetingId = activeCheckIn?.meetingId,
-                )
+        onTableQrCheckIn = { partnerToken, meetingId, onResult ->
+            state.scanQr(
+                token = partnerToken,
+                context = "meeting_checkin",
+                meetingId = meetingId,
+            ) { res ->
+                if (res.isSuccess) {
+                    val okMsg = res.message.ifBlank {
+                        if (ru) "Присутствие на встрече подтверждено" else "Meeting check-in confirmed"
+                    }
+                    onResult(true, okMsg)
+                } else {
+                    val errMsg = res.message.ifBlank {
+                        if (ru) "Не удалось подтвердить присутствие" else "Failed to confirm meeting check-in"
+                    }
+                    onResult(false, errMsg)
+                }
             }
-            // Do not optimistically fake success before server confirmation;
-            // activeCheckIn.checkedIn flips to true once state.scanQr receives result.isSuccess.
-            false
         },
         onOpenContactChat = { contactId ->
             val person = state.people.firstOrNull { it.id == contactId }
@@ -1102,8 +1219,8 @@ private fun QrBadgeRoute(state: AppState) {
 
 @Composable
 private fun MeetingAvailabilityRoute(state: AppState) {
-    val initialSlotsByDate = remember(state.availabilitySlots) {
-        buildAvailabilitySlotsMap(state.availabilitySlots)
+    val initialSlotsByDate = remember(state.availabilitySlots, state.availabilityUnavailableAll) {
+        buildAvailabilitySlotsMap(state.availabilitySlots, state.availabilityUnavailableAll)
     }
     val busySlotsByDate = remember(state.meetings, state.profile?.id) {
         buildBusySlotsMap(state)
@@ -1166,10 +1283,12 @@ private fun mapPartnersToUi(items: List<PartnerBoothItem>, ru: Boolean = true): 
 private fun findActiveTableCheckIn(state: AppState): ActiveTableCheckInUi? {
     val me = state.profile?.id.orEmpty()
     if (me.isBlank()) return null
-    val accepted = state.meetings
+    val acceptedList = state.meetings
         .filter { it.status == "accepted" && (it.ownerId == me || it.personId == me) }
         .sortedBy { it.startsAt }
-        .firstOrNull() ?: return null
+    val accepted = acceptedList.firstOrNull { it.id !in state.checkedInMeetingIds }
+        ?: acceptedList.firstOrNull()
+        ?: return null
     val tableNum = Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
         .find(accepted.tableId.ifBlank { accepted.location })
         ?.groupValues
@@ -1180,19 +1299,26 @@ private fun findActiveTableCheckIn(state: AppState): ActiveTableCheckInUi? {
             ?.groupValues
             ?.getOrNull(1)
             ?.toIntOrNull()
-        ?: 5
+        ?: 0
     val otherId = if (accepted.ownerId == me) accepted.personId else accepted.ownerId
     val otherName = state.people.firstOrNull { it.id == otherId }?.name ?: accepted.title
     return ActiveTableCheckInUi(
         meetingId = accepted.id,
         tableNumber = tableNum,
+        locationLabel = accepted.location,
         partnerName = otherName,
         slotLabel = "${accepted.dayLabel}, ${accepted.startClock}–${accepted.endClock}",
         checkedIn = accepted.id in state.checkedInMeetingIds,
     )
 }
 
-private fun buildAvailabilitySlotsMap(slots: List<AvailabilitySlot>): Map<String, Set<String>> {
+private fun buildAvailabilitySlotsMap(
+    slots: List<AvailabilitySlot>,
+    unavailableAll: Boolean = false,
+): Map<String, Set<String>> {
+    if (unavailableAll) {
+        return SUMMIT_AVAILABILITY_DAYS.associate { it.dateIso to emptySet() }
+    }
     if (slots.isEmpty()) {
         val morning = AVAILABILITY_30_MIN_SLOTS.filter { it < "13:00" }.toSet()
         val allDay = AVAILABILITY_30_MIN_SLOTS.toSet()

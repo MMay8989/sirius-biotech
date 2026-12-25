@@ -211,7 +211,19 @@ class Search(private val b: Building) {
     fun category(cat: String, floor: Int = 0, x: Double = Double.NaN, y: Double = Double.NaN, limit: Int = 40): List<SearchItem> {
         val l0 = items.filter { it.cat == cat && it.rank > 0 }
         // a room listed twice (a number of a merged space and the same room on its own): once; connectors / entrances all
-        val l = if (cat in setOf("lift", "stair", "escalator", "entrance")) l0 else l0.distinctBy { it.title to it.floor }
+        val l = when (cat) {
+            "escalator" -> {
+                val kept = ArrayList<SearchItem>(l0.size)
+                for (it in l0) {
+                    if (kept.none { k -> k.floor == it.floor && hypot(k.x - it.x, k.y - it.y) < 1.0 }) {
+                        kept.add(it)
+                    }
+                }
+                kept
+            }
+            "lift", "stair", "entrance" -> l0
+            else -> l0.distinctBy { it.title to it.floor }
+        }
         return (if (x.isNaN()) l.sortedBy { it.title } else l.sortedBy { dist(it, floor, x, y) }).take(limit)
     }
 

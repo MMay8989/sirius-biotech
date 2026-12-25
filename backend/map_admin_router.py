@@ -75,8 +75,8 @@ def _etag_matches(if_none_match: str, revision: str) -> bool:
 
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\b[^>]*>", re.IGNORECASE | re.DOTALL)
 _UNCLOSED_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[\s\S]*$", re.IGNORECASE)
-_HTML_TAG_RE = re.compile(r"<(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>", re.DOTALL)
-_UNCLOSED_TAG_RE = re.compile(r"<[^>]*$")
+_HTML_TAG_RE = re.compile(r"<[/!?a-zA-Z](?:[^<>\"']|\"[^\"]*\"|'[^']*')*>", re.DOTALL)
+_UNCLOSED_TAG_RE = re.compile(r"<[/!?a-zA-Z][^>]*$")
 _DANGEROUS_URI_RE = re.compile(r"(?:javascript|vbscript|data\s*:\s*text/html)\s*:", re.IGNORECASE)
 _INLINE_EVENT_RE = re.compile(r"\bon[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE)
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -91,13 +91,27 @@ def _reject_non_finite_constant(const: str) -> Any:
 
 
 class _StrictJSONRoute(APIRoute):
-    """Reject non-RFC-8259 NaN / Infinity / -Infinity JSON bodies cleanly with HTTP 422."""
+    """Reject non-RFC-8259 NaN / Infinity / -Infinity JSON bodies cleanly with HTTP 422
+    ONLY AFTER route auth dependencies have succeeded (so unauth/forbidden still gets 401/403).
+    """
 
     def get_route_handler(self) -> Callable:
         original_handler = super().get_route_handler()
+        auth_dep_calls = [
+            dep.call
+            for dep in self.dependant.dependencies
+            if dep.call is not None and getattr(dep.call, "_is_map_auth_dep", False)
+        ]
 
         async def strict_handler(request: Request) -> Response:
             if request.method in ("POST", "PUT", "PATCH"):
+                app = getattr(request, "app", None)
+                overrides = getattr(app, "dependency_overrides", None) or {}
+                for dep_call in auth_dep_calls:
+                    resolved = overrides.get(dep_call, dep_call)
+                    res = resolved(request)
+                    if inspect.isawaitable(res):
+                        await res
                 ctype = (request.headers.get("content-type") or "").lower()
                 if "application/json" in ctype or not ctype:
                     raw = await request.body()
@@ -177,8 +191,9 @@ CREATE TABLE IF NOT EXISTS admin_audit_log(
 )
 """
 
-# File-backed cache keyed by (resolved_path, mtime_ns, size) -> (parsed_dict, sha256_hex)
-_STATIC_JSON_CACHE: dict[tuple[str, int, int], tuple[dict[str, Any], str]] = {}
+# File-backed caches keyed by (resolved_path, mtime_ns, ctime_ns, size, ino)
+_STATIC_JSON_CACHE: dict[tuple[str, int, int, int, int], tuple[dict[str, Any], str]] = {}
+_STATIC_FILE_SHA_CACHE: dict[tuple[str, int, int, int, int], str] = {}
 _db_fn_global: Callable | None = None
 
 
@@ -259,6 +274,38 @@ def _validate_floor(value: Any) -> int:
     return value
 
 
+def _polygon_orient(a: list[float], b: list[float], c: list[float]) -> float:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _point_on_segment(a: list[float], b: list[float], p: list[float], eps: float = 1e-9) -> bool:
+    return (
+        min(a[0], b[0]) - eps <= p[0] <= max(a[0], b[0]) + eps
+        and min(a[1], b[1]) - eps <= p[1] <= max(a[1], b[1]) + eps
+    )
+
+
+def _segments_intersect(p1: list[float], p2: list[float], q1: list[float], q2: list[float], eps: float = 1e-9) -> bool:
+    o1 = _polygon_orient(p1, p2, q1)
+    o2 = _polygon_orient(p1, p2, q2)
+    o3 = _polygon_orient(q1, q2, p1)
+    o4 = _polygon_orient(q1, q2, p2)
+
+    if ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and (
+        (o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps)
+    ):
+        return True
+    if abs(o1) <= eps and _point_on_segment(p1, p2, q1, eps):
+        return True
+    if abs(o2) <= eps and _point_on_segment(p1, p2, q2, eps):
+        return True
+    if abs(o3) <= eps and _point_on_segment(q1, q2, p1, eps):
+        return True
+    if abs(o4) <= eps and _point_on_segment(q1, q2, p2, eps):
+        return True
+    return False
+
+
 def _validate_polygon_points(raw: Any, *, allow_empty: bool = False) -> list[list[float]]:
     if not isinstance(raw, list):
         raise ValueError("polygon must be a list of [x, y] coordinate pairs")
@@ -277,15 +324,45 @@ def _validate_polygon_points(raw: Any, *, allow_empty: bool = False) -> list[lis
         px = _validate_coord(pt[0], f"polygon[{idx}][0]")
         py = _validate_coord(pt[1], f"polygon[{idx}][1]")
         points.append([px, py])
-    # Reject degenerate zero-area polygons (identical or strictly collinear vertices).
-    area2 = 0.0
+
+    # Reject duplicate (or near-identical) vertices anywhere in the ring.
     n = len(points)
+    for i in range(n):
+        xi, yi = points[i]
+        for j in range(i + 1, n):
+            if math.hypot(xi - points[j][0], yi - points[j][1]) < 1e-4:
+                raise ValueError("polygon must not contain duplicate vertices")
+
+    # Reject degenerate zero-area polygons (strictly collinear or net-zero signed area).
+    area2 = 0.0
     for i in range(n):
         x1, y1 = points[i]
         x2, y2 = points[(i + 1) % n]
         area2 += x1 * y2 - x2 * y1
     if 0.5 * abs(area2) < 1e-4:
         raise ValueError("polygon must enclose a non-zero area")
+
+    # Reject adjacent backtracking (180-degree folded spikes).
+    for i in range(n):
+        a = points[(i - 1) % n]
+        b = points[i]
+        c = points[(i + 1) % n]
+        if abs(_polygon_orient(a, b, c)) <= 1e-9:
+            dot = (a[0] - b[0]) * (c[0] - b[0]) + (a[1] - b[1]) * (c[1] - b[1])
+            if dot > 0.0:
+                raise ValueError("polygon must not be self-intersecting")
+
+    # Reject any intersection or vertex-on-edge contact between non-adjacent edges.
+    for i in range(n):
+        p1 = points[i]
+        p2 = points[(i + 1) % n]
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue
+            q1 = points[j]
+            q2 = points[(j + 1) % n]
+            if _segments_intersect(p1, p2, q1, q2):
+                raise ValueError("polygon must not be self-intersecting")
     return points
 
 
@@ -644,15 +721,39 @@ def _build_role_dependency(
     get_db_conn: Callable | None,
     allowed_roles: tuple[str, ...],
 ) -> Callable:
+    def _cached_auth_lookup(request: Request, key: tuple[Any, ...]) -> dict[str, Any] | None:
+        cache = getattr(request.state, "_map_admin_auth_cache", None)
+        if isinstance(cache, dict) and key in cache:
+            return cache[key]
+        return None
+
+    def _cached_auth_store(request: Request, key: tuple[Any, ...], user: dict[str, Any]) -> dict[str, Any]:
+        cache = getattr(request.state, "_map_admin_auth_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            request.state._map_admin_auth_cache = cache
+        cache[key] = user
+        return user
+
     if require_admin_role is None:
+        cache_key = ("default", id(get_db_conn), allowed_roles)
+
         def _default_dep(request: Request) -> dict[str, Any]:
+            cached = _cached_auth_lookup(request, cache_key)
+            if cached is not None:
+                return cached
             if get_db_conn is None and _db_fn_global is None:
                 mod = _resolve_main_module()
                 if mod is not None and callable(getattr(mod, "require_admin", None)):
                     user = _normalize_user(mod.require_admin(request))
-                    return _enforce_roles(user, allowed_roles, request)
-            return _default_authenticate_admin(request, get_db_conn, allowed_roles)
+                    return _cached_auth_store(request, cache_key, _enforce_roles(user, allowed_roles, request))
+            return _cached_auth_store(
+                request,
+                cache_key,
+                _default_authenticate_admin(request, get_db_conn, allowed_roles),
+            )
 
+        _default_dep._is_map_auth_dep = True  # type: ignore[attr-defined]
         return _default_dep
 
     try:
@@ -668,21 +769,32 @@ def _build_role_dependency(
     )
     if is_role_factory:
         inner_dep = require_admin_role(allowed_roles)
+        cache_key = ("factory", id(inner_dep), allowed_roles)
 
         async def _factory_dep(request: Request) -> dict[str, Any]:
+            cached = _cached_auth_lookup(request, cache_key)
+            if cached is not None:
+                return cached
             res = inner_dep(request)
             if inspect.isawaitable(res):
                 res = await res
-            return _enforce_roles(_normalize_user(res), allowed_roles, request)
+            return _cached_auth_store(request, cache_key, _enforce_roles(_normalize_user(res), allowed_roles, request))
 
+        _factory_dep._is_map_auth_dep = True  # type: ignore[attr-defined]
         return _factory_dep
 
+    cache_key = ("direct", id(require_admin_role), allowed_roles)
+
     async def _direct_dep(request: Request) -> dict[str, Any]:
+        cached = _cached_auth_lookup(request, cache_key)
+        if cached is not None:
+            return cached
         res = require_admin_role(request)
         if inspect.isawaitable(res):
             res = await res
-        return _enforce_roles(_normalize_user(res), allowed_roles, request)
+        return _cached_auth_store(request, cache_key, _enforce_roles(_normalize_user(res), allowed_roles, request))
 
+    _direct_dep._is_map_auth_dep = True  # type: ignore[attr-defined]
     return _direct_dep
 
 
@@ -762,7 +874,7 @@ def _load_static_json(static_map_dir: Path | None, filename: str) -> tuple[dict[
         st = path.stat()
         if st.st_size > STATIC_JSON_MAX_BYTES:
             return None, ""
-        cache_key = (str(path), st.st_mtime_ns, st.st_size)
+        cache_key = (str(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         cached = _STATIC_JSON_CACHE.get(cache_key)
         if cached is not None:
             return copy.deepcopy(cached[0]), cached[1]
@@ -778,6 +890,19 @@ def _load_static_json(static_map_dir: Path | None, filename: str) -> tuple[dict[
         return copy.deepcopy(sanitized), sha
     except (OSError, UnicodeDecodeError, ValueError, TypeError):
         return None, ""
+
+
+def _load_static_file_sha(path: Path) -> str:
+    st = path.stat()
+    cache_key = (str(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    cached = _STATIC_FILE_SHA_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    if len(_STATIC_FILE_SHA_CACHE) > 64:
+        _STATIC_FILE_SHA_CACHE.clear()
+    _STATIC_FILE_SHA_CACHE[cache_key] = sha
+    return sha
 
 
 def _extract_base_pois(places: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -809,6 +934,7 @@ def _merge_pois_with_overrides(
     center: tuple[float, float],
     *,
     include_hidden: bool = False,
+    floor: int | None = None,
 ) -> list[dict[str, Any]]:
     cx, cy = center
     by_poi_id = {ov["poi_id"]: ov for ov in overrides if ov.get("poi_id")}
@@ -821,10 +947,15 @@ def _merge_pois_with_overrides(
             seen_ids.add(pid)
         ov = by_poi_id.get(pid)
         if ov is None:
+            if floor is not None and int(base.get("floor", DEFAULT_FLOOR)) != floor:
+                continue
             merged.append(copy.deepcopy(base))
+            continue
+        if floor is not None and int(ov["floor"]) != floor:
             continue
         if ov["hidden"] and not include_hidden:
             continue
+        is_booth = ov["category"] == "booth"
         item = copy.deepcopy(base)
         item["id"] = ov["poi_id"]
         item["override_id"] = ov["id"]
@@ -832,10 +963,9 @@ def _merge_pois_with_overrides(
         item["shortName"] = ov["short_name"]
         item["short_name"] = ov["short_name"]
         item["category"] = ov["category"]
-        item["hallNumber"] = ov["hall_num"]
+        item["hallNumber"] = None if is_booth else ov["hall_num"]
+        item["boothNumber"] = ov["hall_num"] if is_booth else None
         item["hall_num"] = ov["hall_num"]
-        if ov["category"] == "booth" or "boothNumber" in item:
-            item["boothNumber"] = ov["hall_num"]
         item["floor"] = ov["floor"]
         item["x"] = ov["x"]
         item["y"] = ov["y"]
@@ -852,8 +982,11 @@ def _merge_pois_with_overrides(
         pid = ov["poi_id"]
         if pid in seen_ids:
             continue
+        if floor is not None and int(ov["floor"]) != floor:
+            continue
         if ov["hidden"] and not include_hidden:
             continue
+        is_booth = ov["category"] == "booth"
         merged.append({
             "id": pid,
             "override_id": ov["id"],
@@ -864,7 +997,8 @@ def _merge_pois_with_overrides(
             "description": ov["description"],
             "category": ov["category"],
             "floor": ov["floor"],
-            "hallNumber": ov["hall_num"],
+            "hallNumber": None if is_booth else ov["hall_num"],
+            "boothNumber": ov["hall_num"] if is_booth else None,
             "hall_num": ov["hall_num"],
             "partner_id": ov["partner_id"],
             "x": ov["x"],
@@ -944,6 +1078,8 @@ def _compute_revision(
     masked_zones: list[dict[str, Any]],
     meta_sha: str,
     base_places_count: int,
+    places_sha: str = "",
+    event_map_sha: str = "",
 ) -> str:
     payload = {
         "floor": floor,
@@ -951,6 +1087,8 @@ def _compute_revision(
         "pois_override": pois_override,
         "masked_zones": masked_zones,
         "meta_sha": meta_sha,
+        "places_sha": places_sha,
+        "event_map_sha": event_map_sha,
         "base_places_count": base_places_count,
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -1025,6 +1163,8 @@ class ClosureCreate(StrictMapModel):
         else:
             if len(parsed_poly) < POLYGON_MIN_VERTICES:
                 raise ValueError(f"Polygon closure requires at least {POLYGON_MIN_VERTICES} vertices")
+            self.x = None
+            self.y = None
             self.polygon = parsed_poly
             self.polygon_json = json.dumps(parsed_poly, separators=(",", ":"))
         return self
@@ -1115,6 +1255,8 @@ class PoiOverrideCreate(StrictMapModel):
             return None
         if not _POI_ID_RE.fullmatch(value):
             raise ValueError("poi_id may contain only letters, digits, '_', '-', '.', ':' (1..100 chars)")
+        if value.lower().startswith("pov_"):
+            raise ValueError("poi_id must not start with reserved prefix 'pov_'")
         return value
 
     @field_validator("name")
@@ -1351,13 +1493,14 @@ def create_map_admin_router(
     dep_admin_write = _build_role_dependency(require_admin_role, get_db_conn, ("admin", "organizer"))
     dep_admin_only = _build_role_dependency(require_admin_role, get_db_conn, ("admin",))
 
-    def _query_public_config(floor: int | None) -> dict[str, Any]:
+    def _query_public_bundle(floor: int | None) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
         meta, meta_sha = _load_static_json(resolved_static_dir, MAP_META_FILENAME)
-        places, _ = _load_static_json(resolved_static_dir, MAP_PLACES_FILENAME)
+        places, places_sha = _load_static_json(resolved_static_dir, MAP_PLACES_FILENAME)
+        event_map, event_map_sha = _load_static_json(resolved_static_dir, MAP_EVENT_FILENAME)
         response_floor = floor if floor is not None else DEFAULT_FLOOR
         all_base_pois = _extract_base_pois(places)
-        base_pois = [p for p in all_base_pois if int(p.get("floor", DEFAULT_FLOOR)) == response_floor]
-        base_poi_ids = {str(p.get("id") or "") for p in base_pois}
+        base_pois_on_floor = [p for p in all_base_pois if int(p.get("floor", DEFAULT_FLOOR)) == response_floor]
+        base_by_id_on_floor = {str(p.get("id") or ""): p for p in base_pois_on_floor if p.get("id")}
 
         with _db_session(get_db_conn) as conn:
             _ensure_tables(conn)
@@ -1366,8 +1509,7 @@ def create_map_admin_router(
                 (response_floor,),
             ).fetchall()
             poi_rows = conn.execute(
-                "SELECT * FROM map_pois_override WHERE floor=? ORDER BY poi_id ASC, id ASC",
-                (response_floor,),
+                "SELECT * FROM map_pois_override ORDER BY poi_id ASC, id ASC"
             ).fetchall()
             zone_rows = conn.execute(
                 "SELECT * FROM map_masked_zones WHERE active=1 AND floor=? ORDER BY id ASC",
@@ -1375,13 +1517,45 @@ def create_map_admin_router(
             ).fetchall()
 
         closures = [_serialize_closure(r, include_admin_fields=False) for r in closure_rows]
-        # Never leak hidden custom (non-base) POIs into public config; keep hidden overrides for base POIs so offline clients hide them.
-        pois_override = [
-            ov for ov in (_serialize_poi_override(r) for r in poi_rows)
-            if not (ov["hidden"] and ov["poi_id"] not in base_poi_ids)
-        ]
+        # Never leak hidden custom (non-base) POIs into public config; keep hidden overrides
+        # for base POIs on this floor (and emit a non-secret hide tombstone if a base POI from
+        # this floor was moved to another floor, preventing cross-floor duplication & hidden bypass).
+        pois_override: list[dict[str, Any]] = []
+        for row in poi_rows:
+            ov = _serialize_poi_override(row)
+            pid = ov["poi_id"]
+            if ov["floor"] == response_floor:
+                if ov["hidden"] and pid not in base_by_id_on_floor:
+                    continue
+                pois_override.append(ov)
+            elif pid in base_by_id_on_floor:
+                base_p = base_by_id_on_floor[pid]
+                local_xy = base_p.get("local")
+                bx = float(local_xy[0]) if isinstance(local_xy, (list, tuple)) and len(local_xy) >= 2 else 0.0
+                by = float(local_xy[1]) if isinstance(local_xy, (list, tuple)) and len(local_xy) >= 2 else 0.0
+                base_num = base_p.get("hallNumber")
+                if not isinstance(base_num, int) or isinstance(base_num, bool):
+                    base_num = base_p.get("boothNumber")
+                if not isinstance(base_num, int) or isinstance(base_num, bool):
+                    base_num = None
+                pois_override.append({
+                    "id": ov["id"],
+                    "poi_id": pid,
+                    "name": str(base_p.get("name") or pid),
+                    "short_name": str(base_p.get("shortName") or ""),
+                    "category": str(base_p.get("category") or "hall"),
+                    "hall_num": base_num,
+                    "floor": response_floor,
+                    "x": round(bx, 4),
+                    "y": round(by, 4),
+                    "description": "",
+                    "partner_id": "",
+                    "hidden": True,
+                    "updated_at": ov["updated_at"],
+                })
+
         masked_zones = [_serialize_masked_zone(r) for r in zone_rows]
-        base_places_count = len(base_pois)
+        base_places_count = len(base_pois_on_floor)
 
         revision = _compute_revision(
             floor=response_floor,
@@ -1389,9 +1563,11 @@ def create_map_admin_router(
             pois_override=pois_override,
             masked_zones=masked_zones,
             meta_sha=meta_sha,
+            places_sha=places_sha,
+            event_map_sha=event_map_sha,
             base_places_count=base_places_count,
         )
-        return {
+        cfg = {
             "revision": revision,
             "floor": response_floor,
             "closures": closures,
@@ -1400,6 +1576,11 @@ def create_map_admin_router(
             "meta": meta,
             "base_places_count": base_places_count,
         }
+        return cfg, places, event_map, all_base_pois
+
+    def _query_public_config(floor: int | None) -> dict[str, Any]:
+        cfg, _, _, _ = _query_public_bundle(floor)
+        return cfg
 
     # --- Public Mobile Sync Endpoints (Read-only, zero PII) ---
 
@@ -1425,23 +1606,18 @@ def create_map_admin_router(
         response: Response,
         floor: int | None = Query(default=None, ge=1, le=10),
     ):
-        cfg = _query_public_config(floor)
+        cfg, places, event_map, all_base_pois = _query_public_bundle(floor)
         revision = cfg["revision"]
         etag = f'"{revision}"'
         if _etag_matches(request.headers.get("if-none-match") or "", revision):
             return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "public, max-age=30"})
-        places, _ = _load_static_json(resolved_static_dir, MAP_PLACES_FILENAME)
-        event_map, _ = _load_static_json(resolved_static_dir, MAP_EVENT_FILENAME)
-        base_pois = [
-            p for p in _extract_base_pois(places)
-            if int(p.get("floor", DEFAULT_FLOOR)) == cfg["floor"]
-        ]
         center = _extract_center(cfg["meta"], places)
         merged_pois = _merge_pois_with_overrides(
-            base_pois,
+            all_base_pois,
             cfg["pois_override"],
             center,
             include_hidden=False,
+            floor=cfg["floor"],
         )
         merged_places: dict[str, Any] | None = None
         if places is not None:
@@ -1464,7 +1640,7 @@ def create_map_admin_router(
         }
 
     @map_router.get("/api/v1/map/image")
-    def get_public_map_image() -> FileResponse:
+    def get_public_map_image(request: Request) -> Response:
         img_path = _resolve_static_file(
             resolved_static_dir,
             MAP_IMAGE_FILENAME,
@@ -1472,15 +1648,20 @@ def create_map_admin_router(
         )
         if img_path is None:
             raise HTTPException(status_code=404, detail="Map image not found")
+        file_sha = _load_static_file_sha(img_path)
+        etag = f'"{file_sha}"'
+        headers = {"ETag": etag, "Cache-Control": "public, max-age=300"}
+        if _etag_matches(request.headers.get("if-none-match") or "", file_sha):
+            return Response(status_code=304, headers=headers)
         return FileResponse(
             path=img_path,
             media_type="image/png",
-            headers={"Cache-Control": "public, max-age=300"},
+            headers=headers,
         )
 
     @map_router.get("/api/v1/map/binary/floor2.bin")
     @map_router.get("/api/map/binary/floor2.bin")
-    def get_public_map_binary_floor2() -> FileResponse:
+    def get_public_map_binary_floor2(request: Request) -> Response:
         bin_path = _resolve_static_file(
             resolved_static_dir,
             MAP_FLOOR2_BIN_FILENAME,
@@ -1488,10 +1669,15 @@ def create_map_admin_router(
         )
         if bin_path is None:
             raise HTTPException(status_code=404, detail="Map binary not found")
+        file_sha = _load_static_file_sha(bin_path)
+        etag = f'"{file_sha}"'
+        headers = {"ETag": etag, "Cache-Control": "public, max-age=300"}
+        if _etag_matches(request.headers.get("if-none-match") or "", file_sha):
+            return Response(status_code=304, headers=headers)
         return FileResponse(
             path=bin_path,
             media_type="application/octet-stream",
-            headers={"Cache-Control": "public, max-age=300"},
+            headers=headers,
         )
 
     # --- Admin / Organizer Map State & Editing Endpoints ---
@@ -1501,10 +1687,8 @@ def create_map_admin_router(
     def get_admin_map_state(
         user: dict[str, Any] = Depends(dep_admin_read),
     ) -> dict[str, Any]:
-        meta, meta_sha = _load_static_json(resolved_static_dir, MAP_META_FILENAME)
-        places, _ = _load_static_json(resolved_static_dir, MAP_PLACES_FILENAME)
-        event_map, _ = _load_static_json(resolved_static_dir, MAP_EVENT_FILENAME)
-        base_pois = _extract_base_pois(places)
+        public_cfg, places, event_map, base_pois = _query_public_bundle(DEFAULT_FLOOR)
+        meta = public_cfg["meta"]
         center = _extract_center(meta, places)
 
         with _db_session(get_db_conn) as conn:
@@ -1520,32 +1704,17 @@ def create_map_admin_router(
             ).fetchall()
 
         all_closures = [_serialize_closure(r, include_admin_fields=True) for r in closure_rows]
-        active_closures_public = [
-            _serialize_closure(r, include_admin_fields=False)
-            for r in sorted(closure_rows, key=lambda x: (x["created_at"] or "", x["id"]))
-            if r["active"]
-        ]
+        active_closures_count = sum(1 for r in closure_rows if r["active"])
         pois_override = [_serialize_poi_override(r) for r in poi_rows]
         all_zones = [_serialize_masked_zone(r) for r in zone_rows]
-        active_zones_public = [
-            _serialize_masked_zone(r)
-            for r in sorted(zone_rows, key=lambda x: x["id"])
-            if r["active"]
-        ]
+        active_zones_count = sum(1 for r in zone_rows if r["active"])
         merged_places = _merge_pois_with_overrides(
             base_pois,
             pois_override,
             center,
             include_hidden=True,
         )
-        revision = _compute_revision(
-            floor=DEFAULT_FLOOR,
-            closures=active_closures_public,
-            pois_override=pois_override,
-            masked_zones=active_zones_public,
-            meta_sha=meta_sha,
-            base_places_count=len(base_pois),
-        )
+        revision = public_cfg["revision"]
         has_image = (
             _resolve_static_file(
                 resolved_static_dir,
@@ -1578,9 +1747,9 @@ def create_map_admin_router(
                 "base_places": len(base_pois),
                 "pois_override": len(pois_override),
                 "closures_total": len(all_closures),
-                "closures_active": len(active_closures_public),
+                "closures_active": active_closures_count,
                 "masked_zones_total": len(all_zones),
-                "masked_zones_active": len(active_zones_public),
+                "masked_zones_active": active_zones_count,
             },
         }
 
@@ -1678,6 +1847,8 @@ def create_map_admin_router(
                         status_code=422,
                         detail=f"Polygon closure requires at least {POLYGON_MIN_VERTICES} vertices",
                     )
+                x = None
+                y = None
                 poly_json = json.dumps(poly_points, separators=(",", ":"))
 
             now = _utcnow_iso()
@@ -1749,8 +1920,8 @@ def create_map_admin_router(
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             duplicate = conn.execute(
-                "SELECT id FROM map_pois_override WHERE poi_id=?",
-                (poi_id,),
+                "SELECT id FROM map_pois_override WHERE poi_id=? OR id=?",
+                (poi_id, poi_id),
             ).fetchone()
             if duplicate:
                 raise HTTPException(status_code=409, detail="POI override already exists for this poi_id")
@@ -1808,8 +1979,9 @@ def create_map_admin_router(
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT * FROM map_pois_override WHERE id=? OR poi_id=?",
-                (poi_ref, poi_ref),
+                "SELECT * FROM map_pois_override WHERE id=? OR poi_id=? "
+                "ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1",
+                (poi_ref, poi_ref, poi_ref),
             ).fetchone()
 
             if existing is not None:
@@ -1905,8 +2077,9 @@ def create_map_admin_router(
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT id, poi_id, name FROM map_pois_override WHERE id=? OR poi_id=?",
-                (poi_ref, poi_ref),
+                "SELECT id, poi_id, name FROM map_pois_override WHERE id=? OR poi_id=? "
+                "ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1",
+                (poi_ref, poi_ref, poi_ref),
             ).fetchone()
             if not existing:
                 raise HTTPException(status_code=404, detail="POI override not found")

@@ -46,12 +46,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.Meeting
 import ru.siriusbiotech.app.data.Person
 import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.data.initialsOf
+import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssBottomSheet
 import ru.siriusbiotech.app.design.MssBottomSheetItem
@@ -94,28 +96,32 @@ fun SpeakerScreen(state: AppState, name: String, personId: String? = null) {
     val shareAction = rememberShareAction()
     val uriHandler = LocalUriHandler.current
 
-    val person = remember(name, personId, state.people) {
-        personId?.let { id -> state.people.firstOrNull { it.id == id } }
-            ?: state.people.firstOrNull {
-                it.name.equals(name.trim(), ignoreCase = true) ||
-                    it.name.contains(name.trim(), ignoreCase = true) ||
-                    name.trim().contains(it.name, ignoreCase = true)
+    val cleanName = name.trim()
+    val person = remember(cleanName, personId, state.people) {
+        personId?.takeIf { it.isNotBlank() }?.let { id -> state.people.firstOrNull { it.id == id } }
+            ?: cleanName.takeIf { it.isNotBlank() }?.let { target ->
+                state.people.firstOrNull { speakerNamesMatch(it.name, target) }
             }
     }
-    val displayName = person?.name ?: name.ifBlank { if (ru) "Спикер" else "Speaker" }
+    val displayName = person?.name ?: cleanName.ifBlank { if (ru) "Спикер" else "Speaker" }
     val meId = state.profile?.id.orEmpty()
     val isSelf = person != null && meId.isNotBlank() && person.id == meId
     val canCommunicate = person != null && !isSelf
 
-    val sessions = remember(name, person, state.sessions) {
-        val keys = listOfNotNull(name.takeIf { it.isNotBlank() }, person?.name)
-        state.sessions.filter { session ->
-            session.speakers.any { speaker ->
-                keys.any { key ->
-                    speaker.equals(key, ignoreCase = true) || speaker.contains(key, ignoreCase = true)
+    val sessions = remember(cleanName, person?.name, state.sessions) {
+        val keys = listOfNotNull(
+            cleanName.takeIf { it.isNotBlank() },
+            person?.name?.trim()?.takeIf { it.isNotBlank() },
+        ).distinct()
+        if (keys.isEmpty()) {
+            emptyList()
+        } else {
+            state.sessions.filter { session ->
+                session.speakers.any { speaker ->
+                    keys.any { key -> speakerNamesMatch(speaker, key) }
                 }
-            }
-        }.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
+            }.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
+        }
     }
 
     val speakerMeetings = remember(person?.id, meId, state.meetings) {
@@ -131,7 +137,7 @@ fun SpeakerScreen(state: AppState, name: String, personId: String? = null) {
         }
     }
     val pendingMeetingsCount = remember(speakerMeetings, meId) {
-        speakerMeetings.count { it.isIncoming(meId) && it.status == "pending" }
+        speakerMeetings.count { it.isIncoming(meId) && it.status.equals("pending", ignoreCase = true) }
     }
 
     val scrollState = rememberScrollState()
@@ -149,6 +155,10 @@ fun SpeakerScreen(state: AppState, name: String, personId: String? = null) {
     var zoomAvatarUrl by remember { mutableStateOf<String?>(null) }
     var moreSheetOpen by remember { mutableStateOf(false) }
     var contactSheet by remember { mutableStateOf<SpeakerContactSheet?>(null) }
+
+    PlatformBackHandler(enabled = zoomAvatarUrl != null) {
+        zoomAvatarUrl = null
+    }
 
     Box(
         modifier = Modifier
@@ -629,7 +639,7 @@ private fun SpeakerInfoTabBody(
 
         // Group 2: About & Interests
         val bio = person?.bio.orEmpty().trim()
-        val interests = person?.interestList.orEmpty()
+        val interests = person?.localizedInterests(ru).orEmpty()
         if (bio.isNotBlank() || interests.isNotEmpty()) {
             AttendeeFieldGroupHeader(
                 icon = WireIcons.Info,
@@ -699,6 +709,7 @@ private fun SpeakerInfoTabBody(
             sessions.forEach { session ->
                 AttendeeSessionCard(
                     session = session,
+                    ru = ru,
                     onClick = { onOpenSession(session.id) },
                 )
             }
@@ -835,65 +846,6 @@ internal fun AttendeeContactFieldRow(
 }
 
 /**
- * Exact `res/layout/attendee_field_link_view.xml`:
- * - Clickable row, `52dp` start / `16dp` end alignment.
- * - Label: `14sp / 16sp Medium`, `#8F9DAD`.
- * - Value: `16dp` tinted platform/link icon + `8dp` gap + `16sp / 24sp Regular`, `#356AFF`.
- */
-@Composable
-internal fun AttendeeLinkFieldRow(
-    label: String,
-    value: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    icon: ImageVector = WireIcons.Link,
-) {
-    val displayUrl = remember(value) {
-        value.trim()
-            .removePrefix("https://")
-            .removePrefix("http://")
-            .removePrefix("www.")
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .mssMenuViewPress()
-            .clickable(onClick = onClick)
-            .padding(start = 52.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-    ) {
-        WireText(
-            text = label,
-            size = 14.sp,
-            lineHeight = 16.sp,
-            weight = FontWeight.Medium,
-            color = ProfileMssColors.Muted,
-            letterSpacing = 0.sp,
-        )
-        Spacer(Modifier.height(2.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = ProfileMssColors.Blue,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            WireText(
-                text = displayUrl,
-                size = 16.sp,
-                lineHeight = 24.sp,
-                weight = FontWeight.Normal,
-                color = ProfileMssColors.Blue,
-                letterSpacing = 0.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-/**
  * Exact `res/layout/attendee_session_view.xml` + `BulletListView.java`:
  * - Card background: `?attr/colorSurfaceContainerHigh` (`#F4F5F7`), `cornerRadius = 8dp`,
  *   `marginHorizontal = 16dp`, `marginVertical = 4dp`.
@@ -907,6 +859,7 @@ internal fun AttendeeSessionCard(
     session: SessionItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    ru: Boolean = true,
 ) {
     val cardShape = RoundedCornerShape(8.dp)
     val metaLine = remember(session.date, session.startTime, session.endTime, session.room) {
@@ -916,8 +869,12 @@ internal fun AttendeeSessionCard(
             session.room.takeIf { it.isNotBlank() },
         ).joinToString(" · ")
     }
-    val tags = remember(session.tags, session.category) {
-        session.tags.ifEmpty { listOfNotNull(session.category.takeIf { it.isNotBlank() }) }
+    val tags = remember(session.tags, session.category, ru) {
+        val rawTags = session.tags.ifEmpty { listOfNotNull(session.category.takeIf { it.isNotBlank() }) }
+        rawTags
+            .map { localizeTaxonomyTag(it, ru) }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase().replace('ё', 'е') }
     }
 
     Column(
@@ -1030,7 +987,7 @@ private fun SpeakerMeetingsTabBody(
             meetings.forEach { meeting ->
                 AttendeeMeetingStatusCard(
                     meeting = meeting,
-                    isIncomingPending = meeting.isIncoming(meId) && meeting.status == "pending",
+                    isIncomingPending = meeting.isIncoming(meId) && meeting.status.equals("pending", ignoreCase = true),
                     ru = ru,
                     onClick = { onOpenMeeting(meeting.id) },
                 )
@@ -1102,8 +1059,9 @@ private fun AttendeeMeetingStatusCard(
         return
     }
 
-    val isAccepted = meeting.status == "accepted"
-    val isPending = meeting.status == "pending"
+    val normalizedStatus = meeting.status.trim().lowercase()
+    val isAccepted = normalizedStatus == "accepted" || normalizedStatus == "confirmed"
+    val isPending = normalizedStatus == "pending"
     val bannerBg = when {
         isAccepted -> ProfileMssColors.Green
         isPending -> ProfileMssColors.Muted
@@ -1115,12 +1073,12 @@ private fun AttendeeMeetingStatusCard(
         isPending -> WireIcons.Hourglass
         else -> WireIcons.DeleteCircle
     }
-    val statusText = when (meeting.status) {
-        "accepted" -> if (ru) "Встреча согласована" else "Meeting scheduled"
+    val statusText = when (normalizedStatus) {
+        "accepted", "confirmed" -> if (ru) "Встреча согласована" else "Meeting scheduled"
         "pending" -> if (ru) "Встреча рассматривается" else "Awaiting confirmation"
         "declined" -> if (ru) "Встреча отклонена" else "Meeting declined"
-        "cancelled" -> if (ru) "Встреча отменена" else "Meeting cancelled"
-        else -> meeting.statusLabel
+        "cancelled", "canceled" -> if (ru) "Встреча отменена" else "Meeting cancelled"
+        else -> meeting.statusLabel(ru)
     }
 
     Column(
@@ -1219,4 +1177,78 @@ private fun MeetingDetailRow(
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+private fun normalizeSpeakerName(raw: String): String =
+    raw.trim().lowercase().replace('ё', 'е')
+
+private fun tokenizeSpeakerName(raw: String): List<String> {
+    val norm = normalizeSpeakerName(raw)
+    if (norm.isEmpty()) return emptyList()
+    val tokens = mutableListOf<String>()
+    val current = StringBuilder()
+    for (ch in norm) {
+        if (ch.isLetterOrDigit()) {
+            current.append(ch)
+        } else if (current.isNotEmpty()) {
+            tokens.add(current.toString())
+            current.clear()
+        }
+    }
+    if (current.isNotEmpty()) {
+        tokens.add(current.toString())
+    }
+    return tokens
+}
+
+/**
+ * Matches speaker names across ФИО / ИОФ / ФИ / ИФ orderings, `ё`/`е` variants, and initials
+ * (e.g. "Иванов Пётр Сергеевич" vs "Петр Иванов" vs "Иванов П. С."), while rejecting blank inputs.
+ */
+private fun speakerNamesMatch(a: String, b: String): Boolean {
+    val normA = normalizeSpeakerName(a)
+    val normB = normalizeSpeakerName(b)
+    if (normA.isEmpty() || normB.isEmpty()) return false
+    if (normA == normB) return true
+
+    val tokensA = tokenizeSpeakerName(normA)
+    val tokensB = tokenizeSpeakerName(normB)
+    if (tokensA.isEmpty() || tokensB.isEmpty()) return false
+
+    val (shorter, longer) = if (tokensA.size <= tokensB.size) tokensA to tokensB else tokensB to tokensA
+    if (shorter.size < 2) {
+        return longer.size == 1 && shorter.first() == longer.first()
+    }
+
+    val usedLonger = BooleanArray(longer.size)
+    var fullWordMatches = 0
+
+    // First pass: exact full-token matches (length >= 2)
+    val unmatchedShorter = mutableListOf<String>()
+    for (tok in shorter) {
+        if (tok.length >= 2) {
+            val matchIdx = longer.indices.firstOrNull { !usedLonger[it] && longer[it] == tok }
+            if (matchIdx != null) {
+                usedLonger[matchIdx] = true
+                fullWordMatches++
+            } else {
+                unmatchedShorter.add(tok)
+            }
+        } else {
+            unmatchedShorter.add(tok)
+        }
+    }
+    if (fullWordMatches == 0) return false
+
+    // Second pass: match single-character initials against unused longer tokens (or vice versa)
+    for (tok in unmatchedShorter) {
+        val matchIdx = if (tok.length == 1) {
+            longer.indices.firstOrNull { !usedLonger[it] && longer[it].startsWith(tok) }
+        } else {
+            longer.indices.firstOrNull { !usedLonger[it] && longer[it].length == 1 && tok.startsWith(longer[it]) }
+        }
+        if (matchIdx == null) return false
+        usedLonger[matchIdx] = true
+    }
+    return true
 }

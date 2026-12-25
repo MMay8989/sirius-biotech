@@ -123,13 +123,19 @@ fun ReportSheet(
     sent: Boolean,
     onDismiss: () -> Unit,
     onSend: (reason: String, comment: String) -> Unit,
+    ru: Boolean = true,
 ) {
-    var reason by remember { mutableStateOf("Спам") }
+    val reasons = remember(ru) {
+        if (ru) {
+            listOf("Спам", "Неприемлемое поведение", "Фейковый профиль", "Другое")
+        } else {
+            listOf("Spam", "Inappropriate behavior", "Fake profile", "Other")
+        }
+    }
+    var selectedReasonIndex by remember { mutableIntStateOf(0) }
+    val selectedReason = reasons.getOrElse(selectedReasonIndex) { reasons.first() }
     var comment by remember { mutableStateOf("") }
     var shakeKey by remember { mutableIntStateOf(0) }
-    val reasons = remember {
-        listOf("Спам", "Неприемлемое поведение", "Фейковый профиль", "Другое")
-    }
 
     LaunchedEffect(error) {
         if (!error.isNullOrBlank()) shakeKey += 1
@@ -138,7 +144,7 @@ fun ReportSheet(
     MssBottomSheet(
         visible = true,
         onDismiss = { if (!busy) onDismiss() },
-        title = if (sent) null else "Пожаловаться",
+        title = if (sent) null else (if (ru) "Пожаловаться" else "Report"),
         showCloseButton = !sent,
     ) {
         AnimatedContent(
@@ -164,7 +170,7 @@ fun ReportSheet(
                     )
                     Spacer(Modifier.height(16.dp))
                     WireText(
-                        text = "Жалоба отправлена",
+                        text = if (ru) "Жалоба отправлена" else "Report submitted",
                         size = 20.sp,
                         lineHeight = 26.sp,
                         weight = FontWeight.Medium,
@@ -174,7 +180,11 @@ fun ReportSheet(
                     )
                     Spacer(Modifier.height(8.dp))
                     WireText(
-                        text = "Спасибо за сотрудничество! Ваше обращение будет рассмотрено в ближайшее время.",
+                        text = if (ru) {
+                            "Спасибо за сотрудничество! Ваше обращение будет рассмотрено в ближайшее время."
+                        } else {
+                            "Thank you! Your report will be reviewed shortly."
+                        },
                         size = 14.sp,
                         lineHeight = 20.sp,
                         color = SiriusColors.Muted,
@@ -183,7 +193,7 @@ fun ReportSheet(
                     )
                     Spacer(Modifier.height(24.dp))
                     SiriusButton(
-                        text = "Готово",
+                        text = if (ru) "Готово" else "Done",
                         onClick = onDismiss,
                         height = 48.dp,
                     )
@@ -238,7 +248,7 @@ fun ReportSheet(
 
                     Spacer(Modifier.height(12.dp))
                     WireText(
-                        text = "Причина",
+                        text = if (ru) "Причина" else "Reason",
                         size = 12.sp,
                         lineHeight = 16.sp,
                         weight = FontWeight.Medium,
@@ -250,11 +260,11 @@ fun ReportSheet(
 
                     // Exact MSS `bottom_sheet_item_view.xml` selectable checklist rows with `q.z` 20dp radio indicator
                     reasons.forEachIndexed { index, item ->
-                        val selected = reason == item
+                        val selected = selectedReasonIndex == index
                         ReportReasonRow(
                             label = item,
                             selected = selected,
-                            onClick = { reason = item },
+                            onClick = { selectedReasonIndex = index },
                         )
                         if (index < reasons.lastIndex) {
                             MssDivider(startIndent = 16.dp, endIndent = 16.dp)
@@ -264,10 +274,10 @@ fun ReportSheet(
                     Spacer(Modifier.height(12.dp))
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         SiriusTextField(
-                            label = "Комментарий",
+                            label = if (ru) "Комментарий" else "Comment",
                             value = comment,
                             onValueChange = { comment = it.take(1000) },
-                            placeholder = "Что произошло (необязательно)",
+                            placeholder = if (ru) "Что произошло (необязательно)" else "What happened (optional)",
                             singleLine = false,
                         )
                     }
@@ -296,7 +306,7 @@ fun ReportSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SiriusButton(
-                            text = "Отмена",
+                            text = if (ru) "Отмена" else "Cancel",
                             onClick = onDismiss,
                             kind = SiriusButtonKind.Secondary,
                             enabled = !busy,
@@ -304,8 +314,8 @@ fun ReportSheet(
                             height = 48.dp,
                         )
                         SiriusButton(
-                            text = "Отправить",
-                            onClick = { onSend(reason, comment) },
+                            text = if (ru) "Отправить" else "Send",
+                            onClick = { onSend(selectedReason, comment) },
                             kind = SiriusButtonKind.Primary,
                             enabled = !busy,
                             loading = busy,
@@ -388,12 +398,13 @@ fun BlockUserDialog(
     person: Person,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    ru: Boolean = true,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             WireText(
-                text = "Заблокировать пользователя?",
+                text = if (ru) "Заблокировать пользователя?" else "Block user?",
                 size = 20.sp,
                 lineHeight = 26.sp,
                 weight = FontWeight.Medium,
@@ -403,7 +414,11 @@ fun BlockUserDialog(
         },
         text = {
             WireText(
-                text = "${person.name} не сможет писать вам и отправлять заявки. Диалог и заявки будут скрыты.",
+                text = if (ru) {
+                    "${person.name} не сможет писать вам и отправлять заявки. Диалог и заявки будут скрыты."
+                } else {
+                    "${person.name} won't be able to message you or send meeting requests. Your chat and requests will be hidden."
+                },
                 size = 14.sp,
                 lineHeight = 20.sp,
                 color = SiriusColors.Ink,
@@ -411,10 +426,10 @@ fun BlockUserDialog(
             )
         },
         confirmButton = {
-            DialogActionButton("Заблокировать", SiriusColors.Danger, onConfirm)
+            DialogActionButton(if (ru) "Заблокировать" else "Block", SiriusColors.Danger, onConfirm)
         },
         dismissButton = {
-            DialogActionButton("Отмена", SiriusColors.Accent, onDismiss)
+            DialogActionButton(if (ru) "Отмена" else "Cancel", SiriusColors.Accent, onDismiss)
         },
         containerColor = SiriusColors.Surface,
         shape = MssShapes.InfoDialog,
@@ -429,6 +444,7 @@ fun BlockUserDialog(
 fun BlockedUserRow(
     person: Person,
     onUnblock: () -> Unit,
+    ru: Boolean = true,
 ) {
     Row(
         modifier = Modifier
@@ -470,7 +486,7 @@ fun BlockedUserRow(
         }
         Spacer(Modifier.width(8.dp))
         WireText(
-            text = "Разблокировать",
+            text = if (ru) "Разблокировать" else "Unblock",
             size = 14.sp,
             lineHeight = 20.sp,
             weight = FontWeight.Medium,

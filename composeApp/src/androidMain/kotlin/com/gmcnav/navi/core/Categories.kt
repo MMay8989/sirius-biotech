@@ -41,13 +41,15 @@ object Categories {
             "^лестница$", "^чердак", "помещение без номера", "^проход$", "шкафчик",
         ).joinToString("|"),
     )
+    private val STAND = Regex("^стенд\\b|выставочн[а-я]*\\s+стенд")
     private val WC = Regex("сан\\.?\\s*уз(ел|лы)|санузел|уборн|туалет|${B}с/у")
     private val PRIVATE_WC = Regex("^(сан\\.?\\s*узел|санузел)\\s*\\d{3}[а-я]?$")
     private val FOOD = Regex("обеденн|ресторан|кафе|буфет|${B}столовая$E|кофейн|кофе-брейк|фудкорт|${B}бар$E|${B}питани")
     private val HALL = Regex("${B}зал(а|ы)?$E|конференц|коференц|аудитори|амфитеатр|лекционн|пленарн|учебный класс|библиотек|комната спикер")
-    private val NOT_HALL = Regex("^(зона|холл|коридор|рекреац|помещение|склад|офис)")
+    private val NOT_HALL = Regex("^(зона|холл|коридор|рекреац|помещение|склад|офис)|${B}фойе$E")
     private val MEET = Regex("переговорн|партнеринг|партнерств|консультац|постерн")
     private val ENTRANCE = Regex("^вход\\b|кпп|регистрац")
+    private val ESCALATOR = Regex("^эскалатор\\b")
     private val SERVICE_AREA = Regex("гардероб|инфо|фотозон|укрыт")
     private val LAB = Regex("лаборатор|мастерск|студи")
     private val KITCHEN = Regex("${B}кухн")
@@ -64,12 +66,14 @@ object Categories {
         val s = n(name)
         if (s.isEmpty() || isService(s, residential)) return ""
         return when {
+            STAND.containsMatchIn(s) -> "stand"
             WC.containsMatchIn(s) -> if (PRIVATE_WC.matches(s)) "" else "wc"
             ENTRANCE.containsMatchIn(s) -> "entrance"
+            ESCALATOR.containsMatchIn(s) -> "escalator"
             FOOD.containsMatchIn(s) -> "food"
+            SERVICE_AREA.containsMatchIn(s) -> "home"
             MEET.containsMatchIn(s) -> "meet"
             HALL.containsMatchIn(s) && !NOT_HALL.containsMatchIn(s) -> "hall"
-            SERVICE_AREA.containsMatchIn(s) -> "home"
             LAB.containsMatchIn(s) -> "lab"
             else -> ""
         }

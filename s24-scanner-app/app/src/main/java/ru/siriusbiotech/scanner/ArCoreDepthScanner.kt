@@ -16,15 +16,20 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.NotYetAvailableException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedWriter
@@ -92,6 +97,12 @@ private data class PendingKeyframeWrite(
     val trackingState: String,
 )
 
+private sealed interface EncodeCommand {
+    data class Keyframe(val payload: PendingKeyframeWrite) : EncodeCommand
+    data class Planes(val sessionDir: File, val jsonLine: String) : EncodeCommand
+    data class Flush(val ack: CompletableDeferred<Unit>) : EncodeCommand
+}
+
 /**
  * Core ARCore 6DoF + 16-bit Metric Raw Depth Scanner for Samsung Galaxy S24 Ultra (`SM-S928B`).
  *
@@ -129,6 +140,7 @@ class ArCoreDepthScanner(
     private val bgRenderer = ArBackgroundRenderer()
 
     @Volatile private var glSurfaceReady = false
+    @Volatile private var textureBound = false
     @Volatile private var viewportW = 1
     @Volatile private var viewportH = 1
     @Volatile private var viewportDirty = false
@@ -146,6 +158,7 @@ class ArCoreDepthScanner(
     private val depthKeyframeCounter = AtomicInteger(0)
     private val blurRejectCounter = AtomicInteger(0)
     private val pendingWriteCounter = AtomicInteger(0)
+    private val inFlightGlCapture = AtomicInteger(0)
 
     @Volatile private var lastKeyframePose: Pose6DoF? = null
     @Volatile private var lastCurrentArPose: Pose6DoF? = null
@@ -159,20 +172,38 @@ class ArCoreDepthScanner(
     private val rawArTrajectory = ArrayList<Pose6DoF>()
 
     private val encodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writeChannel = Channel<PendingKeyframeWrite>(capacity = 12)
+    private val writeChannel = Channel<EncodeCommand>(capacity = 16)
+    private val encodeWorkerJob: Job
 
     private val _liveState = MutableStateFlow(ArScannerLiveState())
     val liveState: StateFlow<ArScannerLiveState> = _liveState.asStateFlow()
 
     init {
-        encodeScope.launch {
-            for (job in writeChannel) {
-                try {
-                    persistKeyframeOnIo(job)
-                } catch (t: Throwable) {
-                    Log.e(TAG, "Failed writing keyframe ${job.index}", t)
-                } finally {
-                    pendingWriteCounter.decrementAndGet()
+        encodeWorkerJob = encodeScope.launch {
+            for (cmd in writeChannel) {
+                when (cmd) {
+                    is EncodeCommand.Keyframe -> {
+                        try {
+                            persistKeyframeOnIo(cmd.payload)
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Failed writing keyframe ${cmd.payload.index}", t)
+                        } finally {
+                            pendingWriteCounter.decrementAndGet()
+                        }
+                    }
+                    is EncodeCommand.Planes -> {
+                        runCatching {
+                            BufferedWriter(FileWriter(File(cmd.sessionDir, "planes.jsonl"), true)).use { bw ->
+                                bw.write(cmd.jsonLine)
+                                bw.newLine()
+                            }
+                        }.onFailure { t ->
+                            Log.e(TAG, "Failed writing planes.jsonl", t)
+                        }
+                    }
+                    is EncodeCommand.Flush -> {
+                        cmd.ack.complete(Unit)
+                    }
                 }
             }
         }
@@ -194,6 +225,8 @@ class ArCoreDepthScanner(
                 val s = Session(context)
                 configureSessionLocked(s)
                 session = s
+                textureBound = false
+                viewportDirty = true
             }
             session?.resume()
             _liveState.value = _liveState.value.copy(arReady = true, arError = null)
@@ -311,9 +344,42 @@ class ArCoreDepthScanner(
         )
     }
 
+    /**
+     * Deterministically waits for any in-flight GL frame capture to enqueue and for all queued
+     * JPEG / 16-bit Depth PNG / 8-bit Confidence PNG / planes writes to finish persisting to disk.
+     */
+    suspend fun awaitFlush() {
+        withTimeoutOrNull(2_000L) {
+            while (inFlightGlCapture.get() > 0) {
+                delay(5L)
+            }
+        }
+        if (!encodeWorkerJob.isActive) return
+        val ack = CompletableDeferred<Unit>()
+        val handle = encodeWorkerJob.invokeOnCompletion { ack.complete(Unit) }
+        try {
+            try {
+                writeChannel.send(EncodeCommand.Flush(ack))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return
+            }
+            ack.await()
+        } finally {
+            handle.dispose()
+        }
+        _liveState.value = _liveState.value.copy(
+            pendingEncodeCount = pendingWriteCounter.get(),
+            keyframeCount = keyframeCounter.get(),
+            depthKeyframeCount = depthKeyframeCounter.get(),
+        )
+    }
+
     fun destroy() {
         capturing.set(false)
         synchronized(sessionLock) {
+            textureBound = false
             runCatching { session?.pause() }
             runCatching { session?.close() }
             session = null
@@ -370,7 +436,12 @@ class ArCoreDepthScanner(
         bgRenderer.createOnGlThread()
         glSurfaceReady = true
         synchronized(sessionLock) {
-            session?.setCameraTextureName(bgRenderer.cameraTextureId)
+            textureBound = false
+            val s = session
+            if (s != null && bgRenderer.cameraTextureId >= 0) {
+                s.setCameraTextureName(bgRenderer.cameraTextureId)
+                textureBound = true
+            }
         }
     }
 
@@ -392,8 +463,9 @@ class ArCoreDepthScanner(
                 s.setDisplayGeometry(rot, viewportW, viewportH)
                 viewportDirty = false
             }
-            if (bgRenderer.cameraTextureId >= 0) {
+            if (!textureBound && bgRenderer.cameraTextureId >= 0) {
                 s.setCameraTextureName(bgRenderer.cameraTextureId)
+                textureBound = true
             }
             try {
                 s.update()
@@ -460,8 +532,15 @@ class ArCoreDepthScanner(
 
             // 3. Evaluate blur-gated adaptive keyframe trigger
             if (capturing.get()) {
-                maybeCaptureKeyframe(frame, arPose, gyroNorm, align)
-                maybeLogPlanes(frame.timestamp)
+                inFlightGlCapture.incrementAndGet()
+                try {
+                    if (capturing.get()) {
+                        maybeCaptureKeyframe(frame, arPose, gyroNorm, align)
+                        maybeLogPlanes(frame.timestamp)
+                    }
+                } finally {
+                    inFlightGlCapture.decrementAndGet()
+                }
             }
 
             // 4. Throttled HUD state emission (~8 Hz)
@@ -647,7 +726,7 @@ class ArCoreDepthScanner(
             trackingState = frame.camera.trackingState.name,
         )
         pendingWriteCounter.incrementAndGet()
-        if (!writeChannel.trySend(job).isSuccess) {
+        if (!writeChannel.trySend(EncodeCommand.Keyframe(job)).isSuccess) {
             pendingWriteCounter.decrementAndGet()
         }
     }
@@ -729,14 +808,7 @@ class ArCoreDepthScanner(
             })
         }.toString()
 
-        encodeScope.launch {
-            runCatching {
-                BufferedWriter(FileWriter(File(dir, "planes.jsonl"), true)).use { bw ->
-                    bw.write(snapshotJson)
-                    bw.newLine()
-                }
-            }
-        }
+        writeChannel.trySend(EncodeCommand.Planes(dir, snapshotJson))
     }
 
     /** Paints a 3.5 m wide camera-frustum footprint across the Floor-2 coverage grid (0.75 m cells). */

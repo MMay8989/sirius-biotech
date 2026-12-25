@@ -188,7 +188,7 @@ fun initialSummitDay(dates: List<String>, todayMoscowIso: String): String {
 
 fun meetingTargetMillis(startsAt: String): Long? =
     parseIsoToEpochMillis(startsAt)
-        ?: parseMoscowDateTimeMillis(startsAt.take(10), startsAt.substringAfter('T', "").take(5))
+        ?: parseMoscowDateTimeMillis(isoMoscowDate(startsAt), isoMoscowClock(startsAt))
 
 const val SUMMIT_DATE_FIRST = "2027-05-20"
 const val SUMMIT_DATE_LAST = "2027-05-22"
@@ -206,7 +206,7 @@ fun meetingSlotIso(date: String, startClock: String): String = "${date.take(10)}
 
 private fun isoMillis(iso: String): Long? =
     parseIsoToEpochMillis(iso) ?: runCatching {
-        parseMoscowDateTimeMillis(iso.take(10), iso.substringAfter('T', "").take(5))
+        parseMoscowDateTimeMillis(isoMoscowDate(iso), isoMoscowClock(iso))
     }.getOrNull()
 
 fun slotIsBusy(date: String, slotRange: String, options: MeetingOptions?): Boolean {
@@ -227,13 +227,14 @@ private fun intervalCovers(interval: MeetingInterval, slotStart: Long, slotEnd: 
 }
 
 fun slotAllowedByAvailability(date: String, slotRange: String, options: MeetingOptions?): Boolean {
+    if (options == null) return true
+    if (options.selfUnavailableAll || options.peerUnavailableAll) return false
     val startClock = slotRange.substringBefore('–')
     val slotStart = parseMoscowDateTimeMillis(date, startClock) ?: return true
     val slotEnd = slotStart + 30 * 60_000L
     val check = { intervals: List<MeetingInterval> ->
         intervals.isEmpty() || intervals.any { intervalCovers(it, slotStart, slotEnd) }
     }
-    if (options == null) return true
     return check(options.selfAvailability) && check(options.peerAvailability)
 }
 

@@ -92,6 +92,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.siriusbiotech.app.AppFontFamily
+import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.currentMoscowClock
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.data.AppState
@@ -99,6 +100,8 @@ import ru.siriusbiotech.app.data.MapVenueData
 import ru.siriusbiotech.app.data.MapZone
 import ru.siriusbiotech.app.data.Person
 import ru.siriusbiotech.app.data.PollItem
+import ru.siriusbiotech.app.data.SESSION_QA_MAX_LENGTH
+import ru.siriusbiotech.app.data.SESSION_RATING_COMMENT_MAX_LENGTH
 import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.SessionQaItem
 import ru.siriusbiotech.app.data.SessionRatingSummary
@@ -231,14 +234,48 @@ private data class PersonalScheduleGroup(
 // `favorite_schedule_view.xml`, `search_schedule_view.xml`)
 // ---------------------------------------------------------------------------
 
+private data class ScheduleTopicOption(
+    val key: String,
+    val rawTag: String,
+    val label: String,
+)
+
+private const val SCHEDULE_TOPICS_DELIMITER = "\u001F"
+
+private fun canonicalTopicKey(raw: String): String =
+    localizeScheduleTag(raw, ru = true).trim().lowercase().replace('ё', 'е')
+
+private fun decodeSelectedTopics(encoded: String?): List<String> {
+    if (encoded.isNullOrBlank()) return emptyList()
+    return encoded.split(SCHEDULE_TOPICS_DELIMITER)
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinctBy { canonicalTopicKey(it) }
+}
+
+private fun encodeSelectedTopics(topics: Collection<String>): String? {
+    val clean = topics
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinctBy { canonicalTopicKey(it) }
+    return if (clean.isEmpty()) null else clean.joinToString(SCHEDULE_TOPICS_DELIMITER)
+}
+
 @Composable
 fun ScheduleScreen(
     state: AppState,
     favoritesOnly: Boolean = false,
 ) {
     val ru = state.lang != "en"
-    val today = currentMoscowDate()
-    val nowClock = currentMoscowClock()
+    var today by remember { mutableStateOf(currentMoscowDate()) }
+    var nowClock by remember { mutableStateOf(currentMoscowClock()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            today = currentMoscowDate()
+            nowClock = currentMoscowClock()
+        }
+    }
     val dates = remember(state.sessions) { summitDayDates(state.sessions) }
     val defaultDate = remember(dates, today) { initialSummitDay(dates, today) }
     val selectedDate = state.scheduleDate.takeIf { it.isNotBlank() && it in dates } ?: defaultDate
@@ -253,19 +290,20 @@ fun ScheduleScreen(
     var searchMode by remember { mutableStateOf(state.scheduleProgramQuery.isNotBlank()) }
     var tagsModalOpen by remember { mutableStateOf(false) }
 
-    // Multi-tag filter synchronized with state.scheduleProgramCategory
-    var selectedTopics by remember {
-        mutableStateOf(setOfNotNull(state.scheduleProgramCategory?.takeIf { it.isNotBlank() }))
-    }
-    var lastExternalCategory by remember { mutableStateOf(state.scheduleProgramCategory) }
-    LaunchedEffect(state.scheduleProgramCategory) {
-        if (state.scheduleProgramCategory != lastExternalCategory) {
-            lastExternalCategory = state.scheduleProgramCategory
-            selectedTopics = setOfNotNull(state.scheduleProgramCategory?.takeIf { it.isNotBlank() })
-        }
+    PlatformBackHandler(enabled = searchMode) {
+        state.scheduleProgramQuery = ""
+        searchMode = false
     }
 
-    // All halls (`location_item_view.xml` strip) and all topics (`tags_selection_view.xml`)
+    // Multi-tag filter persisted in state.scheduleProgramCategory so navigating into SessionDetail & back never resets it
+    val selectedRawTopics = remember(state.scheduleProgramCategory) {
+        decodeSelectedTopics(state.scheduleProgramCategory)
+    }
+    val selectedTopicKeys = remember(selectedRawTopics) {
+        selectedRawTopics.map { canonicalTopicKey(it) }.toSet()
+    }
+
+    // All halls (`location_item_view.xml` strip) and all canonical deduplicated topics (`tags_selection_view.xml`)
     val rooms = remember(state.sessions) {
         state.sessions
             .map { MapVenueData.zoneForRoom(it.room, it.kind, it.category) }
@@ -273,12 +311,20 @@ fun ScheduleScreen(
             .sortedWith(compareBy<MapZone>({ it.number ?: 999 }, { it.name }))
             .map { it.name }
     }
-    val allTopics = remember(state.sessions) {
+    val allTopics = remember(state.sessions, ru) {
         state.sessions
             .flatMap { s -> s.tags.ifEmpty { listOfNotNull(s.category.takeIf { it.isNotBlank() }) } }
             .map { it.trim() }
             .filter { it.isNotBlank() }
-            .distinct()
+            .map { raw ->
+                ScheduleTopicOption(
+                    key = canonicalTopicKey(raw),
+                    rawTag = raw,
+                    label = localizeScheduleTag(raw, ru),
+                )
+            }
+            .filter { it.key.isNotBlank() && it.label.isNotBlank() }
+            .distinctBy { it.key }
     }
     val peopleByName = remember(state.people) {
         state.people.associateBy { it.name.trim().lowercase() }
@@ -289,7 +335,7 @@ fun ScheduleScreen(
     val searchListState = rememberLazyListState()
 
     // Scroll back to top on day or hall selection change (matches MSS e0.java)
-    LaunchedEffect(selectedDate, state.scheduleProgramRoom, selectedTopics) {
+    LaunchedEffect(selectedDate, state.scheduleProgramRoom, selectedTopicKeys) {
         if (regularListState.firstVisibleItemIndex > 0 || regularListState.firstVisibleItemScrollOffset > 0) {
             regularListState.scrollToItem(0)
         }
@@ -360,7 +406,9 @@ fun ScheduleScreen(
                         dates = dates,
                         selectedDate = selectedDate,
                         rooms = rooms,
-                        selectedTopics = selectedTopics,
+                        allTopics = allTopics,
+                        selectedTopicKeys = selectedTopicKeys,
+                        selectedRawTopics = selectedRawTopics,
                         peopleByName = peopleByName,
                         listState = regularListState,
                         today = today,
@@ -371,8 +419,6 @@ fun ScheduleScreen(
                         onResetFilters = {
                             state.scheduleProgramRoom = null
                             state.scheduleProgramCategory = null
-                            lastExternalCategory = null
-                            selectedTopics = emptySet()
                         },
                     )
                 }
@@ -384,15 +430,14 @@ fun ScheduleScreen(
     if (tagsModalOpen) {
         MssTagsSelectionModal(
             topics = allTopics,
-            selectedTopics = selectedTopics,
+            selectedTopicKeys = selectedTopicKeys,
             ru = ru,
-            onApply = { picked ->
-                selectedTopics = picked
-                val singleCat = picked.singleOrNull()?.takeIf { t ->
-                    state.sessions.any { it.category == t }
+            onApply = { pickedKeys ->
+                val resolvedTags = pickedKeys.mapNotNull { key ->
+                    allTopics.firstOrNull { it.key == key }?.rawTag
+                        ?: selectedRawTopics.firstOrNull { canonicalTopicKey(it) == key }
                 }
-                lastExternalCategory = singleCat
-                state.scheduleProgramCategory = singleCat
+                state.scheduleProgramCategory = encodeSelectedTopics(resolvedTags)
                 tagsModalOpen = false
             },
             onDismiss = { tagsModalOpen = false },
@@ -625,7 +670,9 @@ private fun RegularScheduleTab(
     dates: List<String>,
     selectedDate: String,
     rooms: List<String>,
-    selectedTopics: Set<String>,
+    allTopics: List<ScheduleTopicOption>,
+    selectedTopicKeys: Set<String>,
+    selectedRawTopics: List<String>,
     peopleByName: Map<String, Person>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     today: String,
@@ -643,41 +690,47 @@ private fun RegularScheduleTab(
         state.sessions,
         selectedDate,
         state.scheduleProgramRoom,
-        selectedTopics,
+        selectedTopicKeys,
     ) {
         val roomFilter = state.scheduleProgramRoom
         state.sessions
             .filter { it.date == selectedDate }
             .filter { roomFilter == null || MapVenueData.zoneForRoom(it.room, it.kind, it.category).name == roomFilter }
             .filter { session ->
-                if (selectedTopics.isEmpty()) true
+                if (selectedTopicKeys.isEmpty()) true
                 else {
-                    val sessionTopics = session.tags.ifEmpty {
-                        listOfNotNull(session.category.takeIf { it.isNotBlank() })
+                    val sessionTopics = buildList {
+                        addAll(session.tags)
+                        if (session.category.isNotBlank()) add(session.category)
                     }
-                    sessionTopics.any { it in selectedTopics } || session.category in selectedTopics
+                    sessionTopics.any { canonicalTopicKey(it) in selectedTopicKeys }
                 }
             }
             .sortedWith(compareBy<SessionItem> { clockMinutes(it.startTime) ?: Int.MAX_VALUE }.thenBy { it.title })
     }
 
-    val hasActiveFilter = state.scheduleProgramRoom != null || selectedTopics.isNotEmpty()
+    val hasActiveFilter = state.scheduleProgramRoom != null || selectedTopicKeys.isNotEmpty()
     val scrolled by remember { derivedStateOf { listState.canScrollBackward } }
 
-    // Exact MSS `regular_schedule_view.xml` + `b.v(view)`: 300ms slide-up + fade-in reveal once loaded
+    // Exact MSS `regular_schedule_view.xml` + `b.v(view)`: 300ms slide-up + fade-in reveal once loaded.
+    // P2-34: Set `hasRevealedList = true` only AFTER `animateTo(1f)` finishes so a cancelled reveal never freezes at alpha < 1f.
     val listRevealProgress = remember { Animatable(0f) }
     var hasRevealedList by remember { mutableStateOf(false) }
     LaunchedEffect(isLoading, filteredSessions.isNotEmpty()) {
-        if (!isLoading && filteredSessions.isNotEmpty() && !hasRevealedList) {
-            hasRevealedList = true
-            listRevealProgress.snapTo(0f)
-            listRevealProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = MssMotion.CrossfadeMs,
-                    easing = MssMotion.Decelerate,
-                ),
-            )
+        if (!isLoading && filteredSessions.isNotEmpty()) {
+            if (!hasRevealedList) {
+                listRevealProgress.snapTo(0f)
+                listRevealProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = MssMotion.CrossfadeMs,
+                        easing = MssMotion.Decelerate,
+                    ),
+                )
+                hasRevealedList = true
+            } else if (listRevealProgress.value < 1f) {
+                listRevealProgress.snapTo(1f)
+            }
         }
     }
     val chromeAlpha by animateFloatAsState(
@@ -832,7 +885,9 @@ private fun RegularScheduleTab(
                     .padding(16.dp),
             ) {
                 MssScheduleFilterFab(
-                    selectedTopics = selectedTopics,
+                    allTopics = allTopics,
+                    selectedTopicKeys = selectedTopicKeys,
+                    selectedRawTopics = selectedRawTopics,
                     ru = ru,
                     onClick = onOpenTagFilter,
                 )
@@ -1476,14 +1531,21 @@ private fun MssScheduleDayItem(
 
 @Composable
 private fun MssScheduleFilterFab(
-    selectedTopics: Set<String>,
+    allTopics: List<ScheduleTopicOption>,
+    selectedTopicKeys: Set<String>,
+    selectedRawTopics: List<String>,
     ru: Boolean,
     onClick: () -> Unit,
 ) {
-    val label = when (selectedTopics.size) {
+    val label = when (selectedTopicKeys.size) {
         0 -> ""
-        1 -> localizeScheduleTag(selectedTopics.first(), ru)
-        else -> if (ru) "Темы (${selectedTopics.size})" else "Topics (${selectedTopics.size})"
+        1 -> {
+            val onlyKey = selectedTopicKeys.first()
+            allTopics.firstOrNull { it.key == onlyKey }?.label
+                ?: selectedRawTopics.firstOrNull()?.let { localizeScheduleTag(it, ru) }
+                ?: ""
+        }
+        else -> if (ru) "Темы (${selectedTopicKeys.size})" else "Topics (${selectedTopicKeys.size})"
     }
     val extended = label.isNotEmpty()
     val fabShape = RoundedCornerShape(16.dp)
@@ -1537,13 +1599,13 @@ private fun MssScheduleFilterFab(
 
 @Composable
 private fun MssTagsSelectionModal(
-    topics: List<String>,
-    selectedTopics: Set<String>,
+    topics: List<ScheduleTopicOption>,
+    selectedTopicKeys: Set<String>,
     ru: Boolean,
     onApply: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var draft by remember(selectedTopics) { mutableStateOf(selectedTopics) }
+    var draft by remember(selectedTopicKeys) { mutableStateOf(selectedTopicKeys) }
 
     MssBottomSheet(
         visible = true,
@@ -1603,13 +1665,13 @@ private fun MssTagsSelectionModal(
         } else {
             // Exact `tag_selection_item_view.xml` rows
             topics.forEachIndexed { index, topic ->
-                val checked = topic in draft
+                val checked = topic.key in draft
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .mssMenuViewPress()
                         .clickable {
-                            draft = if (checked) draft - topic else draft + topic
+                            draft = if (checked) draft - topic.key else draft + topic.key
                         }
                         .padding(start = 14.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1618,11 +1680,11 @@ private fun MssTagsSelectionModal(
                         modifier = Modifier
                             .size(12.dp)
                             .clip(CircleShape)
-                            .background(MssScheduleSpec.tagColor(topic)),
+                            .background(MssScheduleSpec.tagColor(topic.key)),
                     )
                     Spacer(Modifier.width(16.dp))
                     WireText(
-                        text = localizeScheduleTag(topic, ru),
+                        text = topic.label,
                         size = 16.sp,
                         lineHeight = 20.sp,
                         weight = FontWeight.Normal,
@@ -1668,7 +1730,7 @@ private fun MssTagsSelectionModal(
             SiriusButton(
                 text = btnLabel,
                 onClick = { onApply(draft) },
-                enabled = draft.isNotEmpty() || selectedTopics.isNotEmpty(),
+                enabled = draft.isNotEmpty() || selectedTopicKeys.isNotEmpty(),
                 kind = SiriusButtonKind.Primary,
                 height = 48.dp,
             )
@@ -1928,6 +1990,7 @@ private fun MssRegularReportCard(
 ) {
     val tags = remember(session.tags, session.category) {
         session.tags.ifEmpty { listOfNotNull(session.category.takeIf { it.isNotBlank() }) }
+            .distinctBy { canonicalTopicKey(it) }
     }
     val conflictAction = if (conflictCount > 1) onOpenConflictPicker else null
     val hasConflictPill = conflictAction != null
@@ -2008,7 +2071,7 @@ private fun MssRegularReportCard(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(MssScheduleSpec.tagColor(tag)),
+                                        .background(MssScheduleSpec.tagColor(canonicalTopicKey(tag))),
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 WireText(
@@ -2463,63 +2526,72 @@ private fun MssSchedulePlaceholder(
     actionText: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
+    // P2-34: Inner verticalScroll with bounded BoxWithConstraints height enables pull-to-refresh on empty schedule.
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val upperHalf = maxHeight * 0.54f
+        val viewportHeight = maxHeight
+        val upperHalf = viewportHeight * 0.54f
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = upperHalf)
-                .padding(horizontal = 40.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Bottom,
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = SiriusColors.Ink.copy(alpha = 0.80f),
-                modifier = Modifier.size(iconSize),
-            )
-            Spacer(Modifier.height(12.dp))
-            if (!title.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = upperHalf)
+                    .padding(horizontal = 40.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = SiriusColors.Ink.copy(alpha = 0.80f),
+                    modifier = Modifier.size(iconSize),
+                )
+                Spacer(Modifier.height(12.dp))
+                if (!title.isNullOrBlank()) {
+                    WireText(
+                        text = title,
+                        size = 20.sp,
+                        lineHeight = 28.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 WireText(
-                    text = title,
-                    size = 20.sp,
-                    lineHeight = 28.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.Ink,
+                    text = message,
+                    size = 16.sp,
+                    lineHeight = 24.sp,
+                    weight = FontWeight.Normal,
+                    color = SiriusColors.Ink.copy(alpha = 0.72f),
                     letterSpacing = 0.sp,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(8.dp))
-            }
-            WireText(
-                text = message,
-                size = 16.sp,
-                lineHeight = 24.sp,
-                weight = FontWeight.Normal,
-                color = SiriusColors.Ink.copy(alpha = 0.72f),
-                letterSpacing = 0.sp,
-                textAlign = TextAlign.Center,
-            )
-            if (!actionText.isNullOrBlank() && onAction != null) {
-                Spacer(Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(MssShapes.Control)
-                        .mssMenuViewPress()
-                        .clickable(onClick = onAction)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    WireText(
-                        text = actionText,
-                        size = 14.sp,
-                        lineHeight = 20.sp,
-                        weight = FontWeight.Medium,
-                        color = SiriusColors.Accent,
-                        letterSpacing = 0.sp,
-                    )
+                if (!actionText.isNullOrBlank() && onAction != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(MssShapes.Control)
+                            .mssMenuViewPress()
+                            .clickable(onClick = onAction)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        WireText(
+                            text = actionText,
+                            size = 14.sp,
+                            lineHeight = 20.sp,
+                            weight = FontWeight.Medium,
+                            color = SiriusColors.Accent,
+                            letterSpacing = 0.sp,
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height((viewportHeight - upperHalf).coerceAtLeast(24.dp)))
         }
     }
 }
@@ -2533,8 +2605,15 @@ private fun MssSchedulePlaceholder(
 @Composable
 fun SessionDetailScreen(state: AppState, sessionId: String) {
     val ru = state.lang != "en"
-    val today = currentMoscowDate()
-    val nowClock = currentMoscowClock()
+    var today by remember { mutableStateOf(currentMoscowDate()) }
+    var nowClock by remember { mutableStateOf(currentMoscowClock()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            today = currentMoscowDate()
+            nowClock = currentMoscowClock()
+        }
+    }
     val session = state.sessions.firstOrNull { it.id == sessionId }
     val isEnrolled = session != null && (session.scheduled || sessionId in state.favoriteSessionIds)
     val shareAction = rememberShareAction()
@@ -2795,7 +2874,10 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                             SessionDetailTab.Polls -> MssTabItem(
                                 label = if (ru) "Опросы" else "Surveys",
                                 icon = WireIcons.Polls,
-                                badgeCount = sessionPolls.count { !it.isVoted },
+                                badgeCount = sessionPolls.count { p ->
+                                    val st = p.status.trim().lowercase()
+                                    !p.isVoted && st != "closed" && st != "pending"
+                                },
                             )
                             SessionDetailTab.Info -> MssTabItem(
                                 label = if (ru) "Инфо" else "Info",
@@ -2846,9 +2928,13 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                                 onPlotRoute = openRoute,
                                 onOpenRatingModal = { ratingModalOpen = true },
                                 onSelectTagFilter = { tag ->
-                                    state.scheduleProgramCategory = tag
-                                    state.scheduleTab = 1
-                                    state.handleBack()
+                                    state.scheduleProgramRoom = null
+                                    state.scheduleProgramQuery = ""
+                                    state.scheduleProgramCategory = encodeSelectedTopics(listOf(tag))
+                                    if (session.date.isNotBlank()) {
+                                        state.scheduleDate = session.date
+                                    }
+                                    state.openProgram()
                                 },
                             )
                         }
@@ -2856,11 +2942,11 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                             SessionQuestionsTabContent(
                                 sessionId = session.id,
                                 serverItems = qaItems,
-                                currentUserName = state.userName().ifBlank { if (ru) "Вы" else "You" },
+                                submitting = state.sessionQaSubmitting,
                                 listState = qaListState,
                                 ru = ru,
-                                onSubmitQuestion = { text, anonymous ->
-                                    state.postSessionQuestion(session.id, text, anonymous)
+                                onSubmitQuestion = { text, anonymous, onResult ->
+                                    state.postSessionQuestion(session.id, text, anonymous, onResult)
                                 },
                                 onToggleUpvote = { qaId ->
                                     state.upvoteSessionQuestion(session.id, qaId)
@@ -2891,9 +2977,10 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
         MssSessionRatingModal(
             sessionTitle = session.title,
             ratingSummary = ratingSummary,
+            submitting = state.sessionRatingSubmitting,
             ru = ru,
-            onSubmit = { stars, comment ->
-                state.rateSession(session.id, stars, comment)
+            onSubmit = { stars, comment, onResult ->
+                state.rateSession(session.id, stars, comment, onResult)
             },
             onDismiss = { ratingModalOpen = false },
         )
@@ -2937,6 +3024,7 @@ private fun SessionInfoTabContent(
     val showRatingBanner = classifySessionCardKind(session) == SessionCardKind.Report || ratingSummary?.isRated == true
     val tags = remember(session.tags, session.category) {
         session.tags.ifEmpty { listOfNotNull(session.category.takeIf { it.isNotBlank() }) }
+            .distinctBy { canonicalTopicKey(it) }
     }
 
     Column(
@@ -3064,7 +3152,7 @@ private fun SessionInfoTabContent(
                             modifier = Modifier
                                 .size(16.dp)
                                 .clip(CircleShape)
-                                .background(MssScheduleSpec.tagColor(tag)),
+                                .background(MssScheduleSpec.tagColor(canonicalTopicKey(tag))),
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -3387,15 +3475,16 @@ private fun MssSessionRatingBanner(
 private fun MssSessionRatingModal(
     sessionTitle: String,
     ratingSummary: SessionRatingSummary?,
+    submitting: Boolean,
     ru: Boolean,
-    onSubmit: (stars: Int, comment: String) -> Unit,
+    onSubmit: (stars: Int, comment: String, onResult: (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var selectedStars by remember(ratingSummary?.myStars) {
         mutableIntStateOf((ratingSummary?.myStars ?: 0).coerceIn(0, 5))
     }
     var comment by remember(ratingSummary?.myComment) {
-        mutableStateOf(ratingSummary?.myComment.orEmpty())
+        mutableStateOf(ratingSummary?.myComment.orEmpty().take(SESSION_RATING_COMMENT_MAX_LENGTH))
     }
     var completed by remember { mutableStateOf(false) }
 
@@ -3500,7 +3589,7 @@ private fun MssSessionRatingModal(
                     // Exact `RatingView` (`poll_question_rating.xml`): 5 × 40dp stars, dynamic 20dp gap, #FFD900 / #E9EBEF
                     MssInteractiveRatingBar(
                         rating = selectedStars,
-                        onRate = { selectedStars = it },
+                        onRate = { if (!submitting) selectedStars = it },
                     )
 
                     Spacer(Modifier.height(10.dp))
@@ -3518,20 +3607,25 @@ private fun MssSessionRatingModal(
 
                     Spacer(Modifier.height(20.dp))
 
-                    // Exact `poll_question_text.xml`: #F2F3F5, 8dp corners, 1.5dp outline on focus, 1500 char counter
+                    // Exact `poll_question_text.xml`: #F2F3F5, 8dp corners, 1.5dp outline on focus, 1000 char counter (P1-50)
                     MssPollCommentField(
                         value = comment,
-                        onValueChange = { comment = it.take(1500) },
+                        onValueChange = { if (!submitting) comment = it.take(SESSION_RATING_COMMENT_MAX_LENGTH) },
                         placeholder = if (ru) "Введите текст" else "Enter text",
+                        maxLength = SESSION_RATING_COMMENT_MAX_LENGTH,
                     )
 
                     Spacer(Modifier.height(16.dp))
                     SiriusButton(
                         text = if (ru) "Отправить" else "Submit",
-                        enabled = selectedStars in 1..5,
+                        enabled = selectedStars in 1..5 && !submitting,
+                        loading = submitting,
                         onClick = {
-                            onSubmit(selectedStars, comment.trim())
-                            completed = true
+                            onSubmit(selectedStars, comment.trim()) { success ->
+                                if (success) {
+                                    completed = true
+                                }
+                            }
                         },
                         kind = SiriusButtonKind.Primary,
                         height = 50.dp,
@@ -3622,6 +3716,7 @@ private fun MssPollCommentField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    maxLength: Int = SESSION_RATING_COMMENT_MAX_LENGTH,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -3634,7 +3729,7 @@ private fun MssPollCommentField(
     Column(modifier = Modifier.fillMaxWidth()) {
         BasicTextField(
             value = value,
-            onValueChange = onValueChange,
+            onValueChange = { onValueChange(it.take(maxLength)) },
             modifier = Modifier.fillMaxWidth(),
             textStyle = TextStyle(
                 fontFamily = AppFontFamily,
@@ -3677,7 +3772,7 @@ private fun MssPollCommentField(
         )
         Spacer(Modifier.height(4.dp))
         WireText(
-            text = "${value.length}/1500",
+            text = "${value.length}/$maxLength",
             size = 12.sp,
             lineHeight = 16.sp,
             color = SiriusColors.Muted,
@@ -3700,41 +3795,46 @@ private data class SessionQaRowModel(
     val upvotes: Int,
     val upvoted: Boolean,
     val answered: Boolean,
+    val answer: String,
+    val answeredBy: String,
 )
 
 @Composable
 private fun SessionQuestionsTabContent(
     sessionId: String,
     serverItems: List<SessionQaItem>,
-    currentUserName: String,
+    submitting: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState,
     ru: Boolean,
-    onSubmitQuestion: (text: String, anonymous: Boolean) -> Unit,
+    onSubmitQuestion: (text: String, anonymous: Boolean, onResult: (Boolean) -> Unit) -> Unit,
     onToggleUpvote: (questionId: String) -> Unit,
 ) {
-    val mapped = remember(serverItems, ru) {
-        serverItems.map { item ->
-            val resolvedAuthor = when {
-                item.anonymous -> if (ru) "Анонимный участник" else "Anonymous"
-                item.authorName.isNotBlank() -> item.authorName
-                else -> if (ru) "Участник" else "Attendee"
+    // P1-49: Render authoritatively from AppState.sessionQaMap without fabricating phantom local-q-* rows
+    // or mutating local shadow state that cannot roll back on error.
+    val ordered = remember(serverItems, ru) {
+        serverItems
+            .map { item ->
+                val resolvedAuthor = when {
+                    item.anonymous -> if (ru) "Анонимный участник" else "Anonymous"
+                    item.authorName.isNotBlank() -> item.authorName
+                    else -> if (ru) "Участник" else "Attendee"
+                }
+                SessionQaRowModel(
+                    id = item.id,
+                    author = resolvedAuthor,
+                    text = item.text,
+                    time = item.createdMoscowClock.ifBlank { if (ru) "Сегодня" else "Today" },
+                    upvotes = item.upvotes,
+                    upvoted = item.upvoted,
+                    answered = item.isAnswered,
+                    answer = item.answer.trim(),
+                    answeredBy = item.answeredBy.trim(),
+                )
             }
-            SessionQaRowModel(
-                id = item.id,
-                author = resolvedAuthor,
-                text = item.text,
-                time = item.createdAt.substringAfter('T', "").take(5).ifBlank { if (ru) "Сегодня" else "Today" },
-                upvotes = item.upvotes,
-                upvoted = item.upvoted,
-                answered = item.answer.isNotBlank() || item.status == "answered",
-            )
-        }
+            .sortedByDescending { it.upvotes }
     }
-    var questions by remember(sessionId, mapped) { mutableStateOf(mapped) }
     var draft by remember(sessionId) { mutableStateOf("") }
     var anonymous by remember(sessionId) { mutableStateOf(false) }
-
-    val ordered = remember(questions) { questions.sortedByDescending { it.upvotes } }
 
     Column(
         modifier = Modifier
@@ -3819,17 +3919,7 @@ private fun SessionQuestionsTabContent(
                                     .clip(MssShapes.Badge)
                                     .background(if (q.upvoted) SiriusColors.PrimaryContainer else SiriusColors.SurfaceContainerHigh)
                                     .mssMenuViewPress()
-                                    .clickable {
-                                        questions = questions.map { item ->
-                                            if (item.id != q.id) item
-                                            else if (item.upvoted) {
-                                                item.copy(upvoted = false, upvotes = (item.upvotes - 1).coerceAtLeast(0))
-                                            } else {
-                                                item.copy(upvoted = true, upvotes = item.upvotes + 1)
-                                            }
-                                        }
-                                        onToggleUpvote(q.id)
-                                    }
+                                    .clickable { onToggleUpvote(q.id) }
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -3859,6 +3949,38 @@ private fun SessionQuestionsTabContent(
                             color = SiriusColors.Ink,
                             letterSpacing = 0.sp,
                         )
+                        // P1-49: Render speaker/moderator answer text when available
+                        if (q.answer.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MssShapes.Badge)
+                                    .background(SiriusColors.OkBg)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                WireText(
+                                    text = if (q.answeredBy.isNotBlank()) {
+                                        if (ru) "Ответ · ${q.answeredBy}" else "Answer · ${q.answeredBy}"
+                                    } else {
+                                        if (ru) "Ответ спикера" else "Speaker answer"
+                                    },
+                                    size = 12.sp,
+                                    lineHeight = 16.sp,
+                                    weight = FontWeight.Medium,
+                                    color = SiriusColors.OkInk,
+                                    letterSpacing = 0.sp,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                WireText(
+                                    text = q.answer,
+                                    size = 14.sp,
+                                    lineHeight = 20.sp,
+                                    color = SiriusColors.Ink,
+                                    letterSpacing = 0.sp,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3881,7 +4003,7 @@ private fun SessionQuestionsTabContent(
                 Row(
                     modifier = Modifier
                         .clip(MssShapes.Badge)
-                        .clickable { anonymous = !anonymous }
+                        .clickable(enabled = !submitting) { anonymous = !anonymous }
                         .padding(vertical = 4.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -3911,6 +4033,16 @@ private fun SessionQuestionsTabContent(
                         letterSpacing = 0.sp,
                     )
                 }
+                Spacer(Modifier.weight(1f))
+                if (draft.isNotEmpty()) {
+                    WireText(
+                        text = "${draft.length}/$SESSION_QA_MAX_LENGTH",
+                        size = 11.sp,
+                        lineHeight = 14.sp,
+                        color = SiriusColors.Muted,
+                        letterSpacing = 0.sp,
+                    )
+                }
             }
             Row(
                 modifier = Modifier
@@ -3920,7 +4052,7 @@ private fun SessionQuestionsTabContent(
             ) {
                 BasicTextField(
                     value = draft,
-                    onValueChange = { draft = it.take(400) },
+                    onValueChange = { if (!submitting) draft = it.take(SESSION_QA_MAX_LENGTH) },
                     modifier = Modifier.weight(1f),
                     textStyle = TextStyle(
                         fontFamily = AppFontFamily,
@@ -3956,7 +4088,7 @@ private fun SessionQuestionsTabContent(
                     },
                 )
                 Spacer(Modifier.width(6.dp))
-                val canSend = draft.isNotBlank()
+                val canSend = draft.isNotBlank() && !submitting
                 Box(
                     modifier = Modifier
                         .size(42.dp)
@@ -3965,28 +4097,29 @@ private fun SessionQuestionsTabContent(
                         .clickable(enabled = canSend) {
                             val trimmed = draft.trim()
                             if (trimmed.isNotEmpty()) {
-                                val localItem = SessionQaRowModel(
-                                    id = "local-q-${questions.size + 1}-${trimmed.hashCode()}",
-                                    author = if (anonymous) (if (ru) "Анонимно" else "Anonymous") else currentUserName,
-                                    text = trimmed,
-                                    time = if (ru) "Только что" else "Just now",
-                                    upvotes = 1,
-                                    upvoted = true,
-                                    answered = false,
-                                )
-                                questions = listOf(localItem) + questions
-                                draft = ""
-                                onSubmitQuestion(trimmed, anonymous)
+                                onSubmitQuestion(trimmed, anonymous) { success ->
+                                    if (success) {
+                                        draft = ""
+                                    }
+                                }
                             }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = WireIcons.SendArrow,
-                        contentDescription = if (ru) "Отправить" else "Send",
-                        tint = if (canSend) SiriusColors.Accent else SiriusColors.Muted,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    if (submitting) {
+                        CircularProgressIndicator(
+                            color = SiriusColors.Accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = WireIcons.SendArrow,
+                            contentDescription = if (ru) "Отправить" else "Send",
+                            tint = if (canSend) SiriusColors.Accent else SiriusColors.Muted,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
@@ -4015,7 +4148,26 @@ private fun SessionPollsTabContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         polls.forEach { poll ->
-            val expanded = expandedPollIds[poll.id] ?: !poll.isVoted
+            val statusNorm = poll.status.trim().lowercase()
+            val isClosed = statusNorm == "closed"
+            val isPending = statusNorm == "pending" ||
+                (!poll.isVoted && !isClosed && statusNorm !in setOf("available", "active", "live", ""))
+            // P1-51: Show results for BOTH voted and closed polls; keep pending polls non-clickable.
+            val showResults = (poll.isVoted || isClosed) && poll.showResults
+            val canVote = !poll.isVoted && !isClosed && !isPending
+            val expanded = expandedPollIds[poll.id] ?: canVote
+
+            val statusBg = when {
+                poll.isVoted -> SiriusColors.OkBg
+                isClosed || isPending -> SiriusColors.SurfaceContainerHigh
+                else -> SiriusColors.PrimaryContainer
+            }
+            val statusFg = when {
+                poll.isVoted -> SiriusColors.OkInk
+                isClosed || isPending -> SiriusColors.Muted
+                else -> SiriusColors.Accent
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4041,14 +4193,14 @@ private fun SessionPollsTabContent(
                         Spacer(Modifier.height(6.dp))
                         val statusText = when {
                             poll.isVoted -> if (ru) "Пройден" else "Completed"
-                            poll.status == "closed" -> if (ru) "Завершен" else "Ended"
-                            poll.status == "pending" -> if (ru) "Еще недоступен" else "Not available yet"
+                            isClosed -> if (ru) "Завершен" else "Ended"
+                            isPending -> if (ru) "Еще недоступен" else "Not available yet"
                             else -> if (ru) "Активен" else "Live"
                         }
                         Box(
                             modifier = Modifier
                                 .clip(MssShapes.FilterChip)
-                                .background(if (poll.isVoted) SiriusColors.OkBg else SiriusColors.PrimaryContainer)
+                                .background(statusBg)
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             WireText(
@@ -4056,7 +4208,7 @@ private fun SessionPollsTabContent(
                                 size = 13.sp,
                                 lineHeight = 16.sp,
                                 weight = FontWeight.Medium,
-                                color = if (poll.isVoted) SiriusColors.OkInk else SiriusColors.Accent,
+                                color = statusFg,
                                 letterSpacing = 0.sp,
                             )
                         }
@@ -4072,18 +4224,40 @@ private fun SessionPollsTabContent(
                             .padding(top = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val totalVotes = poll.totalVotes.coerceAtLeast(poll.options.sumOf { it.votes }).coerceAtLeast(1)
+                        if (isPending) {
+                            WireText(
+                                text = if (ru) {
+                                    "Голосование откроется во время сессии"
+                                } else {
+                                    "Voting will open during the session"
+                                },
+                                size = 13.sp,
+                                lineHeight = 18.sp,
+                                color = SiriusColors.Muted,
+                                letterSpacing = 0.sp,
+                            )
+                        }
+                        val totalVotes = poll.totalVotes.coerceAtLeast(poll.options.sumOf { it.votes })
                         poll.options.forEach { opt ->
                             val selected = opt.selected || poll.myOptionId == opt.id || opt.id in poll.myOptionIds
-                            val fraction = if (poll.isVoted) (opt.votes.toFloat() / totalVotes.toFloat()).coerceIn(0f, 1f) else 0f
+                            val fraction = if (showResults && totalVotes > 0) {
+                                (opt.votes.toFloat() / totalVotes.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(MssShapes.Badge)
                                     .background(SiriusColors.Surface)
-                                    .clickable(enabled = !poll.isVoted && poll.status != "closed") {
-                                        onVote(poll.id, opt.id)
-                                    }
+                                    .graphicsLayer { alpha = if (isPending) 0.6f else 1f }
+                                    .then(
+                                        if (canVote) {
+                                            Modifier.clickable { onVote(poll.id, opt.id) }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4103,19 +4277,19 @@ private fun SessionPollsTabContent(
                                         letterSpacing = 0.sp,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (poll.isVoted) {
+                                    if (showResults) {
                                         Spacer(Modifier.width(8.dp))
                                         WireText(
                                             text = "${(fraction * 100f).roundToInt()}%",
                                             size = 13.sp,
                                             lineHeight = 16.sp,
                                             weight = FontWeight.Medium,
-                                            color = SiriusColors.Muted,
+                                            color = if (selected) SiriusColors.Accent else SiriusColors.Muted,
                                             letterSpacing = 0.sp,
                                         )
                                     }
                                 }
-                                if (poll.isVoted) {
+                                if (showResults) {
                                     Spacer(Modifier.height(6.dp))
                                     MssAnimatedProgressBar(
                                         progress = fraction,

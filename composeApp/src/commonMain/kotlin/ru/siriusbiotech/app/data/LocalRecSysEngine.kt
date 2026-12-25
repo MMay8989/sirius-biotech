@@ -15,12 +15,13 @@ const val SBSV_MAGIC = "SBSV"
 const val SBSV_DEFAULT_DIM = 128
 
 enum class SbsvEntityType(val code: Int) {
-    PERSON_SEEK(0),
-    PERSON_OFFER(1),
-    PARTNER(2),
+    PERSON_SEEK(1),
+    PERSON_OFFER(2),
     SESSION(3),
-    NEWS(4),
-    CHIP(5),
+    PARTNER(4),
+    NEWS(5),
+    SPEAKER(6),
+    CHIP(7),
     UNKNOWN(255);
 
     companion object {
@@ -151,18 +152,22 @@ fun parseSbsvPack(bytes: ByteArray): SbsvPack {
     val magic = bytes.decodeToString(startIndex = 0, endIndex = 4)
     require(magic == SBSV_MAGIC) { "Invalid SBSV magic: '$magic'" }
 
-    // 1. Canonical 22-byte Blueprint header (with modelRevHash, revision, record flags)
+    // 1. Canonical backend wire format: 12-byte LE header (<4sHHI) + 1-byte idLen (<BB)
+    tryParseCompactSbsv(bytes, wideHeader = true, idLenBytes = 1, bigEndian = false)?.let { return it }
+
+    // 2. Canonical 22-byte Blueprint header (with modelRevHash, revision, record flags)
     tryParseBlueprintSbsv(bytes)?.let { return it }
 
-    // 2. Compact 10-byte header: magic(4) + version(u8) + dim(u8) + count(u32 LE)
-    tryParseCompactSbsv(bytes, wideHeader = false, bigEndian = false)?.let { return it }
+    // 3. Compact 10-byte header: magic(4) + version(u8) + dim(u8) + count(u32 LE), 1-byte idLen
+    tryParseCompactSbsv(bytes, wideHeader = false, idLenBytes = 1, bigEndian = false)?.let { return it }
 
-    // 3. Compact 12-byte header: magic(4) + version(u16) + dim(u16) + count(u32 LE)
-    tryParseCompactSbsv(bytes, wideHeader = true, bigEndian = false)?.let { return it }
+    // 4. Legacy 12-byte LE header with 2-byte idLen
+    tryParseCompactSbsv(bytes, wideHeader = true, idLenBytes = 2, bigEndian = false)?.let { return it }
 
-    // 4. Big-endian compact fallbacks
-    tryParseCompactSbsv(bytes, wideHeader = false, bigEndian = true)?.let { return it }
-    tryParseCompactSbsv(bytes, wideHeader = true, bigEndian = true)?.let { return it }
+    // 5. Big-endian compact fallbacks
+    tryParseCompactSbsv(bytes, wideHeader = true, idLenBytes = 1, bigEndian = true)?.let { return it }
+    tryParseCompactSbsv(bytes, wideHeader = false, idLenBytes = 1, bigEndian = true)?.let { return it }
+    tryParseCompactSbsv(bytes, wideHeader = true, idLenBytes = 2, bigEndian = true)?.let { return it }
 
     throw IllegalArgumentException("Malformed SBSV binary pack (${bytes.size} bytes)")
 }
@@ -224,6 +229,7 @@ private fun tryParseBlueprintSbsv(bytes: ByteArray): SbsvPack? {
 private fun tryParseCompactSbsv(
     bytes: ByteArray,
     wideHeader: Boolean,
+    idLenBytes: Int = 1,
     bigEndian: Boolean,
 ): SbsvPack? {
     val headerSize = if (wideHeader) 12 else 10
@@ -249,11 +255,10 @@ private fun tryParseCompactSbsv(
     var offset = headerSize
     val entries = ArrayList<SbsvVectorEntry>(count)
     for (i in 0 until count) {
-        val idLenBytes = if (wideHeader) 2 else 1
         if (offset + 1 + idLenBytes > bytes.size) return null
         val typeCode = bytes[offset].toInt() and 0xFF
         offset += 1
-        val idLen = if (wideHeader) {
+        val idLen = if (idLenBytes == 2) {
             val len = if (bigEndian) readU16Be(bytes, offset) else readU16Le(bytes, offset)
             offset += 2
             len
@@ -262,7 +267,7 @@ private fun tryParseCompactSbsv(
             offset += 1
             len
         }
-        if (offset + idLen + 4 + dim > bytes.size) return null
+        if (idLen <= 0 || offset + idLen + 4 + dim > bytes.size) return null
         val entityId = bytes.decodeToString(startIndex = offset, endIndex = offset + idLen)
         offset += idLen
         val scale = if (bigEndian) readF32Be(bytes, offset) else readF32Le(bytes, offset)

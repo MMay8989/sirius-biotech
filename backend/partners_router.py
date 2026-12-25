@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -13,11 +14,12 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 router = APIRouter(tags=["partners"])
 
+COOKIE_NAME = "sbs_admin"
 MSK = timezone(timedelta(hours=3))
 SLOT_DURATION_MINUTES = 15
 _db_fn: Callable | None = None
@@ -27,17 +29,20 @@ _CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SPECIALTY_EXACT_TOKENS: dict[str, tuple[str, ...]] = {
     "BD": ("bd", "b&d"),
     "R&D": ("r&d", "rnd", "rd", "lab"),
-    "HR": ("hr",),
+    "HR": ("hr", "intern", "interns"),
     "GMP": ("gmp", "glp", "qc", "qa", "cdmo", "cmo"),
 }
 
-_SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
+# P2-08: Word-prefix stems (NEVER arbitrary substrings!) so e.g. 'работ' never matches
+# 'наработка'/'обработка'/'отработка', 'intern' never matches 'internal', and
+# 'контрактное производство' routes to GMP instead of BD.
+_SPECIALTY_PREFIXES: dict[str, tuple[str, ...]] = {
     "BD": (
         "business",
         "partner",
-        "licensing",
-        "in-licensing",
-        "out-licensing",
+        "licens",
+        "in-licens",
+        "out-licens",
         "sales",
         "commercial",
         "deal",
@@ -49,21 +54,22 @@ _SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "бизнес",
         "сделк",
         "инвест",
-        "контракт",
         "медиа",
         "интервью",
         "пресс",
+        "поставк",
     ),
     "R&D": (
         "research",
         "science",
-        "scientific",
+        "scientif",
         "preclinical",
         "clinical",
         "discovery",
         "assay",
         "bioinfo",
         "наук",
+        "научн",
         "исслед",
         "доклиник",
         "клиник",
@@ -74,13 +80,17 @@ _SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "генн",
         "мрнк",
         "рнк",
+        "наработ",
+        "отработ",
     ),
     "HR": (
         "career",
         "job",
-        "intern",
-        "vacancy",
+        "internship",
+        "vacanc",
         "hiring",
+        "recruit",
+        "talent",
         "карьер",
         "ваканс",
         "стажиров",
@@ -88,6 +98,8 @@ _SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "найм",
         "резюме",
         "талант",
+        "рекрут",
+        "трудоустройств",
     ),
     "GMP": (
         "manufactur",
@@ -98,6 +110,7 @@ _SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "regulat",
         "quality",
         "производ",
+        "фармпроизвод",
         "масштаб",
         "валидац",
         "качеств",
@@ -107,6 +120,25 @@ _SPECIALTY_KEYWORDS: dict[str, tuple[str, ...]] = {
         "оборудован",
         "биореакт",
     ),
+}
+
+# P2-09: Canonical modality alias map bridging RecSys / MicroOnboarding / Partners catalog IDs
+_MODALITY_ALIAS_MAP: dict[str, str] = {
+    "small_molecules": "small_molecules",
+    "small_molecule": "small_molecules",
+    "biologics": "biologics",
+    "biologics_adc": "biologics",
+    "biologics_mab_adc": "biologics",
+    "cell_gene_therapy": "cell_gene_therapy",
+    "cell_gene": "cell_gene_therapy",
+    "rna_mrna": "rna_mrna",
+    "rna_lnp": "rna_mrna",
+    "rna_mrna_lnp": "rna_mrna",
+    "diagnostics_ai": "diagnostics_ai",
+    "diagnostics_ai_bio": "diagnostics_ai",
+    "gmp_manufacturing": "gmp_manufacturing",
+    "gmp_cdmo": "gmp_manufacturing",
+    "gmp_cdmo_analytical": "gmp_manufacturing",
 }
 
 
@@ -159,7 +191,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_10",
         "map_zone_id": "stand-10",
         "description": "Технологические решения для биофармацевтических производств: биореакторы, одноразовые системы, хроматографические линии и инжиниринг чистых помещений.",
-        "website": "https://eminence-biotech.example",
+        "website": "",
         "modalities": ["biologics", "cell_gene_therapy", "gmp_manufacturing"],
         "therapeutic_areas": ["platform_agnostic"],
         "seeking_tags": ["Биофарм-производители", "Контрактные производства", "Масштабирование биопроцессов"],
@@ -213,7 +245,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_13",
         "map_zone_id": "stand-13",
         "description": "Разработчик химически определённых бессывороточных питательных сред, добавок и решений для культивирования клеточных линий и производства вирусных векторов.",
-        "website": "https://bioengine-biotech.example",
+        "website": "",
         "modalities": ["biologics", "cell_gene_therapy", "gmp_manufacturing"],
         "therapeutic_areas": ["oncology", "rare_orphan", "platform_agnostic"],
         "seeking_tags": ["Разработчики моноклональных антител и ADC", "Производители вирусных векторов (AAV)", "Производственные партнёры"],
@@ -267,7 +299,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_16",
         "map_zone_id": "stand-16",
         "description": "Инженерные решения для стерильного розлива, первичной упаковки, укупорочных систем и квалификации фармацевтического оборудования.",
-        "website": "https://lakopa.example",
+        "website": "",
         "modalities": ["gmp_manufacturing", "biologics", "small_molecules"],
         "therapeutic_areas": ["platform_agnostic"],
         "seeking_tags": ["Производители инъекционных форм", "Фармзаводы и контрактные производства"],
@@ -285,7 +317,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_17",
         "map_zone_id": "stand-17",
         "description": "Биотехнологическая компания в области лентивирусных векторов, клеточной инженерии и платформенных инструментов для создания CAR-T и генной терапии.",
-        "website": "https://artbiolent.example",
+        "website": "",
         "modalities": ["cell_gene_therapy", "rna_mrna"],
         "therapeutic_areas": ["oncology", "rare_orphan", "immunology"],
         "seeking_tags": ["Клинические центры CAR-T", "Инвестиции и совместная разработка", "Группы генной терапии"],
@@ -375,7 +407,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_22",
         "map_zone_id": "stand-22",
         "description": "Биотехнологический разработчик мультиомиксных платформ, биоинформатического поиска мишеней и AI-инженерии терапевтических белков и систем доставки.",
-        "website": "https://biomirix.example",
+        "website": "",
         "modalities": ["diagnostics_ai", "rna_mrna", "biologics"],
         "therapeutic_areas": ["oncology", "immunology", "rare_orphan"],
         "seeking_tags": ["Фармпартнёры для валидации мишеней", "Венчурные инвесторы ранних стадий", "Клинические биобанки"],
@@ -429,7 +461,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_25",
         "map_zone_id": "stand-25",
         "description": "Контрактные исследования и разработка биотехнологических продуктов: создание штаммов-продуцентов, биоаналитика, иммуногенность и доклинические модели.",
-        "website": "https://pushchinolab.example",
+        "website": "",
         "modalities": ["biologics", "cell_gene_therapy", "small_molecules"],
         "therapeutic_areas": ["oncology", "immunology", "rare_orphan"],
         "seeking_tags": ["Заказчики доклиники и биоаналитики", "Стартапы на ранних и доклинических стадиях"],
@@ -447,7 +479,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_26",
         "map_zone_id": "stand-26",
         "description": "Специализированные реагенты, рекомбинантные цитокины, антитела для проточной цитометрии и питательные среды для клеточной терапии и иммунологии.",
-        "website": "https://alianbio.example",
+        "website": "",
         "modalities": ["cell_gene_therapy", "biologics", "diagnostics_ai"],
         "therapeutic_areas": ["immunology", "oncology", "platform_agnostic"],
         "seeking_tags": ["Лаборатории клеточной терапии", "Иммунологические R&D-группы"],
@@ -465,7 +497,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_27",
         "map_zone_id": "stand-27",
         "description": "Лабораторное и хроматографическое оборудование, системы очистки воды, климатические камеры стабильности и комплектация аналитических лабораторий.",
-        "website": "https://greenvan.example",
+        "website": "",
         "modalities": ["small_molecules", "biologics", "gmp_manufacturing"],
         "therapeutic_areas": ["platform_agnostic"],
         "seeking_tags": ["Аналитические лаборатории ОКК", "Фармацевтические НИИ"],
@@ -501,7 +533,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_29",
         "map_zone_id": "stand-29",
         "description": "Регуляторное сопровождение, организация клинических исследований I–IV фаз, регистрация лекарственных средств в РФ и ЕАЭС, фармаконадзор и производственный аудит.",
-        "website": "https://pharmservice.example",
+        "website": "",
         "modalities": ["gmp_manufacturing", "biologics", "small_molecules"],
         "therapeutic_areas": ["oncology", "rare_orphan", "immunology", "metabolic_infectious"],
         "seeking_tags": ["Разработчики на пороге I–III фаз КИ", "Биотех-компании перед регистрацией"],
@@ -519,7 +551,7 @@ SEED_PARTNERS: list[dict] = [
         "floor2_place_id": "booth_30",
         "map_zone_id": "stand-30",
         "description": "Контрактная разработка биомедицинских клеточных продуктов (БМКП), проектирование производственных участков, валидация чистых помещений и трансфер биотехнологий.",
-        "website": "https://bmkgroup.example",
+        "website": "",
         "modalities": ["cell_gene_therapy", "gmp_manufacturing", "biologics"],
         "therapeutic_areas": ["oncology", "rare_orphan", "cns_neuro"],
         "seeking_tags": ["Разработчики БМКП и генной терапии", "Индустриальные партнёры"],
@@ -607,19 +639,70 @@ def _norm(value: str) -> str:
     return " ".join(str(value or "").casefold().replace("ё", "е").split())
 
 
+def _normalize_modality_key(raw: str) -> str:
+    low = _norm(raw)
+    return _MODALITY_ALIAS_MAP.get(low, low)
+
+
 def resolve_topic_specialty(topic: str) -> str | None:
-    """Map free-text booking topic to Shared Booth specialty (BD, R&D, HR, or legacy GMP)."""
+    """Map free-text booking topic to Shared Booth specialty using tokenized prefix scoring (P2-08)."""
     clean = _norm(topic)
     if not clean:
         return None
-    tokens = set(re.findall(r"[a-zа-я0-9&]+", clean))
+    tokens = re.findall(r"[a-zа-я0-9&]+", clean)
+    if not tokens:
+        return None
+    unique_tokens = list(dict.fromkeys(tokens))
+    token_set = set(unique_tokens)
+
+    scores: dict[str, int] = {"BD": 0, "R&D": 0, "HR": 0, "GMP": 0}
     for specialty, exact_set in _SPECIALTY_EXACT_TOKENS.items():
-        if any(tok in tokens for tok in exact_set):
-            return specialty
-    for specialty, needles in _SPECIALTY_KEYWORDS.items():
-        if any(needle in clean for needle in needles):
-            return specialty
+        for tok in exact_set:
+            if tok in token_set:
+                scores[specialty] += 3
+    for specialty, prefixes in _SPECIALTY_PREFIXES.items():
+        matched_tokens: set[str] = set()
+        for tok in unique_tokens:
+            if any(tok.startswith(pfx) for pfx in prefixes):
+                matched_tokens.add(tok)
+        scores[specialty] += len(matched_tokens)
+
+    best_spec, best_score = max(scores.items(), key=lambda kv: kv[1])
+    return best_spec if best_score > 0 else None
+
+
+def _host_candidates() -> list:
+    candidates: list = []
+    if _db_fn is not None:
+        fn = _db_fn
+        while hasattr(fn, "__wrapped__"):
+            fn = fn.__wrapped__
+        db_globals = getattr(fn, "__globals__", None)
+        if isinstance(db_globals, dict):
+            candidates.append(db_globals)
+    for mod_name in ("main", "sbs_main", "backend.main"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            candidates.append(mod)
+    return candidates
+
+
+def _host_attr(name: str):
+    for target in _host_candidates():
+        val = target.get(name) if isinstance(target, dict) else getattr(target, name, None)
+        if val is not None:
+            return val
     return None
+
+
+def _admin_idle_seconds() -> float:
+    raw = os.environ.get("SBS_ADMIN_IDLE_SECONDS")
+    if raw is not None and raw.strip() != "":
+        try:
+            return max(1.0, float(raw.strip()))
+        except ValueError:
+            return 1800.0
+    return 1800.0
 
 
 @contextmanager
@@ -649,6 +732,7 @@ def _get_db():
 
 
 def _create_and_seed(conn: sqlite3.Connection) -> None:
+    was_in_tx = conn.in_transaction
     for stmt in _SCHEMA_STATEMENTS:
         conn.execute(stmt)
     existing = conn.execute("SELECT COUNT(*) FROM partners").fetchone()[0]
@@ -681,22 +765,37 @@ def _create_and_seed(conn: sqlite3.Connection) -> None:
     else:
         for item in SEED_PARTNERS:
             conn.execute(
-                "UPDATE partners SET description=?, seeking_tags=?, offering_tags=?, reps=? WHERE id=?",
+                "UPDATE partners SET description=?, seeking_tags=?, offering_tags=?, reps=?, "
+                "website=CASE WHEN website LIKE '%.example' THEN ? ELSE website END "
+                "WHERE id=?",
                 (
                     item["description"],
                     json.dumps(item["seeking_tags"], ensure_ascii=False),
                     json.dumps(item["offering_tags"], ensure_ascii=False),
                     json.dumps(item["reps"], ensure_ascii=False),
+                    item["website"],
                     item["id"],
                 ),
             )
+    # P2-07: Commit implicit DML transaction opened by seed INSERT/UPDATE before subsequent BEGIN IMMEDIATE
+    if not was_in_tx and conn.in_transaction:
+        conn.commit()
+
+
+_REQUIRED_TABLES: tuple[str, ...] = (
+    "partners",
+    "partner_bookmarks",
+    "partner_slot_bookings",
+)
 
 
 def _ensure_tables(conn: sqlite3.Connection) -> None:
-    has_table = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='partners'"
-    ).fetchone()
-    if not has_table:
+    placeholders = ",".join("?" for _ in _REQUIRED_TABLES)
+    present = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+        _REQUIRED_TABLES,
+    ).fetchone()[0]
+    if int(present) < len(_REQUIRED_TABLES):
         _create_and_seed(conn)
 
 
@@ -739,11 +838,9 @@ def _column_exists(conn: sqlite3.Connection, table_name: str, col_name: str) -> 
 
 
 def _onboarding_gate_enabled() -> bool:
-    for mod_name in ("main", "sbs_main"):
-        mod = sys.modules.get(mod_name)
-        fn = getattr(mod, "onboarding_gate_enabled", None) if mod is not None else None
-        if callable(fn):
-            return bool(fn())
+    fn = _host_attr("onboarding_gate_enabled")
+    if callable(fn):
+        return bool(fn())
     raw = os.environ.get("SBS_REQUIRE_VERIFIED_ONBOARDING")
     if raw is not None and raw.strip() != "":
         return raw.strip().lower() not in ("0", "false", "no", "off")
@@ -753,21 +850,15 @@ def _onboarding_gate_enabled() -> bool:
 
 
 def _raise_onboarding_required(email_verified: bool, profile_completed: bool) -> None:
-    for mod_name in ("main", "sbs_main"):
-        mod = sys.modules.get(mod_name)
-        err_cls = getattr(mod, "OnboardingRequiredError", None) if mod is not None else None
-        if err_cls is not None:
-            raise err_cls(email_verified, profile_completed)
+    err_cls = _host_attr("OnboardingRequiredError")
+    if err_cls is not None:
+        raise err_cls(email_verified, profile_completed)
     raise HTTPException(status_code=403, detail="onboarding_required")
 
 
-def _lookup_api_user(request: Request, *, require_onboarded: bool = False) -> dict:
-    auth = request.headers.get("authorization", "")
-    if not auth.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Bearer token required")
-    token = auth[7:].strip()
+def _lookup_token_user(token: str, kind: str, *, require_onboarded: bool = False) -> tuple[dict, str]:
     if not token:
-        raise HTTPException(status_code=401, detail="Bearer token required")
+        raise HTTPException(status_code=401, detail="Authentication required")
     now = time.time()
     token_h = _digest(token)
     idle_expired = False
@@ -775,21 +866,21 @@ def _lookup_api_user(request: Request, *, require_onboarded: bool = False) -> di
         has_idle = _column_exists(conn, "tokens", "last_activity_at")
         if has_idle:
             row = conn.execute(
-                "SELECT p.*, t.last_activity_at, t.last_seen AS token_last_seen, t.created AS token_created "
+                "SELECT p.*, t.csrf, t.last_activity_at, t.last_seen AS token_last_seen, t.created AS token_created "
                 "FROM tokens t JOIN people p ON p.id=t.person_id "
-                "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
-                (token_h, now),
+                "WHERE t.hash=? AND t.kind=? AND t.expires>? AND p.active=1",
+                (token_h, kind, now),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT p.* FROM tokens t JOIN people p ON p.id=t.person_id "
-                "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
-                (token_h, now),
+                "SELECT p.*, t.csrf FROM tokens t JOIN people p ON p.id=t.person_id "
+                "WHERE t.hash=? AND t.kind=? AND t.expires>? AND p.active=1",
+                (token_h, kind, now),
             ).fetchone()
         if not row or ("deleted" in row.keys() and row["deleted"]):
             raise HTTPException(status_code=401, detail="Session expired or invalid")
-        if has_idle and row["role"] in ("admin", "organizer", "viewer"):
-            idle_sec = float(os.environ.get("SBS_ADMIN_IDLE_SECONDS") or 1800)
+        if has_idle and (kind == "web" or row["role"] in ("admin", "organizer", "viewer")):
+            idle_sec = _admin_idle_seconds()
             last_act = row["last_activity_at"]
             if last_act is None:
                 last_act = row["token_last_seen"] if row["token_last_seen"] is not None else (row["token_created"] or 0.0)
@@ -805,7 +896,14 @@ def _lookup_api_user(request: Request, *, require_onboarded: bool = False) -> di
                     _raise_onboarding_required(bool(row["email_verified"]), bool(row["profile_completed"]))
     if idle_expired:
         raise HTTPException(status_code=401, detail="Session expired due to inactivity")
-    return _row_to_profile(row)
+    return _row_to_profile(row), row["csrf"] or ""
+
+
+def _lookup_api_user(request: Request, *, require_onboarded: bool = False) -> dict:
+    auth = request.headers.get("authorization", "")
+    if not auth.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Bearer token required")
+    return _lookup_token_user(auth[7:].strip(), "api", require_onboarded=require_onboarded)[0]
 
 
 def get_current_user(request: Request) -> dict:
@@ -814,6 +912,50 @@ def get_current_user(request: Request) -> dict:
 
 def require_onboarded_user(request: Request) -> dict:
     return _lookup_api_user(request, require_onboarded=True)
+
+
+def require_admin(request: Request) -> dict:
+    """Admin/organizer/viewer dependency for /admin/partners-api* (P1-15)."""
+    cookie_token = request.cookies.get(COOKIE_NAME, "")
+    if cookie_token:
+        user, csrf = _lookup_token_user(cookie_token, "web")
+        if user["role"] not in ("admin", "organizer", "viewer"):
+            raise HTTPException(status_code=403, detail="Organizer access required")
+        if user["role"] == "viewer" and request.method not in ("GET", "HEAD"):
+            raise HTTPException(status_code=403, detail="Read-only access")
+        if request.method not in ("GET", "HEAD"):
+            header_csrf = request.headers.get("x-csrf-token", "")
+            if not header_csrf or not hmac.compare_digest(_digest(header_csrf), csrf):
+                raise HTTPException(status_code=403, detail="CSRF token required")
+        return user
+    auth = request.headers.get("authorization", "")
+    if auth.startswith("Bearer ") and not request.url.path.startswith("/admin/"):
+        user, _ = _lookup_token_user(auth[7:].strip(), "api")
+        if user["role"] not in ("admin", "organizer", "viewer"):
+            raise HTTPException(status_code=403, detail="Organizer access required")
+        if user["role"] == "viewer" and request.method not in ("GET", "HEAD"):
+            raise HTTPException(status_code=403, detail="Read-only access")
+        return user
+    raise HTTPException(status_code=401, detail="Admin authentication required")
+
+
+def get_optional_user(request: Request) -> dict | None:
+    """Optional auth for public read-only catalog (`GET /api/v1/partners*`, P1-15 & P1-36).
+
+    - Valid Bearer token -> attendee/admin user.
+    - Invalid/expired Bearer token -> 401 (never silently downgrades bad credentials).
+    - Valid `sbs_admin` web cookie -> admin/organizer/viewer user.
+    - No credentials at all -> None (guest read-only catalog of 23 official exhibitors).
+    """
+    auth = request.headers.get("authorization", "")
+    if auth.startswith("Bearer "):
+        return _lookup_token_user(auth[7:].strip(), "api")[0]
+    cookie_token = request.cookies.get(COOKIE_NAME, "")
+    if cookie_token:
+        user, _ = _lookup_token_user(cookie_token, "web")
+        if user["role"] in ("admin", "organizer", "viewer"):
+            return user
+    return None
 
 
 class StrictModel(BaseModel):
@@ -877,24 +1019,26 @@ def _find_partner(conn: sqlite3.Connection, partner_ref: str) -> sqlite3.Row | N
     ).fetchone()
 
 
-@router.get("/api/v1/partners")
-def list_partners(
-    q: str | None = Query(default=None, max_length=200),
-    category: str | None = Query(default=None, max_length=50),
-    modality: str | None = Query(default=None, max_length=80),
-    bookmarked_only: bool = Query(default=False),
-    user: dict = Depends(get_current_user),
-):
+def _list_partners_impl(
+    *,
+    q: str | None,
+    category: str | None,
+    modality: str | None,
+    bookmarked_only: bool,
+    user: dict | None,
+) -> dict:
     with _get_db() as conn:
         _ensure_tables(conn)
         rows = conn.execute("SELECT * FROM partners ORDER BY booth_number ASC, id ASC").fetchall()
-        bookmarked_ids = {
-            r["partner_id"]
-            for r in conn.execute(
-                "SELECT partner_id FROM partner_bookmarks WHERE person_id=?",
-                (user["id"],),
-            ).fetchall()
-        }
+        bookmarked_ids: set[str] = set()
+        if user is not None:
+            bookmarked_ids = {
+                r["partner_id"]
+                for r in conn.execute(
+                    "SELECT partner_id FROM partner_bookmarks WHERE person_id=?",
+                    (user["id"],),
+                ).fetchall()
+            }
         bookmark_counts = {
             r["partner_id"]: int(r["cnt"])
             for r in conn.execute(
@@ -904,7 +1048,7 @@ def list_partners(
 
     q_norm = _norm(q) if q else ""
     cat_norm = _norm(category) if category else ""
-    mod_norm = _norm(modality) if modality else ""
+    mod_norm = _normalize_modality_key(modality) if modality else ""
 
     items: list[dict] = []
     for row in rows:
@@ -914,8 +1058,9 @@ def list_partners(
         if cat_norm and _norm(item["category"]) != cat_norm:
             continue
         if mod_norm:
-            item_mods = [_norm(m) for m in item["modalities"]]
-            if not any(mod_norm == m or mod_norm in m for m in item_mods):
+            item_mods = [_normalize_modality_key(m) for m in item["modalities"]]
+            raw_mods = [_norm(m) for m in item["modalities"]]
+            if not any(mod_norm == m or mod_norm in r for m, r in zip(item_mods, raw_mods)):
                 continue
         if q_norm:
             haystack = _norm(
@@ -940,51 +1085,176 @@ def list_partners(
     return {"partners": items, "total": len(items)}
 
 
-@router.get("/api/v1/partners/{partner_id}")
-def get_partner(
-    partner_id: str,
-    user: dict = Depends(get_current_user),
-):
+def _get_partner_detail_impl(partner_id: str, user: dict | None) -> dict:
     with _get_db() as conn:
         _ensure_tables(conn)
         row = _find_partner(conn, partner_id)
         if not row:
             raise HTTPException(status_code=404, detail="Partner not found")
         pid = row["id"]
-        bookmarked = bool(
-            conn.execute(
-                "SELECT 1 FROM partner_bookmarks WHERE partner_id=? AND person_id=?",
-                (pid, user["id"]),
-            ).fetchone()
-        )
+        bookmarked = False
+        my_bookings: list[dict] = []
+        rep_loads: dict[str, int] = {}
         bm_count = int(
             conn.execute(
                 "SELECT COUNT(*) FROM partner_bookmarks WHERE partner_id=?",
                 (pid,),
             ).fetchone()[0]
         )
-        my_bookings = [
-            dict(b)
-            for b in conn.execute(
-                "SELECT id, partner_id, rep_id, rep_name, rep_specialty, topic, "
-                "slot_start, slot_end, duration_minutes, notes, status, created_at "
-                "FROM partner_slot_bookings WHERE partner_id=? AND person_id=? "
-                "ORDER BY slot_start ASC",
-                (pid, user["id"]),
-            ).fetchall()
-        ]
-        rep_loads = {
-            r["rep_id"]: int(r["cnt"])
-            for r in conn.execute(
-                "SELECT rep_id, COUNT(*) AS cnt FROM partner_slot_bookings "
-                "WHERE partner_id=? AND status='confirmed' GROUP BY rep_id",
-                (pid,),
-            ).fetchall()
-        }
+        if user is not None:
+            bookmarked = bool(
+                conn.execute(
+                    "SELECT 1 FROM partner_bookmarks WHERE partner_id=? AND person_id=?",
+                    (pid, user["id"]),
+                ).fetchone()
+            )
+            my_bookings = [
+                dict(b)
+                for b in conn.execute(
+                    "SELECT id, partner_id, rep_id, rep_name, rep_specialty, topic, "
+                    "slot_start, slot_end, duration_minutes, notes, status, created_at "
+                    "FROM partner_slot_bookings WHERE partner_id=? AND person_id=? AND status='confirmed' "
+                    "ORDER BY slot_start ASC",
+                    (pid, user["id"]),
+                ).fetchall()
+            ]
+            rep_loads = {
+                r["rep_id"]: int(r["cnt"])
+                for r in conn.execute(
+                    "SELECT rep_id, COUNT(*) AS cnt FROM partner_slot_bookings "
+                    "WHERE partner_id=? AND status='confirmed' GROUP BY rep_id",
+                    (pid,),
+                ).fetchall()
+            }
     result = _serialize_partner(row, {pid} if bookmarked else set(), {pid: bm_count})
     result["my_bookings"] = my_bookings
     result["rep_loads"] = rep_loads
     return result
+
+
+@router.get("/admin/partners-api")
+def admin_list_partners(
+    response: Response,
+    q: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None, max_length=50),
+    modality: str | None = Query(default=None, max_length=80),
+    admin_user: dict = Depends(require_admin),
+):
+    """Read-only exhibitor catalog for Admin & Viewer web sessions (P1-15)."""
+    response.headers["Cache-Control"] = "no-store"
+    return _list_partners_impl(
+        q=q,
+        category=category,
+        modality=modality,
+        bookmarked_only=False,
+        user=admin_user,
+    )
+
+
+@router.get("/admin/partners-api/{partner_id}")
+def admin_get_partner(
+    partner_id: str,
+    response: Response,
+    admin_user: dict = Depends(require_admin),
+):
+    """Read-only exhibitor detail & rep load for Admin & Viewer web sessions (P1-15)."""
+    response.headers["Cache-Control"] = "no-store"
+    return _get_partner_detail_impl(partner_id, admin_user)
+
+
+@router.get("/api/v1/partners")
+def list_partners(
+    q: str | None = Query(default=None, max_length=200),
+    category: str | None = Query(default=None, max_length=50),
+    modality: str | None = Query(default=None, max_length=80),
+    bookmarked_only: bool = Query(default=False),
+    user: dict | None = Depends(get_optional_user),
+):
+    return _list_partners_impl(
+        q=q,
+        category=category,
+        modality=modality,
+        bookmarked_only=bookmarked_only,
+        user=user,
+    )
+
+
+@router.get("/api/v1/partners/my-bookings")
+def list_my_partner_bookings(
+    include_cancelled: bool = Query(default=False),
+    user: dict = Depends(get_current_user),
+):
+    """List all booth slot bookings belonging to the authenticated user (P2-09)."""
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        status_clause = "" if include_cancelled else " AND b.status = 'confirmed'"
+        rows = conn.execute(
+            "SELECT b.id, b.partner_id, p.name AS partner_name, p.booth_number, "
+            "p.floor2_place_id, p.map_zone_id, b.rep_id, b.rep_name, b.rep_specialty, "
+            "b.topic, b.slot_start, b.slot_end, b.duration_minutes, b.notes, b.status, b.created_at "
+            "FROM partner_slot_bookings b "
+            "JOIN partners p ON p.id = b.partner_id "
+            f"WHERE b.person_id = ?{status_clause} "
+            "ORDER BY b.slot_start ASC, b.created_at ASC",
+            (user["id"],),
+        ).fetchall()
+    bookings = [dict(r) for r in rows]
+    return {"bookings": bookings, "total": len(bookings)}
+
+
+def _cancel_partner_booking_impl(booking_id: str, user: dict, *, partner_ref: str | None = None) -> dict:
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        booking = conn.execute(
+            "SELECT * FROM partner_slot_bookings WHERE id=?",
+            (booking_id,),
+        ).fetchone()
+        if not booking:
+            raise HTTPException(status_code=404, detail="Booking not found")
+        if partner_ref is not None:
+            partner_row = _find_partner(conn, partner_ref)
+            if not partner_row or partner_row["id"] != booking["partner_id"]:
+                raise HTTPException(status_code=404, detail="Booking not found for this partner")
+        if booking["person_id"] != user["id"] and user.get("role") not in ("admin", "organizer"):
+            raise HTTPException(status_code=403, detail="Cannot cancel another attendee's booking")
+        conn.execute(
+            "UPDATE partner_slot_bookings SET status='cancelled' WHERE id=?",
+            (booking_id,),
+        )
+    return {
+        "ok": True,
+        "booking_id": booking_id,
+        "partner_id": booking["partner_id"],
+        "status": "cancelled",
+    }
+
+
+@router.delete("/api/v1/partners/bookings/{booking_id}")
+def cancel_partner_booking(
+    booking_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """Cancel a booth slot booking and release the representative's 15-min slot (P2-09)."""
+    return _cancel_partner_booking_impl(booking_id, user)
+
+
+@router.delete("/api/v1/partners/{partner_id}/bookings/{booking_id}")
+def cancel_partner_booking_scoped(
+    partner_id: str,
+    booking_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """Partner-scoped alias for cancelling a booth slot booking (P2-09)."""
+    return _cancel_partner_booking_impl(booking_id, user, partner_ref=partner_id)
+
+
+@router.get("/api/v1/partners/{partner_id}")
+def get_partner(
+    partner_id: str,
+    user: dict | None = Depends(get_optional_user),
+):
+    return _get_partner_detail_impl(partner_id, user)
 
 
 @router.post("/api/v1/partners/{partner_id}/bookmark")
@@ -1031,6 +1301,12 @@ def book_partner_slot(
     user: dict = Depends(require_onboarded_user),
 ):
     slot_start = data.slot_start.astimezone(MSK)
+    # P2-09: Enforce 15-minute slot grid (:00, :15, :30, :45 with zero seconds/microseconds)
+    if slot_start.minute not in (0, 15, 30, 45) or slot_start.second != 0 or slot_start.microsecond != 0:
+        raise HTTPException(
+            status_code=422,
+            detail="Booking slot must align to 15-minute intervals (:00, :15, :30, :45)",
+        )
     slot_end = slot_start + timedelta(minutes=SLOT_DURATION_MINUTES)
     matched_specialty = resolve_topic_specialty(data.topic)
 
@@ -1039,13 +1315,11 @@ def book_partner_slot(
         conn.execute("BEGIN IMMEDIATE")
         # Validate summit date bounds and future start time.
         if _table_exists(conn, "content"):
-            min_d, max_d = datetime(2027, 5, 20).date(), datetime(2027, 5, 22).date()
-            for mod_name in ("main", "sbs_main"):
-                mod = sys.modules.get(mod_name)
-                bounds_fn = getattr(mod, "meeting_date_bounds", None) if mod is not None else None
-                if callable(bounds_fn):
-                    min_d, max_d = bounds_fn()
-                    break
+            bounds_fn = _host_attr("meeting_date_bounds")
+            if callable(bounds_fn):
+                min_d, max_d = bounds_fn()
+            else:
+                min_d, max_d = datetime(2027, 5, 20).date(), datetime(2027, 5, 22).date()
         else:
             min_d, max_d = datetime(2027, 5, 19).date(), datetime(2027, 5, 22).date()
         if not (min_d <= slot_start.date() <= max_d):
@@ -1064,6 +1338,10 @@ def book_partner_slot(
         if not reps:
             raise HTTPException(status_code=409, detail="No booth representatives available")
 
+        def _parse_msk(raw_ts: str) -> datetime:
+            dt = datetime.fromisoformat(raw_ts)
+            return dt.replace(tzinfo=MSK) if dt.tzinfo is None else dt.astimezone(MSK)
+
         # Prevent same attendee from booking overlapping slots across ANY booth.
         user_bookings = conn.execute(
             "SELECT partner_id, slot_start, slot_end FROM partner_slot_bookings "
@@ -1071,10 +1349,36 @@ def book_partner_slot(
             (user["id"],),
         ).fetchall()
         for existing in user_bookings:
-            ex_start = datetime.fromisoformat(existing["slot_start"])
-            ex_end = datetime.fromisoformat(existing["slot_end"])
+            ex_start = _parse_msk(existing["slot_start"])
+            ex_end = _parse_msk(existing["slot_end"])
             if slot_start < ex_end and slot_end > ex_start:
                 raise HTTPException(status_code=409, detail="You already have a booth booking during this time slot")
+
+        # P2-09: Prevent overlapping with attendee's active 1:1 partnering meetings (30-min slots).
+        if _table_exists(conn, "meetings"):
+            if _column_exists(conn, "meetings", "created_at"):
+                reconcile_fn = _host_attr("reconcile_meeting_statuses")
+                if callable(reconcile_fn):
+                    reconcile_fn(conn)
+            user_meetings = conn.execute(
+                "SELECT starts_at FROM meetings "
+                "WHERE (owner_id=? OR person_id=?) AND status IN ('pending', 'accepted')",
+                (user["id"], user["id"]),
+            ).fetchall()
+            for mrow in user_meetings:
+                raw_m = str(mrow["starts_at"] or "").strip()
+                if not raw_m:
+                    continue
+                try:
+                    m_start = _parse_msk(raw_m)
+                    m_end = m_start + timedelta(minutes=30)
+                except ValueError:
+                    continue
+                if slot_start < m_end and slot_end > m_start:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="This booth slot overlaps with an existing 1:1 meeting",
+                    )
 
         # Skill-based candidate filtering (fall back cleanly for legacy GMP or unmatched topics).
         exact_specialty_match = False
@@ -1103,8 +1407,8 @@ def book_partner_slot(
             rep_counts[rid] = rep_counts.get(rid, 0) + 1
             if int(b["rowid"]) > rep_last_seq.get(rid, 0):
                 rep_last_seq[rid] = int(b["rowid"])
-            b_start = datetime.fromisoformat(b["slot_start"])
-            b_end = datetime.fromisoformat(b["slot_end"])
+            b_start = _parse_msk(b["slot_start"])
+            b_end = _parse_msk(b["slot_end"])
             if slot_start < b_end and slot_end > b_start:
                 busy_rep_ids.add(rid)
 

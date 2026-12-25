@@ -14,11 +14,12 @@ def test_password_reset_full_flow(client, monkeypatch):
     assert client.post('/api/v1/auth/password', headers=old_headers, json={'password': 'old-password-2027'}).status_code == 200
 
     monkeypatch.setenv('SBS_DEMO_MAIL', '1')
-    assert client.post('/api/v1/auth/password-reset/request', json={'email': 'missing@example.org'}).status_code == 404
+    missing = client.post('/api/v1/auth/password-reset/request', json={'email': 'missing@example.org'})
+    assert missing.status_code == 200 and missing.json() == {'status': 'success', 'contact': '***@***'}
     req = client.post('/api/v1/auth/password-reset/request', json={'email': 'RESET@example.org'})
     assert req.status_code == 200, req.text
     body = req.json()
-    assert body['contact'] == 'r***@example.org'
+    assert body['contact'] == '***@***'
     assert len(body['demo_code']) == 6
     assert client.post('/api/v1/auth/password-reset/confirm', json={
         'email': 'reset@example.org', 'code': '000000' if body['demo_code'] != '000000' else '111111',

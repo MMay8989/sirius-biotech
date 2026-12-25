@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.rememberRemoteBitmap
 import kotlin.math.abs
 import kotlin.math.min
@@ -2035,6 +2036,9 @@ fun MssZoomableImageOverlay(
 ) {
     val activeImageUrl = imageUrl?.takeIf { it.isNotBlank() }
     val visible = activeImageUrl != null
+    PlatformBackHandler(enabled = visible) {
+        onDismiss()
+    }
     var lastUrl by remember { mutableStateOf("") }
     if (activeImageUrl != null) {
         lastUrl = activeImageUrl

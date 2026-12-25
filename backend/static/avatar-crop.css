@@ -7,12 +7,13 @@
   border-radius: 18px;
   background: #17191e;
   color: #fff;
+  color-scheme: dark;
   overscroll-behavior: contain;
   overflow: auto;
 }
 .avatar-crop::backdrop { background: rgb(0 0 0 / 78%); }
 .avatar-crop__panel { display: grid; gap: 12px; padding: 20px; }
-.avatar-crop h2 { margin: 0; font: inherit; font-size: 23px; font-weight: 700; }
+.avatar-crop h2 { margin: 0; font: inherit; font-size: 23px; font-weight: 700; color: #fff; }
 .avatar-crop p { margin: 0; font-size: 14px; line-height: 1.45; color: #d5d8df; }
 .avatar-crop__canvas {
   display: block;
@@ -25,10 +26,31 @@
   cursor: grab;
 }
 .avatar-crop__canvas:active { cursor: grabbing; }
-.avatar-crop__zoom { display: flex; align-items: center; gap: 14px; font-size: 15px; }
-.avatar-crop__zoom input { flex: 1; min-width: 0; height: 40px; accent-color: #e6ebff; }
+.avatar-crop .avatar-crop__zoom {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: #fff;
+}
+.avatar-crop .avatar-crop__zoom span { color: #fff; }
+.avatar-crop .avatar-crop__zoom input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: 40px;
+  min-height: 40px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: #e6ebff;
+}
+.avatar-crop .avatar-crop__zoom input:focus { background: transparent; }
 .avatar-crop__actions { display: flex; gap: 12px; }
-.avatar-crop__actions button {
+.avatar-crop .avatar-crop__actions button {
   flex: 1;
   min-height: 48px;
   padding: 10px 14px;
@@ -39,7 +61,9 @@
   font: inherit;
   cursor: pointer;
 }
-.avatar-crop__actions .avatar-crop__confirm { background: #e6ebff; color: #202438; }
+.avatar-crop .avatar-crop__actions button:hover:not(:disabled) { background: #363b47; color: #fff; }
+.avatar-crop .avatar-crop__actions .avatar-crop__confirm { background: #e6ebff; color: #202438; }
+.avatar-crop .avatar-crop__actions .avatar-crop__confirm:hover:not(:disabled) { background: #d6dffc; color: #202438; }
 .avatar-crop :focus-visible { outline: 3px solid #9fc8ff; outline-offset: 3px; }
 .avatar-crop__actions button:disabled { opacity: .6; cursor: wait; }
 .avatar-crop .avatar-crop__error { color: #ffc4bd; }

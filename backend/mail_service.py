@@ -103,10 +103,21 @@ def queue_invitation(c, person, code):
         c.execute('INSERT INTO mail_subscriptions(token,person_id,email) VALUES(?,?,?)',(token,person['id'],email))
     else:
         token = subscription['token']
-    # Repeated button clicks must not enqueue duplicate copies while a send is pending.
-    previous = c.execute("SELECT id FROM mail_outbox WHERE person_id=? AND recipient=? AND status IN ('queued','sending') ORDER BY created_at DESC LIMIT 1",(person['id'],email)).fetchone()
-    if previous:
-        return previous['id']
+    # Repeated button clicks must not enqueue duplicate copies while the SAME code is queued or sending.
+    # If the access code was rotated while an older job is still 'sending', enqueue a new job with the new code (P2-04).
+    previous = c.execute(
+        "SELECT id, status, payload FROM mail_outbox "
+        "WHERE person_id=? AND recipient=? AND status IN ('queued','sending') "
+        "ORDER BY created_at DESC LIMIT 1",
+        (person['id'], email),
+    ).fetchone()
+    if previous and previous['payload']:
+        try:
+            prev_data = json.loads(unseal(previous['payload']))
+            if isinstance(prev_data, dict) and hmac.compare_digest(str(prev_data.get('code', '')), str(code)):
+                return previous['id']
+        except Exception:
+            pass
     now = time.time()
     identifier = secrets.token_hex(16)
     raw_from = os.environ.get('SBS_SMTP_FROM', '').strip()

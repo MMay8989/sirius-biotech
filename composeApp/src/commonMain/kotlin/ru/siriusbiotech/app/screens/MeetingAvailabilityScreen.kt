@@ -114,12 +114,19 @@ data class MeetingAvailabilityResult(
     val slotsByDate: Map<String, Set<String>>,
     val mergedIntervals: List<AvailabilityIntervalUi>,
     val dailyMeetingCap: Int,
+    val unavailableAll: Boolean = mergedIntervals.isEmpty(),
 )
 
 val SUMMIT_AVAILABILITY_DAYS: List<SummitAvailabilityDay> = listOf(
     SummitAvailabilityDay("2027-05-20", "20 мая", "Чт, 20 мая 2027"),
     SummitAvailabilityDay("2027-05-21", "21 мая", "Пт, 21 мая 2027"),
     SummitAvailabilityDay("2027-05-22", "22 мая", "Сб, 22 мая 2027"),
+)
+
+private val SUMMIT_AVAILABILITY_DAYS_EN: List<SummitAvailabilityDay> = listOf(
+    SummitAvailabilityDay("2027-05-20", "May 20", "Thu, May 20, 2027"),
+    SummitAvailabilityDay("2027-05-21", "May 21", "Fri, May 21, 2027"),
+    SummitAvailabilityDay("2027-05-22", "May 22", "Sat, May 22, 2027"),
 )
 
 /**
@@ -135,7 +142,8 @@ val AVAILABILITY_30_MIN_SLOTS: List<String> = (0 until 20).map { index ->
  * 21 boundary ticks (09:00 .. 19:00 in 30-min steps) for MSS dual-wheel IntervalPicker.
  */
 private val INTERVAL_BOUNDARY_TIMES: List<String> = AVAILABILITY_30_MIN_SLOTS + "19:00"
-private val DAY_WEEKDAYS: List<String> = listOf("Чт", "Пт", "Сб")
+private val DAY_WEEKDAYS_RU: List<String> = listOf("Чт", "Пт", "Сб")
+private val DAY_WEEKDAYS_EN: List<String> = listOf("Thu", "Fri", "Sat")
 private val MORNING_SLOTS: Set<String> = AVAILABILITY_30_MIN_SLOTS.filter { it < "13:00" }.toSet()
 private val AFTERNOON_SLOTS: Set<String> = AVAILABILITY_30_MIN_SLOTS.filter { it >= "13:00" }.toSet()
 private val LUNCH_BREAK_SLOTS: Set<String> = setOf("13:00", "13:30")
@@ -255,14 +263,22 @@ private fun suggestNewIntervalRange(
     return startClock to endClock
 }
 
-private fun formatDurationRu(totalMinutes: Int): String {
-    if (totalMinutes <= 0) return "Нет интервалов"
+private fun formatDuration(totalMinutes: Int, ru: Boolean): String {
+    if (totalMinutes <= 0) return if (ru) "Нет интервалов" else "No intervals"
     val hours = totalMinutes / 60
     val mins = totalMinutes % 60
-    return when {
-        mins == 0 -> "$hours ч"
-        hours == 0 -> "$mins мин"
-        else -> "$hours ч $mins мин"
+    return if (ru) {
+        when {
+            mins == 0 -> "$hours ч"
+            hours == 0 -> "$mins мин"
+            else -> "$hours ч $mins мин"
+        }
+    } else {
+        when {
+            mins == 0 -> "${hours}h"
+            hours == 0 -> "${mins}m"
+            else -> "${hours}h ${mins}m"
+        }
     }
 }
 
@@ -282,15 +298,30 @@ fun MeetingAvailabilityScreen(
     saving: Boolean = false,
     onSave: (MeetingAvailabilityResult) -> Unit = {},
     onBack: () -> Unit = {},
+    ru: Boolean = true,
+    initialUnavailableAll: Boolean = false,
 ) {
-    val baselineSlots = remember(initialSlotsByDate, busySlotsByDate) {
+    val localizedDays = if (ru) SUMMIT_AVAILABILITY_DAYS else SUMMIT_AVAILABILITY_DAYS_EN
+    val dayWeekdays = if (ru) DAY_WEEKDAYS_RU else DAY_WEEKDAYS_EN
+    val baselineSlots = remember(initialSlotsByDate, busySlotsByDate, initialUnavailableAll) {
         SUMMIT_AVAILABILITY_DAYS.associate { day ->
-            val busy = busySlotsByDate[day.dateIso].orEmpty()
-            day.dateIso to (initialSlotsByDate[day.dateIso].orEmpty() - busy)
+            if (initialUnavailableAll) {
+                day.dateIso to emptySet()
+            } else {
+                val busy = busySlotsByDate[day.dateIso].orEmpty()
+                day.dateIso to (initialSlotsByDate[day.dateIso].orEmpty() - busy)
+            }
+        }
+    }
+    val capOptions = remember(initialDailyCap) {
+        if (initialDailyCap in DAILY_CAP_OPTIONS || initialDailyCap !in 1..50) {
+            DAILY_CAP_OPTIONS
+        } else {
+            (DAILY_CAP_OPTIONS + initialDailyCap).sorted()
         }
     }
     val baselineDailyCap = remember(initialDailyCap) {
-        if (initialDailyCap in DAILY_CAP_OPTIONS) initialDailyCap else 6
+        initialDailyCap.coerceIn(1, 50).takeIf { initialDailyCap in 1..50 } ?: 6
     }
 
     var selectedDayIndex by remember { mutableIntStateOf(0) }
@@ -298,7 +329,9 @@ fun MeetingAvailabilityScreen(
     var savedBaselineSlots by remember(baselineSlots) { mutableStateOf(baselineSlots) }
     var dailyCap by remember(baselineDailyCap) { mutableIntStateOf(baselineDailyCap) }
     var savedBaselineDailyCap by remember(baselineDailyCap) { mutableIntStateOf(baselineDailyCap) }
-    var hasConfiguredIntervals by remember(baselineSlots) { mutableStateOf(false) }
+    var hasConfiguredIntervals by remember(baselineSlots, initialUnavailableAll) {
+        mutableStateOf(initialUnavailableAll || baselineSlots.values.all { it.isEmpty() })
+    }
 
     // Remember last non-empty selection per day so toggling the MSS day switch OFF -> ON restores cleanly
     val lastNonEmptyByDay = remember(baselineSlots) {
@@ -328,7 +361,7 @@ fun MeetingAvailabilityScreen(
         daysListState.animateScrollToItem(selectedDayIndex.coerceIn(SUMMIT_AVAILABILITY_DAYS.indices))
     }
 
-    val activeDay = SUMMIT_AVAILABILITY_DAYS[selectedDayIndex.coerceIn(SUMMIT_AVAILABILITY_DAYS.indices)]
+    val activeDay = localizedDays[selectedDayIndex.coerceIn(localizedDays.indices)]
     val activeDaySelected = slotsByDate[activeDay.dateIso].orEmpty()
     val activeDayBusy = busySlotsByDate[activeDay.dateIso].orEmpty()
     val activeDayIntervals = remember(activeDay.dateIso, activeDaySelected) {
@@ -386,6 +419,7 @@ fun MeetingAvailabilityScreen(
                 slotsByDate = finalSlots,
                 mergedIntervals = mergeAvailabilitySlotsToIntervals(finalSlots),
                 dailyMeetingCap = dailyCap,
+                unavailableAll = finalSlots.values.all { it.isEmpty() },
             ),
         )
     }
@@ -437,8 +471,9 @@ fun MeetingAvailabilityScreen(
     ) {
         // Authentic MSS Top Bar with Back button (`←`)
         MssTopBar(
-            title = "Время для встреч",
+            title = if (ru) "Время для встреч" else "Meeting availability",
             onBack = { requestBack() },
+            backContentDescription = if (ru) "Назад" else "Back",
             backgroundColor = SiriusColors.Background,
             scrolled = false,
         )
@@ -482,7 +517,7 @@ fun MeetingAvailabilityScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     WireText(
-                        text = "Дни события",
+                        text = if (ru) "Дни события" else "Event days",
                         size = 14.sp,
                         lineHeight = 20.sp,
                         weight = FontWeight.Medium,
@@ -491,7 +526,7 @@ fun MeetingAvailabilityScreen(
                         modifier = Modifier.weight(1f),
                     )
                     WireText(
-                        text = "20–22 мая 2027",
+                        text = if (ru) "20–22 мая 2027" else "May 20–22, 2027",
                         size = 12.sp,
                         lineHeight = 16.sp,
                         weight = FontWeight.Normal,
@@ -510,7 +545,7 @@ fun MeetingAvailabilityScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     itemsIndexed(
-                        items = SUMMIT_AVAILABILITY_DAYS,
+                        items = localizedDays,
                         key = { _, day -> day.dateIso },
                     ) { index, day ->
                         val daySlots = slotsByDate[day.dateIso].orEmpty()
@@ -518,7 +553,7 @@ fun MeetingAvailabilityScreen(
                         val status = computeDayStatus(daySlots, dayBusy, hasConfiguredIntervals)
                         val selected = index == selectedDayIndex
                         MssAvailabilityDayTile(
-                            weekday = DAY_WEEKDAYS.getOrElse(index) { "" },
+                            weekday = dayWeekdays.getOrElse(index) { "" },
                             dayDigit = day.dateIso.takeLast(2),
                             status = status,
                             selected = selected,
@@ -557,9 +592,9 @@ fun MeetingAvailabilityScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 WireText(
                                     text = if (activeDayStatus == DayAvailabilityStatus.EMPTY) {
-                                        "Недоступен для встреч"
+                                        if (ru) "Недоступен для встреч" else "Unavailable for meetings"
                                     } else {
-                                        "Доступен для встреч"
+                                        if (ru) "Доступен для встреч" else "Available for meetings"
                                     },
                                     size = 14.sp,
                                     lineHeight = 20.sp,
@@ -568,7 +603,7 @@ fun MeetingAvailabilityScreen(
                                     letterSpacing = 0.sp,
                                 )
                                 WireText(
-                                    text = "${activeDay.fullLabel} · ${formatDurationRu(activeDaySelected.size * 30)}",
+                                    text = "${activeDay.fullLabel} · ${formatDuration(activeDaySelected.size * 30, ru)}",
                                     size = 12.sp,
                                     lineHeight = 16.sp,
                                     weight = FontWeight.Normal,
@@ -608,9 +643,17 @@ fun MeetingAvailabilityScreen(
                             val isEmpty = activeDayStatus == DayAvailabilityStatus.EMPTY
                             MssAvailabilityHintRow(
                                 text = if (isEmpty) {
-                                    "У вас не выбраны интервалы для встреч. Вам не смогут назначить встречу в этот день."
+                                    if (ru) {
+                                        "У вас не выбраны интервалы для встреч. Вам не смогут назначить встречу в этот день."
+                                    } else {
+                                        "You have no meeting intervals selected. Others won't be able to schedule meetings on this day."
+                                    }
                                 } else {
-                                    "Все время выбрано как доступное. Если в какое-то время вы не доступны для встреч, измените интервалы"
+                                    if (ru) {
+                                        "Все время выбрано как доступное. Если в какое-то время вы не доступны для встреч, измените интервалы"
+                                    } else {
+                                        "All time is marked as available. If you are unavailable at any time, adjust the intervals."
+                                    }
                                 },
                                 iconTint = if (isEmpty) SiriusColors.Danger else SiriusColors.Muted,
                                 modifier = Modifier.padding(top = 16.dp),
@@ -671,7 +714,7 @@ fun MeetingAvailabilityScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 WireText(
-                                    text = "Добавить интервал",
+                                    text = if (ru) "Добавить интервал" else "Add interval",
                                     size = 14.sp,
                                     lineHeight = 20.sp,
                                     weight = FontWeight.Medium,
@@ -690,8 +733,12 @@ fun MeetingAvailabilityScreen(
                         // Expandable Card 1: Fine-grained 30-min Slots + Quick Day Presets
                         MssExpandableSectionHeader(
                             icon = WireIcons.ClockAlarm,
-                            title = "Слоты по 30 минут",
-                            subtitle = "${activeDaySelected.size} из ${AVAILABILITY_30_MIN_SLOTS.size} слотов · ${activeDay.shortLabel}",
+                            title = if (ru) "Слоты по 30 минут" else "30-minute slots",
+                            subtitle = if (ru) {
+                                "${activeDaySelected.size} из ${AVAILABILITY_30_MIN_SLOTS.size} слотов · ${activeDay.shortLabel}"
+                            } else {
+                                "${activeDaySelected.size} of ${AVAILABILITY_30_MIN_SLOTS.size} slots · ${activeDay.shortLabel}"
+                            },
                             expanded = slotsExpanded,
                             onToggle = { slotsExpanded = !slotsExpanded },
                         )
@@ -707,28 +754,28 @@ fun MeetingAvailabilityScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     AvailabilityPresetChip(
-                                        label = "Утро",
+                                        label = if (ru) "Утро" else "Morning",
                                         active = activeDaySelected.isNotEmpty() &&
                                             activeDaySelected == (MORNING_SLOTS - activeDayBusy),
                                         onClick = { updateDaySlots(activeDay.dateIso, MORNING_SLOTS) },
                                         modifier = Modifier.weight(1f),
                                     )
                                     AvailabilityPresetChip(
-                                        label = "День",
+                                        label = if (ru) "День" else "Afternoon",
                                         active = activeDaySelected.isNotEmpty() &&
                                             activeDaySelected == (AFTERNOON_SLOTS - activeDayBusy),
                                         onClick = { updateDaySlots(activeDay.dateIso, AFTERNOON_SLOTS) },
                                         modifier = Modifier.weight(1f),
                                     )
                                     AvailabilityPresetChip(
-                                        label = "Весь день",
+                                        label = if (ru) "Весь день" else "All day",
                                         active = activeDaySelected.isNotEmpty() &&
                                             activeDaySelected == (ALL_DAY_SLOTS - activeDayBusy),
                                         onClick = { updateDaySlots(activeDay.dateIso, ALL_DAY_SLOTS) },
                                         modifier = Modifier.weight(1f),
                                     )
                                     AvailabilityPresetChip(
-                                        label = "Сброс",
+                                        label = if (ru) "Сброс" else "Clear",
                                         active = false,
                                         danger = true,
                                         onClick = { updateDaySlots(activeDay.dateIso, emptySet()) },
@@ -755,6 +802,7 @@ fun MeetingAvailabilityScreen(
                                                         endClock = slotEndClock(slot),
                                                         selected = isSelected,
                                                         busy = isBusy,
+                                                        busyLabel = if (ru) "Занято" else "Busy",
                                                         onClick = {
                                                             if (!isBusy) {
                                                                 val next = if (isSelected) {
@@ -783,8 +831,8 @@ fun MeetingAvailabilityScreen(
                         // Expandable Card 2: Schedule Preferences (MSS Switches + Daily Cap)
                         MssExpandableSectionHeader(
                             icon = WireIcons.Hourglass,
-                            title = "Параметры расписания",
-                            subtitle = "До $dailyCap встреч в день",
+                            title = if (ru) "Параметры расписания" else "Schedule preferences",
+                            subtitle = if (ru) "До $dailyCap встреч в день" else "Up to $dailyCap meetings/day",
                             expanded = paramsExpanded,
                             onToggle = { paramsExpanded = !paramsExpanded },
                         )
@@ -795,8 +843,8 @@ fun MeetingAvailabilityScreen(
                                     .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                             ) {
                                 MssSwitchSettingRow(
-                                    title = "Перерыв на обед (13:00–14:00)",
-                                    subtitle = "Исключить обеденный час в выбранный день",
+                                    title = if (ru) "Перерыв на обед (13:00–14:00)" else "Lunch break (13:00–14:00)",
+                                    subtitle = if (ru) "Исключить обеденный час в выбранный день" else "Exclude lunch hour on the selected day",
                                     checked = lunchBreakExcluded,
                                     enabled = activeDaySelected.isNotEmpty(),
                                     onCheckedChange = { excludeLunch ->
@@ -812,8 +860,8 @@ fun MeetingAvailabilityScreen(
                                 MssDivider(modifier = Modifier.padding(vertical = 10.dp))
 
                                 MssSwitchSettingRow(
-                                    title = "Одинаково на все дни",
-                                    subtitle = "Применить расписание дня ко всем 3 дням саммита",
+                                    title = if (ru) "Одинаково на все дни" else "Same for all days",
+                                    subtitle = if (ru) "Применить расписание дня ко всем 3 дням саммита" else "Apply this day's schedule to all 3 summit days",
                                     checked = sameScheduleAllDays,
                                     enabled = true,
                                     onCheckedChange = { enableSync ->
@@ -835,7 +883,7 @@ fun MeetingAvailabilityScreen(
                                 MssDivider(modifier = Modifier.padding(vertical = 10.dp))
 
                                 WireText(
-                                    text = "Лимит встреч в день",
+                                    text = if (ru) "Лимит встреч в день" else "Daily meeting limit",
                                     size = 14.sp,
                                     lineHeight = 20.sp,
                                     weight = FontWeight.Medium,
@@ -843,7 +891,7 @@ fun MeetingAvailabilityScreen(
                                     letterSpacing = 0.sp,
                                 )
                                 WireText(
-                                    text = "Максимум подтверждённых встреч",
+                                    text = if (ru) "Максимум подтверждённых встреч" else "Maximum confirmed meetings",
                                     size = 12.sp,
                                     lineHeight = 16.sp,
                                     weight = FontWeight.Normal,
@@ -852,10 +900,12 @@ fun MeetingAvailabilityScreen(
                                     modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
                                 )
                                 SegmentedTabs(
-                                    options = remember { DAILY_CAP_OPTIONS.map { "$it встреч" } },
-                                    selectedIndex = DAILY_CAP_OPTIONS.indexOf(dailyCap).coerceAtLeast(0),
+                                    options = remember(capOptions, ru) {
+                                        capOptions.map { if (ru) "$it встреч" else "$it meetings" }
+                                    },
+                                    selectedIndex = capOptions.indexOf(dailyCap).coerceAtLeast(0),
                                     onSelect = { idx ->
-                                        dailyCap = DAILY_CAP_OPTIONS.getOrElse(idx) { 6 }
+                                        dailyCap = capOptions.getOrElse(idx) { 6 }
                                     },
                                 )
                             }
@@ -881,7 +931,7 @@ fun MeetingAvailabilityScreen(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         SiriusButton(
-                            text = "Сохранить",
+                            text = if (ru) "Сохранить" else "Save",
                             onClick = { onSaveClicked() },
                             loading = saving,
                             height = 52.dp,
@@ -926,6 +976,7 @@ fun MeetingAvailabilityScreen(
     if (editor != null) {
         MssIntervalPickerBottomSheet(
             editor = editor,
+            ru = ru,
             onDismiss = { intervalEditor = null },
             onDelete = if (editor.editingInterval != null) {
                 {
@@ -966,7 +1017,7 @@ fun MeetingAvailabilityScreen(
                 onDismissRequest = { activeAlert = null },
                 text = {
                     WireText(
-                        text = "Выйти без сохранения?",
+                        text = if (ru) "Выйти без сохранения?" else "Exit without saving?",
                         size = 15.sp,
                         lineHeight = 22.sp,
                         color = SiriusColors.Ink,
@@ -975,7 +1026,7 @@ fun MeetingAvailabilityScreen(
                 },
                 confirmButton = {
                     DialogActionButton(
-                        text = "Да",
+                        text = if (ru) "Да" else "Yes",
                         color = SiriusColors.Accent,
                         onClick = {
                             activeAlert = null
@@ -985,7 +1036,7 @@ fun MeetingAvailabilityScreen(
                 },
                 dismissButton = {
                     DialogActionButton(
-                        text = "Отмена",
+                        text = if (ru) "Отмена" else "Cancel",
                         color = SiriusColors.Muted,
                         onClick = { activeAlert = null },
                     )
@@ -1000,7 +1051,11 @@ fun MeetingAvailabilityScreen(
                 onDismissRequest = { activeAlert = null },
                 text = {
                     WireText(
-                        text = "Указать такое же время для встреч для остальных дней?",
+                        text = if (ru) {
+                            "Указать такое же время для встреч для остальных дней?"
+                        } else {
+                            "Apply the same meeting availability to all other days?"
+                        },
                         size = 15.sp,
                         lineHeight = 22.sp,
                         color = SiriusColors.Ink,
@@ -1009,7 +1064,7 @@ fun MeetingAvailabilityScreen(
                 },
                 confirmButton = {
                     DialogActionButton(
-                        text = "Да",
+                        text = if (ru) "Да" else "Yes",
                         color = SiriusColors.Accent,
                         onClick = {
                             val synced = applyActiveDayToAllDays(activeDaySelected)
@@ -1020,7 +1075,7 @@ fun MeetingAvailabilityScreen(
                 },
                 dismissButton = {
                     DialogActionButton(
-                        text = "Нет",
+                        text = if (ru) "Нет" else "No",
                         color = SiriusColors.Muted,
                         onClick = {
                             activeAlert = null
@@ -1034,6 +1089,7 @@ fun MeetingAvailabilityScreen(
         }
 
         AvailabilityAlertKind.TOO_LITTLE_TIME -> {
+            val allDisabled = (pendingSaveSlots ?: slotsByDate).values.all { it.isEmpty() }
             AlertDialog(
                 onDismissRequest = {
                     activeAlert = null
@@ -1041,7 +1097,12 @@ fun MeetingAvailabilityScreen(
                 },
                 text = {
                     WireText(
-                        text = "Вы указали мало времени для встреч. Другим участникам будет сложно подобрать время для встречи с вами.",
+                        text = when {
+                            allDisabled && ru -> "Вы отключили все дни — другие участники не смогут назначать вам новые встречи."
+                            allDisabled -> "All days are disabled — other participants won't be able to schedule new meetings with you."
+                            ru -> "Вы указали мало времени для встреч. Другим участникам будет сложно подобрать время для встречи с вами."
+                            else -> "You specified very little time for meetings. Other participants may find it hard to pick a time with you."
+                        },
                         size = 15.sp,
                         lineHeight = 22.sp,
                         color = SiriusColors.Ink,
@@ -1050,7 +1111,7 @@ fun MeetingAvailabilityScreen(
                 },
                 confirmButton = {
                     DialogActionButton(
-                        text = "Продолжить",
+                        text = if (ru) "Продолжить" else "Continue",
                         color = SiriusColors.Accent,
                         onClick = {
                             commitSave(pendingSaveSlots ?: slotsByDate)
@@ -1059,7 +1120,7 @@ fun MeetingAvailabilityScreen(
                 },
                 dismissButton = {
                     DialogActionButton(
-                        text = "Вернуться к выбору",
+                        text = if (ru) "Вернуться к выбору" else "Back to selection",
                         color = SiriusColors.Muted,
                         onClick = {
                             activeAlert = null
@@ -1486,6 +1547,7 @@ private fun MssSlotGridButton(
     endClock: String,
     selected: Boolean,
     busy: Boolean,
+    busyLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1549,7 +1611,7 @@ private fun MssSlotGridButton(
         )
         if (busy) {
             WireText(
-                text = "Занято",
+                text = busyLabel,
                 size = 10.sp,
                 lineHeight = 12.sp,
                 weight = FontWeight.Medium,
@@ -1570,6 +1632,7 @@ private fun MssSlotGridButton(
 @Composable
 private fun MssIntervalPickerBottomSheet(
     editor: IntervalPickerEditorState,
+    ru: Boolean,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)?,
     onConfirm: (startClock: String, endClock: String) -> Unit,
@@ -1632,7 +1695,7 @@ private fun MssIntervalPickerBottomSheet(
                 ) {
                     Icon(
                         imageVector = WireIcons.Close,
-                        contentDescription = "Закрыть",
+                        contentDescription = if (ru) "Закрыть" else "Close",
                         tint = SiriusColors.Ink,
                         modifier = Modifier.size(22.dp),
                     )
@@ -1660,7 +1723,7 @@ private fun MssIntervalPickerBottomSheet(
                     ) {
                         Icon(
                             imageVector = WireIcons.Trash,
-                            contentDescription = "Удалить",
+                            contentDescription = if (ru) "Удалить" else "Delete",
                             tint = SiriusColors.Danger,
                             modifier = Modifier.size(22.dp),
                         )
@@ -1737,7 +1800,7 @@ private fun MssIntervalPickerBottomSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 WireText(
-                    text = "Сохранить",
+                    text = if (ru) "Сохранить" else "Save",
                     size = 14.sp,
                     lineHeight = 20.sp,
                     weight = FontWeight.Medium,

@@ -2,13 +2,17 @@ import {makeDismissible} from './dialog-dismiss.js';
 import {decodePhoto} from './photo-upload.js';
 // Entirely local: the caller decides whether to upload the confirmed square JPEG.
 let stylesheetReady;
-function loadStylesheet() {
+function loadStylesheet(ru = true) {
   if (!stylesheetReady) stylesheetReady = new Promise((resolve, reject) => {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = new URL('./avatar-crop.css', import.meta.url).href;
     link.onload = resolve;
-    link.onerror = () => { link.remove(); stylesheetReady = null; reject(new Error('Crop styles unavailable')); };
+    link.onerror = () => {
+      link.remove();
+      stylesheetReady = null;
+      reject(new Error(ru ? 'Не удалось загрузить стили редактора фото.' : 'Crop styles unavailable'));
+    };
     document.head.append(link);
   });
   return stylesheetReady;
@@ -16,17 +20,24 @@ function loadStylesheet() {
 
 /** @returns {Promise<Blob|null>} A 512 x 512 JPEG, or null when cancelled. */
 export async function cropAvatar(file, { language = 'ru' } = {}) {
+  const ru = String(language || 'ru').toLowerCase().startsWith('ru');
   if (!(file instanceof Blob) || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    throw new TypeError('JPEG or PNG required');
+    throw new TypeError(ru ? 'Выберите фото JPEG, PNG или WebP.' : 'JPEG, PNG or WebP required');
   }
-  if (file.size > 20 * 1024 * 1024) throw new Error('Photo exceeds 20 MiB');
-  await loadStylesheet();
+  if (file.size > 20 * 1024 * 1024) {
+    throw new Error(ru ? 'Размер фото — не более 20 МБ.' : 'Photo exceeds 20 MiB');
+  }
+  try {
+    await loadStylesheet(ru);
+  } catch {
+    throw new Error(ru ? 'Не удалось загрузить стили редактора фото.' : 'Crop styles unavailable');
+  }
   // createImageBitmap applies EXIF orientation and keeps the original aspect ratio.
-  const image = await decodePhoto(file);
+  const image = await decodePhoto(file, { language });
   if (!image.width || !image.height || image.width * image.height > 64000000) {
-    image.close?.(); throw new Error('Photo dimensions are too large');
+    image.close?.();
+    throw new Error(ru ? 'Слишком большое разрешение фото.' : 'Photo dimensions are too large');
   }
-  const ru = language.toLowerCase().startsWith('ru');
   const words = ru ? {
     title: 'Обрезать фото', help: 'Переместите фото и измените масштаб для аватара.',
     cancel: 'Отмена', use: 'Использовать фото', zoom: 'Масштаб', error: 'Не удалось обработать фото. Попробуйте ещё раз.'

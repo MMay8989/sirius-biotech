@@ -142,7 +142,7 @@ class NaviMapView(ctx: Context) : View(ctx) {
             val ic = when (c.kind) { "lift" -> icLift; "escalator" -> icEsc; else -> icStairsUp }
             drawIcon(cv, ic, tmp[0], tmp[1], s * 0.78f)
         }
-        // closures: tappable "no entry" signs
+        // closures: translucent red polygons / circles + read-only tappable "no entry" signs (parity with iOS)
         closureHits.clear()
         for (c in closures) {
             if (c.connId != 0) {
@@ -156,10 +156,33 @@ class NaviMapView(ctx: Context) : View(ctx) {
                 continue
             }
             if (c.floor != floor) continue
+            if (c.polygon.size >= 3) {
+                buildMaskPath(c.polygon)
+                pFill.color = 0x3AE53935
+                cv.drawPath(path, pFill)
+                pStroke.color = 0xB8E53935.toInt()
+                pStroke.strokeWidth = 1.6f * dp
+                pStroke.pathEffect = null
+                cv.drawPath(path, pStroke)
+                val badges = c.badgePoints.ifEmpty { listOf(c.x to c.y) }
+                for ((bx, by) in badges) {
+                    scr(bx, by)
+                    pFill.color = Color.argb(70, 0, 0, 0)
+                    cv.drawCircle(tmp[0], tmp[1] + 1.5f * dp, 13 * dp, pFill)
+                    drawIcon(cv, icNoEntry, tmp[0], tmp[1], 13 * dp, false)
+                    closureHits.add(c to floatArrayOf(tmp[0], tmp[1]))
+                }
+                continue
+            }
             scr(c.x, c.y)
             if (c.radius > 0) {
-                pFill.color = Color.argb(55, 229, 57, 53)
-                cv.drawCircle(tmp[0], tmp[1], (c.radius * v.scale).toFloat().coerceAtLeast(12 * dp), pFill)
+                val radiusPx = (c.radius * v.scale).toFloat().coerceAtLeast(12 * dp)
+                pFill.color = 0x3AE53935
+                cv.drawCircle(tmp[0], tmp[1], radiusPx, pFill)
+                pStroke.color = 0xB8E53935.toInt()
+                pStroke.strokeWidth = 1.4f * dp
+                pStroke.pathEffect = null
+                cv.drawCircle(tmp[0], tmp[1], radiusPx, pStroke)
             }
             pFill.color = Color.argb(70, 0, 0, 0); cv.drawCircle(tmp[0], tmp[1] + 1.5f * dp, 13 * dp, pFill)
             drawIcon(cv, icNoEntry, tmp[0], tmp[1], 13 * dp, false)
@@ -218,22 +241,25 @@ class NaviMapView(ctx: Context) : View(ctx) {
         }
     }
 
+    private fun pointInPoly(absX: Double, absY: Double, poly: List<Pair<Double, Double>>): Boolean {
+        if (poly.size < 3) return false
+        var inside = false
+        var j = poly.size - 1
+        for (i in poly.indices) {
+            val xi = poly[i].first; val yi = poly[i].second
+            val xj = poly[j].first; val yj = poly[j].second
+            val denom = if (yj != yi) (yj - yi) else 1e-12
+            if (((yi > absY) != (yj > absY)) && (absX < (xj - xi) * (absY - yi) / denom + xi)) {
+                inside = !inside
+            }
+            j = i
+        }
+        return inside
+    }
+
     private fun isPointMasked(absX: Double, absY: Double): Boolean {
         for (mz in maskedZones) {
-            if (mz.floor != floor || mz.polygon.size < 3) continue
-            val poly = mz.polygon
-            var inside = false
-            var j = poly.size - 1
-            for (i in poly.indices) {
-                val xi = poly[i].first; val yi = poly[i].second
-                val xj = poly[j].first; val yj = poly[j].second
-                val denom = if (yj != yi) (yj - yi) else 1e-12
-                if (((yi > absY) != (yj > absY)) && (absX < (xj - xi) * (absY - yi) / denom + xi)) {
-                    inside = !inside
-                }
-                j = i
-            }
-            if (inside) return true
+            if (mz.floor == floor && pointInPoly(absX, absY, mz.polygon)) return true
         }
         return false
     }
@@ -489,10 +515,18 @@ class NaviMapView(ctx: Context) : View(ctx) {
                 removeCallbacks(longPress)
                 if (!moved && !multi && !longFired && e.eventTime - downT < 400) {
                     val hit = closureHits.minByOrNull { hypot(it.second[0] - e.x, it.second[1] - e.y) }
-                    val ri = if (hit == null || hypot(hit.second[0] - e.x, hit.second[1] - e.y) >= 26 * dp) routeHit(e.x, e.y) else null
-                    if (hit != null && hypot(hit.second[0] - e.x, hit.second[1] - e.y) < 26 * dp) onClosureTap?.invoke(hit.first)
+                    val badgeHit = hit != null && hypot(hit.second[0] - e.x, hit.second[1] - e.y) < 26 * dp
+                    val worldPt = worldAt(e.x, e.y)
+                    val polyClosureHit = if (!badgeHit && worldPt != null) {
+                        closures.firstOrNull { c ->
+                            c.floor == floor && c.polygon.size >= 3 && pointInPoly(worldPt.first, worldPt.second, c.polygon)
+                        }
+                    } else null
+                    val ri = if (!badgeHit && polyClosureHit == null) routeHit(e.x, e.y) else null
+                    if (badgeHit) onClosureTap?.invoke(hit!!.first)
+                    else if (polyClosureHit != null) onClosureTap?.invoke(polyClosureHit)
                     else if (ri != null && onRouteTap != null) onRouteTap?.invoke(ri)
-                    else worldAt(e.x, e.y)?.let { onTap?.invoke(floor, it.first, it.second) }
+                    else worldPt?.let { onTap?.invoke(floor, it.first, it.second) }
                 } else if (moved && !multi) {
                     vt?.let { t -> t.computeCurrentVelocity(1000); if (hypot(t.xVelocity, t.yVelocity) > minFling) startFling(t.xVelocity, t.yVelocity) }
                 }

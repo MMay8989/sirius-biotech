@@ -1,17 +1,39 @@
 // Shared by the attendee PWA and organizer panel. All processing stays on device.
 export const SOURCE_LIMIT = 20 * 1024 * 1024;
 export const UPLOAD_LIMIT = 4 * 1024 * 1024;
-export async function decodePhoto(file) {
-  if (typeof createImageBitmap === 'function') return createImageBitmap(file, {imageOrientation:'from-image'});
-  const url=URL.createObjectURL(file),image=new Image();
-  try { image.src=url;await image.decode();return image; }
-  finally { URL.revokeObjectURL(url); }
+export async function decodePhoto(file, {language = 'ru'} = {}) {
+  const ru = String(language || 'ru').toLowerCase().startsWith('ru');
+  const decodeError = ru
+    ? 'Не удалось декодировать фото. Выберите другой файл JPEG, PNG или WebP.'
+    : 'Could not decode the photo. Choose another JPEG, PNG or WebP file.';
+  if (typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(file, {imageOrientation: 'from-image'});
+    } catch {
+      try {
+        return await createImageBitmap(file);
+      } catch {
+        throw new Error(decodeError);
+      }
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  try {
+    image.src = url;
+    await image.decode();
+    return image;
+  } catch {
+    throw new Error(decodeError);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 export async function preparePhoto(file, {language='ru'}={}) {
-  const ru=language.startsWith('ru');
+  const ru = String(language || 'ru').toLowerCase().startsWith('ru');
   if (!(file instanceof Blob) || !['image/jpeg','image/png','image/webp'].includes(file.type)) throw new Error(ru?'Выберите фото JPEG, PNG или WebP.':'Choose a JPEG, PNG or WebP photo.');
   if (file.size>SOURCE_LIMIT) throw new Error(ru?'Размер фото — не более 20 МБ.':'Choose a photo up to 20 MB.');
-  const image=await decodePhoto(file);
+  const image=await decodePhoto(file, {language});
   try {
     const width=image.width || image.naturalWidth,height=image.height || image.naturalHeight;
     if(!width||!height||width*height>100000000)throw new Error(ru?'Слишком большое разрешение фото.':'Photo dimensions are too large.');
