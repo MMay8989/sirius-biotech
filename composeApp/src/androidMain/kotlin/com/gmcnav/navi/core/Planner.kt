@@ -41,7 +41,7 @@ class Planner(val b: Building, val router: Router) {
         return Triple(x, y, 2.5 to null)
     }
 
-    /** Clock for scheduled СКУД places (tests may pin it). */
+    /** Clock for scheduled access windows (tests may pin it). */
     var clock: () -> Long = { System.currentTimeMillis() }
 
     fun plan(a: Place, z: Place, accessible: Boolean = false, extraAvoid: Set<Int> = emptySet()): List<Route> {
@@ -92,9 +92,9 @@ class Planner(val b: Building, val router: Router) {
     }
 
     /**
-     * The destination is unreachable with the user's access level: find the path that crosses СКУД as little as possible
-     * (restricted cells cost 120 s each), stop in front of the first barrier on it (≈ at the door), and route there.
-     * Never "route not found" only because of СКУД.
+     * The destination is unreachable with the user's access level: find the path that crosses restricted barriers as little as possible
+     * (restricted cells cost 120 s each), stop in front of the first barrier on it (~ at the door), and route there.
+     * Never "route not found" only because of a barrier.
      */
     private fun accessFallback(a: Place, z: Place, q: RouteQuery): List<Route> {
         if (b.access.isEmpty() && b.accessRooms.isEmpty()) return emptyList()
@@ -114,7 +114,7 @@ class Planner(val b: Building, val router: Router) {
                     val goal = toCross.states[maxOf(0, toCross.states.size - 1 - 5)]
                     val r0 = router.route(RouteQuery(q.starts, listOf(GridPt(goal / n, goal % n)), q.allow, q.avoidConn))
                     if (r0 != null) {
-                        val r = router.buildRoute(r0, "До прохода СКУД")
+                        val r = router.buildRoute(r0, "До прохода")
                         r.accessStop = line
                         r.startTitle = a.title; r.goalTitle = "${z.title} — ${line.note().replaceFirstChar { it.lowercase() }}"
                         r.maneuvers = ManeuverBuilder.build(b, r)
@@ -139,7 +139,7 @@ class Planner(val b: Building, val router: Router) {
         stop = maxOf(0, stop - 5)
         val goal = raw.states[stop]
         val r0 = router.route(RouteQuery(q.starts, listOf(GridPt(goal / n, goal % n)), q.allow, q.avoidConn)) ?: return emptyList()
-        val r = router.buildRoute(r0, "До прохода СКУД")
+        val r = router.buildRoute(r0, "До прохода")
         r.accessStop = line
         r.startTitle = a.title; r.goalTitle = "${z.title} — ${line.note().replaceFirstChar { it.lowercase() }}"
         r.maneuvers = ManeuverBuilder.build(b, r)
@@ -147,7 +147,7 @@ class Planner(val b: Building, val router: Router) {
     }
 
     /**
-     * No passage to the destination at all (not a СКУД matter): lead as close as possible — to the reachable cell nearest
+     * No passage to the destination at all: lead as close as possible — to the reachable cell nearest
      * to it (usually just in front of its door / wall), marked [Route.unreachable].
      */
     private fun nearestFallback(a: Place, z: Place, q: RouteQuery): List<Route> {
@@ -235,32 +235,10 @@ class Planner(val b: Building, val router: Router) {
         return out.toIntArray()
     }
 
-    /**
-     * Synthetic СКУД line for testing (until real lines arrive): perpendicular to the a→z route at fraction frac of its length,
-     * halfLen metres to each side.
-     */
-    fun syntheticAccessLine(a: Place, z: Place, frac: Double, level: Int, halfLen: Double = 6.0, id: Int = -1): AccessLine? {
-        val raw = synchronized(router) {
-            val lvl = router.userLevel; router.userLevel = 127
-            val r = router.route(RouteQuery(a.goals.take(1), z.goals)); router.userLevel = lvl; r
-        } ?: return null
-        val rt = router.buildRoute(raw, "")
-        val s = rt.length * frac
-        val (fi, x, y) = rt.pointAt(s); val h = rt.headingAt(s)
-        val px = kotlin.math.cos(h); val py = -kotlin.math.sin(h)     // perpendicular to (sin h, cos h)
-        return AccessLine(id, b.floorOf(fi), level, "Тестовая линия СКУД", doubleArrayOf(x - px * halfLen, x + px * halfLen),
-            doubleArrayOf(y - py * halfLen, y + py * halfLen))
-    }
-
-    /** Synthetic closed СКУД loop (square, half-size m) around a place: it is reachable only by crossing the line. */
-    fun syntheticAccessBox(p: Place, half: Double, level: Int, id: Int = -1): AccessLine =
-        AccessLine(id, p.floor, level, "Тестовый СКУД вокруг ${p.title.substringBefore(" ·")}",
-            doubleArrayOf(p.x - half, p.x + half, p.x + half, p.x - half, p.x - half), doubleArrayOf(p.y - half, p.y - half, p.y + half, p.y + half, p.y - half))
-
     /** "Моё местоположение" as a start point. */
     fun placeFromFix(floor: Int, x: Double, y: Double): Place? {
         val fi = b.fi(floor); if (fi < 0) return null
-        val cell = b.snap(fi, b.row(y), b.col(x), 40) { router.walkable(fi, it) }     // inside a СКУД room is a valid start
+        val cell = b.snap(fi, b.row(y), b.col(x), 40) { router.walkable(fi, it) }
         if (cell < 0) return null
         return Place("me", "Моё местоположение", Building.floorName(floor), floor, b.xOf(cell % b.cols), b.yOf(cell / b.cols), listOf(GridPt(fi, cell)))
     }

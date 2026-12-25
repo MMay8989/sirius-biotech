@@ -507,7 +507,7 @@ fun NotificationSettingsScreen(state: AppState) {
         ) {
             Spacer(Modifier.height(10.dp))
             WireText(
-                "Выберите, о чём присылать уведомления. Push-уведомления появятся в demo backend.",
+                "Выберите, о чём присылать уведомления.",
                 size = 14.sp,
                 lineHeight = 20.sp,
                 color = SiriusColors.Muted,
@@ -573,7 +573,7 @@ fun AboutAppScreen(state: AppState) {
             AppCard(padding = PaddingValues(17.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     WireText("Версия", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted, modifier = Modifier.weight(1f))
-                    WireText("${state.appVersionName()}, demo", size = 13.sp, lineHeight = 17.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
+                    WireText(state.appVersionName(), size = 13.sp, lineHeight = 17.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
                 }
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
@@ -792,16 +792,6 @@ fun DeleteAccountScreen(state: AppState) {
                         textAlign = TextAlign.Center,
                     )
                 }
-                if (challenge.demoCode.isNotBlank()) {
-                    WireText(
-                        "Демо-код: ${challenge.demoCode}",
-                        size = 12.sp,
-                        lineHeight = 16.sp,
-                        color = SiriusColors.Muted,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
             val generalError = state.deleteError
             if (challenge == null && !generalError.isNullOrBlank()) {
@@ -949,16 +939,6 @@ fun PasswordSetupScreen(state: AppState) {
                         lineHeight = 17.sp,
                         color = SiriusColors.TealDark,
                     )
-                    if (!challenge?.demoCode.isNullOrBlank()) {
-                        WireText(
-                            text = "Демо-код: ${challenge?.demoCode.orEmpty()}",
-                            size = 12.5.sp,
-                            lineHeight = 17.sp,
-                            weight = FontWeight.SemiBold,
-                            color = SiriusColors.Ink,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
                 }
             }
 

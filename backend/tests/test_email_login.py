@@ -38,7 +38,7 @@ def test_email_code_login_and_password_metadata(client, monkeypatch):
     assert req.status_code == 200, req.text
     assert req.json()['contact'] == 'e***@example.org' and len(req.json()['demo_code']) == 6
     bad = client.post('/api/v1/me/password/change', headers=h, json={'code': '000000' if req.json()['demo_code'] != '000000' else '111111', 'password': 'changed-password-2027'})
-    assert bad.status_code == 401
+    assert bad.status_code == 400
     changed = client.post('/api/v1/me/password/change', headers=h, json={'code': req.json()['demo_code'], 'password': 'changed-password-2027'})
     assert changed.status_code == 200, changed.text
     assert changed.json()['passwordSet'] is True and changed.json()['passwordChangedAt'] != updated['passwordChangedAt']

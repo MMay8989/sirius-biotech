@@ -63,6 +63,7 @@ import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireChip
+import ru.siriusbiotech.app.design.WireCheckbox
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
 
@@ -168,22 +169,6 @@ fun OtpScreen(state: AppState) {
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.otpDemoCode.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(SiriusShape)
-                            .background(SiriusColors.TealTint)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        WireText(
-                            text = "Демо-код: ${state.otpDemoCode}",
-                            size = 12.sp,
-                            lineHeight = 15.sp,
-                            weight = FontWeight.SemiBold,
-                            color = SiriusColors.TealDark,
-                        )
-                    }
-                }
                 Spacer(Modifier.weight(1f))
                 if (secondsLeft > 0) {
                     WireText(
@@ -345,24 +330,6 @@ fun RecoveryScreen(state: AppState) {
                             lineHeight = 18.sp,
                             color = SiriusColors.TealDark,
                         )
-                        if (state.recoveryDemoCode.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            AppCard(
-                                background = SiriusColors.TealTint,
-                                borderColor = Color(0xFFBFDCDC),
-                                padding = androidx.compose.foundation.layout.PaddingValues(14.dp),
-                            ) {
-                                WireText("Демо-режим доставки", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.TealDark)
-                                WireText(
-                                    text = "Демо-код: ${state.recoveryDemoCode}",
-                                    size = 14.5.sp,
-                                    lineHeight = 18.sp,
-                                    weight = FontWeight.Bold,
-                                    color = SiriusColors.Ink,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                        }
                         Spacer(Modifier.height(12.dp))
                         SiriusTextField(
                             label = "Код из письма",
@@ -635,6 +602,38 @@ fun OnboardingScreen(state: AppState) {
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if (state.onboardingRequiresConsent) {
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(SiriusShape)
+                                    .clickable {
+                                        state.onboardingConsentAccepted = !state.onboardingConsentAccepted
+                                        localError = null
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                WireCheckbox(
+                                    checked = state.onboardingConsentAccepted,
+                                    onCheckedChange = {
+                                        state.onboardingConsentAccepted = it
+                                        localError = null
+                                    },
+                                    onDark = true,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                WireText(
+                                    text = "Я согласен на обработку персональных данных",
+                                    size = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    weight = FontWeight.Medium,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }

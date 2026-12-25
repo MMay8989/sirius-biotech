@@ -98,7 +98,7 @@ class Search(private val b: Building) {
         val sameName = b.conns.groupingBy { it.shortName }.eachCount()
         for (c in b.conns) {
             val p = c.pos.getValue(c.floors.first())
-            // several connectors with one name (Рекордов 15: «Лифт» ×4): tell them apart by the section / area they are in
+            // several connectors with one name: tell them apart by the section / area they are in
             val where = if ((sameName[c.shortName] ?: 0) > 1 && c.near == null) connArea(c)?.let { " · $it" } ?: "" else ""
             items.add(SearchItem(c.shortName, c.floors.joinToString("–") + " этажи" + (c.near?.let { " · у $it" } ?: "") + where,
                 norm("${c.name} ${c.kindRu} ${c.kind}$where"), 3, c.floors.first(), p[0], p[1], c.kind) { placeFromConn(c) })
@@ -163,6 +163,8 @@ class Search(private val b: Building) {
         listOf("лестниц", "stair"),
         listOf("эскалатор", "escalator"),
         listOf("аудитор", "зал", "лекц"),
+        listOf("стенд", "stand", "booth", "выставк"),
+        listOf("партнеринг", "партнерств", "переговорн", "встреч"),
     )
 
     private fun wordMatches(key: String, w: String): Boolean {

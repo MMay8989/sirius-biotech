@@ -27,6 +27,7 @@ val SiriusShape = RoundedCornerShape(10.dp)
  * for the working APK until hi-fi is complete).
  */
 object SiriusColors {
+    val isDark = false
     val Ink = Color(0xFF1F2A2C)
     val Muted = Color(0xFF748184)
     val SoftBg = Color(0xFFEEF2F2)

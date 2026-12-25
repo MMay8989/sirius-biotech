@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Encrypted SQLite Backup Timer for Sirius.Biotech 2027 (03:15 UTC)
+Documentation=file:///opt/sirius-biotech/deploy/README.md
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=sbs-backup.service
+
+[Install]
+WantedBy=timers.target

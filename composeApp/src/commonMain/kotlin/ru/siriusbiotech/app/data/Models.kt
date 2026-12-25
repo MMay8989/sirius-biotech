@@ -101,6 +101,9 @@ data class UserProfile(
     val phoneVisibility: String = "after_meeting",
     val passwordSet: Boolean = false,
     val passwordChangedAt: String = "",
+    val emailVerified: Boolean = true,
+    val profileCompleted: Boolean = true,
+    val consentAcceptedAt: String = "",
 ) {
     val initials: String get() = initialsOf(name)
     val firstName: String get() = givenName.ifBlank { firstNameOf(name) }
@@ -131,6 +134,7 @@ data class OwnProfilePatch(
     val interests: List<String>? = null,
     val emailVisibility: String? = null,
     val phoneVisibility: String? = null,
+    val consent: Boolean? = null,
 )
 
 data class SessionItem(
@@ -252,7 +256,7 @@ data class SessionInfo(
     val createdLabel: String
         get() {
             if (createdAt.isBlank()) return ""
-            return "${formatDayMonthYear(createdAt.take(10))}, ${createdAt.substringAfter('T', "").take(5)}"
+            return "${formatDayMonthYear(isoMoscowDate(createdAt))}, ${isoMoscowClock(createdAt)}"
         }
 }
 
@@ -358,7 +362,7 @@ data class ChatMessage(
     val kind: String = "message",
 ) {
     val timeLabel: String
-        get() = createdAt.substringAfter('T', "").take(5).ifBlank { currentMoscowClock() }
+        get() = isoMoscowClock(createdAt).ifBlank { currentMoscowClock() }
 }
 
 data class GroupMember(
@@ -424,37 +428,59 @@ data class Meeting(
     val status: String,
     val reason: String = "",
     val message: String = "",
+    val tableId: String = "",
+    val cancelReason: String = "",
 ) {
     fun isIncoming(userId: String): Boolean = ownerId != userId && personId == userId
     fun isOutgoing(userId: String): Boolean = ownerId == userId
+    fun statusLabel(ru: Boolean): String = when (status.lowercase()) {
+        "pending" -> if (ru) "Ожидает ответа" else "Pending"
+        "accepted", "confirmed" -> if (ru) "Принята" else "Accepted"
+        "declined" -> if (ru) "Отклонена" else "Declined"
+        "cancelled", "canceled" -> if (ru) "Отменена" else "Cancelled"
+        "expired" -> if (ru) "Истекла" else "Expired"
+        "completed", "finished" -> if (ru) "Завершена" else "Completed"
+        else -> status
+    }
     val statusLabel: String
-        get() = when (status) {
-            "pending" -> "Ожидает ответа"
-            "accepted" -> "Принята"
-            "declined" -> "Отклонена"
-            "cancelled" -> "Отменена"
-            else -> status
-        }
+        get() = statusLabel(ru = true)
+    val moscowDate: String
+        get() = isoMoscowDate(startsAt)
     val startClock: String
-        get() = startsAt.substringAfter('T', "").take(5).ifBlank { "12:00" }
+        get() = isoMoscowClock(startsAt).ifBlank { "12:00" }
     val endClock: String
         get() = addMinutesToClock(startClock, 30)
     val timeRangeWithZone: String
         get() = "$startClock–$endClock МСК"
     val dayLabel: String
-        get() = formatDayMonth(startsAt.take(10))
+        get() = formatDayMonth(moscowDate)
     val timeLabel: String
         get() {
-            val start = startsAt.substringAfter('T', "").take(5)
+            val start = isoMoscowClock(startsAt)
             if (start.length != 5) return ""
-            val hour = start.take(2).toIntOrNull() ?: return start
-            val minute = start.drop(3).toIntOrNull() ?: return start
-            val endMinutes = (hour * 60 + minute + 30) % (24 * 60)
-            val endHour = (endMinutes / 60).toString().padStart(2, '0')
-            val endMinute = (endMinutes % 60).toString().padStart(2, '0')
-            return "$start–$endHour:$endMinute МСК"
+            return "$start–${addMinutesToClock(start, 30)} МСК"
         }
     val whenLabel: String get() = "$dayLabel, $timeLabel"
+}
+
+data class MeetingTableSlot(
+    val tableId: String,
+    val label: String = "",
+    val zone: String = "Партнёринг",
+    val capacity: Int = 2,
+    val available: Boolean = true,
+) {
+    val tableNumber: Int?
+        get() = Regex("""(?:table|стол)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(tableId)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: Regex("""(?:table|стол)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+                .find(label)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
 }
 
 data class DeleteCodeChallenge(
@@ -483,6 +509,7 @@ data class BootstrapData(
     val sessions: List<SessionItem>,
     val posts: List<PostItem>,
     val people: List<Person>,
+    val partners: List<PartnerBoothItem> = emptyList(),
 )
 
 class ApiException(message: String, val code: Int = 0) : Exception(message)
@@ -535,23 +562,326 @@ data class MapFocusRequest(
     val nonce: Long = 0L,
 )
 
+// =========================================================================
+// 2027 Unified Models: Recommendations, Polls, Q&A, Partners, QR, Availability
+// =========================================================================
+
+data class InterestProfile(
+    val personaRole: String = "",
+    val goals: List<String> = emptyList(),
+    val seekingIntents: List<String> = emptyList(),
+    val offeringIntents: List<String> = emptyList(),
+    val stageFocus: List<String> = emptyList(),
+    val modalities: List<String> = emptyList(),
+    val therapeuticAreas: List<String> = emptyList(),
+    val interests: List<String> = emptyList(),
+    val customTags: List<String> = emptyList(),
+    val lookingForText: String = "",
+    val onboardingCompleted: Boolean = false,
+    val onboardingSkipped: Boolean = false,
+    val completionPercent: Int = 0,
+    val inferredFromMetadata: Boolean = false,
+    val updatedAt: String = "",
+)
+
+data class IcebreakerDraft(
+    val id: String = "",
+    val tone: String = "business",
+    val toneLabel: String = "",
+    val text: String,
+    val groundedFacts: List<String> = emptyList(),
+    val nonConfidentialFrame: Boolean = true,
+) {
+    val displayTone: String
+        get() = toneLabel.ifBlank {
+            when (tone.lowercase()) {
+                "brief", "concise", "short" -> "Краткий"
+                "scientific", "science" -> "Научный"
+                else -> "Деловой"
+            }
+        }
+}
 
 data class RecMatchCard(
     val personId: String,
     val name: String = "",
     val company: String = "",
     val position: String = "",
-    val bio: String = "",
+    val category: String = "",
     val avatarUrl: String = "",
+    val personaRole: String = "",
+    val score: Double = 0.0,
+    val mutualProbability: Double = 0.0,
     val reasonCode: String = "",
     val reasonHeadline: String = "",
     val reasonBullets: List<String> = emptyList(),
     val matchedTags: List<String> = emptyList(),
-    val score: Double = 0.0,
-)
+    val sharedSessionTitles: List<String> = emptyList(),
+    val slotCompatible: Boolean = true,
+    val freeSlotsCount: Int = 0,
+    val nextCommonSlot: String = "",
+    val isExploratory: Boolean = false,
+    val scrutabilityTag: String = "",
+    val icebreakers: List<IcebreakerDraft> = emptyList(),
+    val person: Person? = null,
+) {
+    val initials: String get() = initialsOf(name.ifBlank { person?.name.orEmpty() })
+    val subtitle: String
+        get() = listOf(position, company).filter { it.isNotBlank() }.joinToString(", ")
+            .ifBlank { person?.subtitle.orEmpty() }
+}
 
 data class RecPeopleResponse(
     val items: List<RecMatchCard> = emptyList(),
+    val reserveItems: List<RecMatchCard> = emptyList(),
+    val revision: String = "",
+    val modelRevision: String = "",
+    val degraded: Boolean = false,
     val abstained: Boolean = false,
-    val abstentionReason: String = "",
+    val abstentionMessage: String = "",
+    val dailyLimit: Int = 3,
+    val generatedAt: String = "",
+    val sourceLabel: String = "",
+)
+
+/** Four structured diagnostic hide reasons for session-level re-ranking. */
+enum class RecHideReason(val code: String, val label: String) {
+    AlreadyKnow("already_know", "Уже знакомы"),
+    WrongRoleOrStage("wrong_role_stage", "Не моя роль / стадия"),
+    NoTimeToday("no_time_today", "Нет времени сегодня"),
+    WrongTopic("not_my_topic", "Не моя тема");
+
+    companion object {
+        fun fromCode(code: String?): RecHideReason? = when (code?.trim()?.lowercase()) {
+            "already_know" -> AlreadyKnow
+            "wrong_role_stage" -> WrongRoleOrStage
+            "no_time_today" -> NoTimeToday
+            "not_my_topic", "wrong_topic" -> WrongTopic
+            else -> null
+        }
+    }
+}
+
+data class RecFeedbackRequest(
+    val targetId: String,
+    val entityKind: String = "person",
+    val action: String = "hide",
+    val hideReason: RecHideReason? = null,
+    val reasonCode: String = hideReason?.code.orEmpty(),
+    val surface: String = "for_you",
+    val score: Double? = null,
+    val dwellMs: Long? = null,
+    val comment: String = "",
+)
+
+data class RecSessionCard(
+    val sessionId: String,
+    val title: String = "",
+    val date: String = "",
+    val startTime: String = "",
+    val endTime: String = "",
+    val room: String = "",
+    val track: String = "",
+    val score: Double = 0.0,
+    val reasonCode: String = "session_match",
+    val reasonHeadline: String = "",
+    val reasonBullets: List<String> = emptyList(),
+    val matchedTags: List<String> = emptyList(),
+    val hasTimeConflict: Boolean = false,
+    val conflictTitle: String = "",
+    val walkingMinutes: Int? = null,
+    val crowdLevel: String = "",
+    val socialProofCount: Int = 0,
+    val isSerendipity: Boolean = false,
+    val session: SessionItem? = null,
+) {
+    val timeRange: String
+        get() = if (startTime.isNotBlank() && endTime.isNotBlank()) "$startTime–$endTime" else startTime
+}
+
+data class RecPartnerCard(
+    val partnerId: String,
+    val name: String = "",
+    val category: String = "",
+    val orgType: String = "",
+    val booth: String = "",
+    val mapZoneId: String = "",
+    val logoUrl: String = "",
+    val score: Double = 0.0,
+    val reasonCode: String = "partner_match",
+    val reasonHeadline: String = "",
+    val reasonBullets: List<String> = emptyList(),
+    val matchedTags: List<String> = emptyList(),
+    val topRepId: String = "",
+    val topRepName: String = "",
+    val hasFreeBoothSlot: Boolean = false,
+    val partner: PartnerBoothItem? = null,
+) {
+    val initials: String get() = initialsOf(name.ifBlank { partner?.name.orEmpty() })
+}
+
+data class PollOption(
+    val id: String,
+    val text: String,
+    val imageUrl: String = "",
+    val votes: Int = 0,
+    val percent: Int = 0,
+    val selected: Boolean = false,
+)
+
+data class PollItem(
+    val id: String,
+    val title: String,
+    val description: String = "",
+    val sessionId: String = "",
+    val status: String = "available",
+    val kind: String = "single",
+    val options: List<PollOption> = emptyList(),
+    val totalVotes: Int = 0,
+    val myOptionId: String? = null,
+    val myOptionIds: List<String> = emptyList(),
+    val allowsMultiple: Boolean = false,
+    val showResults: Boolean = true,
+    val expiresAt: String = "",
+    val createdAt: String = "",
+) {
+    val isVoted: Boolean
+        get() = !myOptionId.isNullOrBlank() || myOptionIds.isNotEmpty() || status == "completed"
+}
+
+data class SessionQaItem(
+    val id: String,
+    val sessionId: String,
+    val personId: String = "",
+    val authorName: String = "",
+    val authorAvatarUrl: String = "",
+    val text: String,
+    val anonymous: Boolean = false,
+    val upvotes: Int = 0,
+    val upvoted: Boolean = false,
+    val status: String = "published",
+    val answer: String = "",
+    val answeredBy: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
+) {
+    val displayAuthor: String
+        get() = if (anonymous) "Анонимный участник" else authorName.ifBlank { "Участник" }
+}
+
+data class SessionRatingSummary(
+    val sessionId: String,
+    val myStars: Int? = null,
+    val myComment: String = "",
+    val averageStars: Double = 0.0,
+    val totalRatings: Int = 0,
+    val updatedAt: String = "",
+) {
+    val isRated: Boolean get() = (myStars ?: 0) in 1..5
+}
+
+data class PartnerRep(
+    val personId: String,
+    val name: String,
+    val position: String = "",
+    val avatarUrl: String = "",
+    val specialty: String = "",
+    val availableNow: Boolean = false,
+) {
+    val initials: String get() = initialsOf(name)
+}
+
+data class PartnerBoothItem(
+    val id: String,
+    val name: String,
+    val category: String = "",
+    val orgType: String = "",
+    val description: String = "",
+    val logoUrl: String = "",
+    val coverUrl: String = "",
+    val websiteUrl: String = "",
+    val boothNumber: String = "",
+    val mapZoneId: String = "",
+    val tags: List<String> = emptyList(),
+    val seekingTags: List<String> = emptyList(),
+    val offeringTags: List<String> = emptyList(),
+    val representatives: List<PartnerRep> = emptyList(),
+    val sessionIds: List<String> = emptyList(),
+    val bookmarked: Boolean = false,
+    val bookingEnabled: Boolean = false,
+    val availableSlots: List<String> = emptyList(),
+) {
+    val initials: String get() = initialsOf(name)
+}
+
+data class QrBadgePayload(
+    val token: String,
+    val personId: String = "",
+    val fullName: String = "",
+    val company: String = "",
+    val position: String = "",
+    val category: String = "",
+    val vcard: String = "",
+    val deepLinkUrl: String = "",
+    val expiresAt: String = "",
+    val refreshedAt: String = "",
+)
+
+data class QrScanResult(
+    val status: String = "ok",
+    val kind: String = "contact",
+    val title: String = "",
+    val message: String = "",
+    val personId: String = "",
+    val person: Person? = null,
+    val meetingId: String = "",
+    val sessionId: String = "",
+    val partnerId: String = "",
+    val scoreDelta: Int = 0,
+    val scannedAt: String = "",
+) {
+    val isSuccess: Boolean
+        get() = status in setOf("ok", "checked_in", "contact_saved", "already_saved")
+}
+
+data class QrContactItem(
+    val id: String,
+    val personId: String,
+    val name: String,
+    val company: String = "",
+    val position: String = "",
+    val category: String = "",
+    val avatarUrl: String = "",
+    val email: String = "",
+    val phone: String = "",
+    val context: String = "networking",
+    val note: String = "",
+    val scannedAt: String = "",
+) {
+    val initials: String get() = initialsOf(name)
+    val subtitle: String get() = listOf(position, company).filter { it.isNotBlank() }.joinToString(", ")
+}
+
+data class AvailabilitySlot(
+    val start: String,
+    val end: String,
+    val date: String = isoMoscowDate(start),
+    val available: Boolean = true,
+    val label: String = "",
+) {
+    val startClock: String get() = isoMoscowClock(start)
+    val endClock: String get() = isoMoscowClock(end)
+    val timeRange: String
+        get() = if (startClock.isNotBlank() && endClock.isNotBlank()) "$startClock–$endClock" else ""
+}
+
+data class EventComponentFlag(
+    val id: String,
+    val title: String = "",
+    val subtitle: String = "",
+    val icon: String = "",
+    val enabled: Boolean = true,
+    val badgeCount: Int = 0,
+    val order: Int = 0,
+    val expiresAt: String = "",
 )

@@ -53,7 +53,7 @@ class Router(val b: Building) {
     /** Stair connector attachment cells per (conn id, floor) when its flights are fenced apart (see [stairFlights]). */
     val flightEntries = HashMap<Pair<Int, Int>, List<Int>>()
     val flightLog = ArrayList<String>()
-    /** СКУД: required access level of cells on an access line (0 = free). */
+    /** Required access level of cells on an access line (0 = free). */
     private val accessLevel: ByteArray
     private val accessLineAt = HashMap<Int, AccessLine>()
     /** One-way (exit) line cells: compact id -> unit normal towards the free (exit) side. */
@@ -187,7 +187,7 @@ class Router(val b: Building) {
     fun accessLineAt(fi: Int, cell: Int): AccessLine? { val s = sid(fi, cell); return if (s >= 0) accessLineAt[s] else null }
 
     /**
-     * СКУД barriers (call after changing b.access; [refreshSchedule] calls it when a time window opens or closes):
+     * Access barriers (call after changing b.access; [refreshSchedule] calls it when a time window opens or closes):
      *  - a line is a 4-connected 1-cell barrier along its whole length (no diagonal leaks; the ends are extended 0.45 m
      *    into the walls, so no holes — rooms often touch along open boundaries in the grid, a door-only barrier leaks);
      *    the doors it touches carry its level;
@@ -275,7 +275,7 @@ class Router(val b: Building) {
         return out
     }
 
-    /** Passable and not closed by the user (СКУД ignored): where "my location" may be. */
+    /** Passable and not closed by the user: where "my location" may be. */
     fun walkable(fi: Int, cell: Int): Boolean { val s = sid(fi, cell); return s >= 0 && fence[s].toInt() == 0 && blocked[s].toInt() == 0 }
 
     /**
@@ -412,7 +412,7 @@ class Router(val b: Building) {
 
     // ------------------------------------------------------------------ reachability: connected areas of the grid
     // «Нет пути» used to cost a full A* over the whole site (millions of cells, minutes on a phone), several times per plan
-    // (strict search, СКУД search, nearest point). Areas are labelled once per state (pass level, closures, allowed
+    // (strict search, soft access search, nearest point). Areas are labelled once per state (pass level, closures, allowed
     // connectors) and reused: different areas = no path, at once. One-way exits count as passable, so a label may only
     // say «maybe reachable» (then the search runs as before) — never hides a real route.
     private var labKey: String? = null; private var lab: IntArray? = null
@@ -465,10 +465,10 @@ class Router(val b: Building) {
     }
 
     /**
-     * Where to stop in front of a СКУД barrier, found from the GOAL side: BFS from the goal through cells outside the starts'
+     * Where to stop in front of a barrier, found from the GOAL side: BFS from the goal through cells outside the starts'
      * area (restricted rooms and lines, ignoring access) until it touches the starts' area. Returns the touching cells of the
      * starts' area at the smallest number of steps (the barrier nearest to the destination) with the line crossed there,
-     * or null when unknown (start inside a restricted room, no labels) — then the full СКУД search runs as before.
+     * or null when unknown (start inside a restricted room, no labels) — then the full soft search runs as before.
      * Explores only the restricted zone around the destination instead of the whole site.
      */
     @Synchronized
@@ -580,7 +580,7 @@ class Router(val b: Building) {
         val res = b.res
         val pw = preferWalked
         val hk = if (pw) WALKED_FACTOR else 1.0          // keep the heuristic admissible under the discount
-        // СКУД search (soft): from an area that does not contain the goal at least one restricted cell must be crossed
+        // soft access search: from an area that does not contain the goal at least one restricted cell must be crossed
         // (+120 s) — added to the heuristic (still a lower bound), so A* does not flood ~150 m around before crossing
         val labS: IntArray? = if (softAccess && labKey == "$stateVer|$userLevel|${q.allow.sorted()}|${q.avoidConn.sorted()}") lab else null
         val goalLab = HashSet<Int>()
@@ -814,7 +814,7 @@ class Route(
 ) {
     val length: Double get() = legs.last().s1
     var maneuvers: List<Maneuver> = emptyList()
-    /** СКУД: the route stops in front of this access line (the destination is behind it). */
+    /** The route stops in front of this access line (the destination is behind it). */
     var accessStop: AccessLine? = null
     /** The destination has no passage at all: the route leads to the nearest reachable point in front of it. */
     var unreachable = false

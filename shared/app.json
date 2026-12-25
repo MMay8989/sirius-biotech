@@ -1,17 +1,58 @@
 {
   "schema": 1,
+  "version": "2.0.0",
   "name": "Сириус.Биотех",
+  "nameEn": "Sirius.Biotech",
   "title": "Сириус.Биотех 2027",
-  "colors": {"background":"#eeeef4","ink":"#2c333b","accent":"#252650"},
+  "titleEn": "Sirius.Biotech 2027",
+  "event": {
+    "year": 2027,
+    "startDate": "2027-05-20",
+    "endDate": "2027-05-22",
+    "dates": ["2027-05-20", "2027-05-21", "2027-05-22"],
+    "dateRangeRu": "20–22 мая 2027",
+    "dateRangeEn": "May 20–22, 2027",
+    "timezone": "Europe/Moscow",
+    "venueRu": "Научно-технологический университет «Сириус»",
+    "venueEn": "Sirius University of Science and Technology",
+    "cityRu": "ФТ «Сириус»",
+    "cityEn": "Sirius Federal Territory"
+  },
+  "locales": ["ru", "en"],
+  "defaultLocale": "ru",
+  "colors": {
+    "background": "#F1F5F8",
+    "surface": "#FFFFFF",
+    "ink": "#111827",
+    "muted": "#64748B",
+    "accent": "#249BA0",
+    "accentDeep": "#0F6D72",
+    "mintSoft": "#E6F5F4",
+    "darkSurface": "#0F161D",
+    "darkCard": "#17222D"
+  },
+  "features": {
+    "polls": true,
+    "partners": true,
+    "qr": true,
+    "recsys": true,
+    "floor2_map": true,
+    "dark_mode": true,
+    "i18n": true
+  },
+  "tokensRef": "shared/design-tokens.json",
+  "taxonomyRef": "shared/interest-taxonomy.json",
   "sections": [
-    {"id":"schedule","androidId":"Programme","labelRu":"Программа","labelEn":"Programme","drawable":"icon_calendar_16"},
-    {"id":"profile","androidId":"Profile","labelRu":"Профиль","labelEn":"Profile","drawable":"icon_profile_16"},
-    {"id":"people","androidId":"Participants","labelRu":"Участники","labelEn":"Participants","drawable":"icon_user_16"},
-    {"id":"inbox","androidId":"Messages","labelRu":"Сообщения","labelEn":"Messages","drawable":"icon_message_16"},
-    {"id":"meetings","androidId":"Meetings","labelRu":"Встречи","labelEn":"Meetings","drawable":"icon_meeting_16"},
-    {"id":"favorites","androidId":"My schedule","labelRu":"Моя программа","labelEn":"My schedule","drawable":"icon_star_16"},
-    {"id":"venue","androidId":"Venue","labelRu":"Карта площадки","labelEn":"Venue","drawable":"icon_map_16"},
-    {"id":"news","androidId":"News","labelRu":"Новости","labelEn":"News","drawable":"icon_news_16"},
-    {"id":"partners","androidId":"Partners","labelRu":"Партнёры","labelEn":"Partners","drawable":"icon_hand_16"}
+    {"id": "schedule", "androidId": "Programme", "labelRu": "Программа", "labelEn": "Programme", "drawable": "icon_calendar_16"},
+    {"id": "profile", "androidId": "Profile", "labelRu": "Профиль", "labelEn": "Profile", "drawable": "icon_profile_16"},
+    {"id": "people", "androidId": "Participants", "labelRu": "Участники", "labelEn": "Participants", "drawable": "icon_user_16"},
+    {"id": "inbox", "androidId": "Messages", "labelRu": "Сообщения", "labelEn": "Messages", "drawable": "icon_message_16"},
+    {"id": "meetings", "androidId": "Meetings", "labelRu": "Встречи", "labelEn": "Meetings", "drawable": "icon_meeting_16"},
+    {"id": "favorites", "androidId": "My schedule", "labelRu": "Моя программа", "labelEn": "My schedule", "drawable": "icon_star_16"},
+    {"id": "venue", "androidId": "Venue", "labelRu": "Карта площадки", "labelEn": "Venue", "drawable": "icon_map_16", "featureFlag": "floor2_map"},
+    {"id": "news", "androidId": "News", "labelRu": "Новости", "labelEn": "News", "drawable": "icon_news_16"},
+    {"id": "partners", "androidId": "Partners", "labelRu": "Партнёры", "labelEn": "Partners", "drawable": "icon_hand_16", "featureFlag": "partners"},
+    {"id": "polls", "androidId": "Polls", "labelRu": "Опросы", "labelEn": "Polls", "drawable": "icon_polls_16", "featureFlag": "polls"},
+    {"id": "qr", "androidId": "QR Badge", "labelRu": "QR-бейдж", "labelEn": "QR Badge", "drawable": "icon_qr_16", "featureFlag": "qr"}
   ]
 }

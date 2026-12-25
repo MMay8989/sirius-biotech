@@ -13,6 +13,5 @@ if [ -f "$ENV_FILE" ]; then
 fi
 
 export DATABASE_PATH="${DATABASE_PATH:-$ROOT/.data/sbs.sqlite3}"
-export PIN_LOOKUP_SECRET="${PIN_LOOKUP_SECRET:-sirius-demo-pin-secret-2027-local}"
-
+export SBS_MAIL_FILE_DIR="${SBS_MAIL_FILE_DIR:-$ROOT/.data/mail-out}"
 exec "$ROOT/backend/.venv/bin/python" mail_worker.py

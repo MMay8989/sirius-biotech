@@ -10,12 +10,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 import ru.siriusbiotech.app.PickedPhoto
 import ru.siriusbiotech.app.currentMoscowClock
@@ -73,6 +73,440 @@ sealed interface Route {
     data object DeleteAccount : Route
     data object PasswordSetup : Route
     data object UiScale : Route
+    data object MicroOnboarding : Route
+    data object Polls : Route
+    data object Partners : Route
+    data object QrBadge : Route
+    data object MeetingAvailability : Route
+    data object NewsFeed : Route
+}
+
+data class UpcomingRouteSuggestion(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val subtitle: String,
+    val timeLabel: String,
+    val venueLabel: String,
+    val poiId: String,
+    val poiTitle: String,
+    val autoStartRoute: Boolean = true,
+)
+
+data class BookedPartnerSlot(
+    val id: String,
+    val partnerId: String,
+    val partnerName: String,
+    val boothNumber: Int?,
+    val zoneId: String,
+    val date: String,
+    val time: String,
+    val topic: String,
+)
+
+/**
+ * Stateful on-device RecSys facade wrapping the pure KMP vector/bandit/rerank
+ * primitives from `LocalRecSysEngine.kt` for instant offline fallback and
+ * real-time session-level re-ranking after diagnostic hide feedback.
+ */
+class LocalRecSysEngine {
+    private val bandit = LocalLinUcbBandit(dim = 8, alpha = 0.25f)
+    private val hideEvents = mutableListOf<HideFeedbackEvent>()
+    private val savedIds = mutableSetOf<String>()
+    private var vectorPack: SbsvPack? = null
+    private val vectorByKey = HashMap<String, SbsvVectorEntry>()
+
+    fun reset() {
+        bandit.reset()
+        hideEvents.clear()
+        savedIds.clear()
+        vectorPack = null
+        vectorByKey.clear()
+    }
+
+    fun ingestVectorPack(bytes: ByteArray): Boolean {
+        if (bytes.size < 10) return false
+        return runCatching {
+            val parsed = parseSbsvPack(bytes)
+            vectorPack = parsed
+            vectorByKey.clear()
+            for (entry in parsed.entries) {
+                if (!entry.deleted) {
+                    val key = "${entry.entityType.code}:${entry.entityId}"
+                    vectorByKey[key] = entry
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun recordFeedback(
+        targetId: String,
+        action: String,
+        reason: String = "",
+        person: Person? = null,
+        nowMs: Long = 0L,
+    ) {
+        val normAction = action.trim().lowercase()
+        val persona = person?.let { inferPersona(it) }
+        val stage = person?.let { inferStage(it) }
+        val topics = person?.interestList?.map { it.trim().lowercase() }?.toSet().orEmpty()
+        val emb = vectorByKey["${SbsvEntityType.PERSON_OFFER.code}:$targetId"]?.vector
+
+        when (normAction) {
+            "save" -> {
+                if (targetId in savedIds) savedIds.remove(targetId) else savedIds.add(targetId)
+                bandit.update(featureVector(0.75f, 0.70f, 0.5f, 0.5f, persona), 0.5f)
+            }
+            "like", "book", "intro" -> {
+                bandit.update(featureVector(0.85f, 0.80f, 0.6f, 0.6f, persona), 1.0f)
+            }
+            "hide", "skip" -> {
+                val hideReason = HideReason.fromCode(reason)
+                hideEvents.removeAll { it.candidateId == targetId }
+                hideEvents.add(
+                    HideFeedbackEvent(
+                        candidateId = targetId,
+                        reason = hideReason,
+                        persona = persona,
+                        stage = stage,
+                        topics = topics,
+                        embeddingInt8 = emb,
+                        timestampMs = nowMs,
+                    ),
+                )
+                if (hideReason == HideReason.NOT_MY_TOPIC || hideReason == HideReason.WRONG_ROLE_STAGE) {
+                    bandit.update(featureVector(0.5f, 0.5f, 0.4f, 0.3f, persona), -0.55f)
+                }
+            }
+        }
+    }
+
+    fun clearHideEvent(targetId: String) {
+        hideEvents.removeAll { it.candidateId == targetId }
+    }
+
+    fun applyLocalFilters(
+        serverResponse: RecPeopleResponse,
+        me: UserProfile?,
+        interestProfile: InterestProfile,
+        people: List<Person>,
+        hiddenIds: Set<String>,
+        limit: Int = 3,
+        nowMs: Long = 0L,
+    ): RecPeopleResponse {
+        if (serverResponse.abstained && serverResponse.items.isEmpty()) return serverResponse
+        val personById = people.associateBy { it.id }
+        val combined = (serverResponse.items + serverResponse.reserveItems).distinctBy { it.personId }
+        val snoozeWindowMs = 12L * 3600L * 1000L
+        val excluded = hiddenIds.toMutableSet()
+        for (ev in hideEvents) {
+            when (ev.reason) {
+                HideReason.NO_TIME_TODAY -> {
+                    val age = if (nowMs > 0L && ev.timestampMs > 0L) (nowMs - ev.timestampMs).coerceAtLeast(0L) else 0L
+                    if (age < snoozeWindowMs) excluded.add(ev.candidateId)
+                }
+                else -> excluded.add(ev.candidateId)
+            }
+        }
+        val kept = combined
+            .filter { it.personId.isNotBlank() && it.personId != me?.id && it.personId !in excluded }
+            .map { card ->
+                val resolvedPerson = card.person ?: personById[card.personId]
+                val icebreakers = card.icebreakers.ifEmpty {
+                    resolvedPerson?.let { buildIcebreakers(me, interestProfile, it, card) }.orEmpty()
+                }
+                card.copy(
+                    name = card.name.ifBlank { resolvedPerson?.name.orEmpty() },
+                    company = card.company.ifBlank { resolvedPerson?.company.orEmpty() },
+                    position = card.position.ifBlank { resolvedPerson?.position.orEmpty() },
+                    category = card.category.ifBlank { resolvedPerson?.categoryLabel.orEmpty() },
+                    avatarUrl = card.avatarUrl.ifBlank { resolvedPerson?.avatarUrl.orEmpty() },
+                    person = resolvedPerson,
+                    icebreakers = icebreakers,
+                )
+            }
+        val active = kept.take(limit)
+        val reserve = kept.drop(limit)
+        return serverResponse.copy(
+            items = active,
+            reserveItems = reserve,
+            abstained = active.isEmpty(),
+            abstentionMessage = if (active.isEmpty()) {
+                serverResponse.abstentionMessage.ifBlank {
+                    "На сегодня все сильные совпадения просмотрены. Обновите интересы или откройте каталог участников."
+                }
+            } else {
+                serverResponse.abstentionMessage
+            },
+        )
+    }
+
+    fun rankPeopleOffline(
+        me: UserProfile?,
+        interestProfile: InterestProfile,
+        people: List<Person>,
+        hiddenIds: Set<String>,
+        limit: Int = 3,
+        nowMs: Long = 0L,
+    ): RecPeopleResponse {
+        val myId = me?.id.orEmpty()
+        val myCompany = me?.company.orEmpty().trim()
+        val userPersona = BiotechPersona.parse(
+            interestProfile.personaRole.ifBlank { me?.category.orEmpty().ifBlank { me?.position.orEmpty() } },
+        )
+        val userStage = BiotechStage.parse(interestProfile.stageFocus.firstOrNull().orEmpty())
+        val userIntentRaw = interestProfile.seekingIntents.firstOrNull()
+            ?: interestProfile.goals.firstOrNull()
+            ?: interestProfile.offeringIntents.firstOrNull()
+        val userIntent = userIntentRaw?.takeIf { it.isNotBlank() }?.let(BiotechIntent::parse)
+        val userTagsRaw = (
+            interestProfile.modalities +
+                interestProfile.therapeuticAreas +
+                interestProfile.interests +
+                interestProfile.customTags +
+                me?.interests.orEmpty()
+            ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val userTagNorms = userTagsRaw.map(::normalizeTopic).toSet()
+        val mySeekVec = vectorByKey["${SbsvEntityType.PERSON_SEEK.code}:$myId"]?.vector
+        val myOfferVec = vectorByKey["${SbsvEntityType.PERSON_OFFER.code}:$myId"]?.vector
+
+        val personById = HashMap<String, Person>()
+        val matchedTagsByPerson = HashMap<String, List<String>>()
+        val candidates = ArrayList<RecSysCandidate>()
+
+        for (person in people) {
+            if (person.id.isBlank() || person.id == myId || person.id in hiddenIds) continue
+            personById[person.id] = person
+            val candPersona = inferPersona(person)
+            val candStage = inferStage(person)
+            val candIntent = inferIntent(candPersona)
+            val candTags = person.interestList
+            val candTagNorms = candTags.map(::normalizeTopic).toSet()
+
+            val shared = candTags.filter { tag ->
+                val norm = normalizeTopic(tag)
+                norm in userTagNorms || userTagNorms.any { u -> u.length >= 3 && (norm.contains(u) || u.contains(norm)) }
+            }.distinct()
+            matchedTagsByPerson[person.id] = shared
+
+            val topicOverlap = if (userTagNorms.isEmpty() || candTagNorms.isEmpty()) {
+                0.32f
+            } else {
+                val denom = (userTagNorms.size + candTagNorms.size - shared.size).coerceAtLeast(1)
+                (shared.size.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+            }
+
+            val candOfferVec = vectorByKey["${SbsvEntityType.PERSON_OFFER.code}:${person.id}"]?.vector
+            val candSeekVec = vectorByKey["${SbsvEntityType.PERSON_SEEK.code}:${person.id}"]?.vector
+            val vecUv = if (mySeekVec != null && candOfferVec != null) {
+                ((cosineInt8(mySeekVec, candOfferVec) + 1f) * 0.5f).coerceIn(0f, 1f)
+            } else {
+                topicOverlap
+            }
+            val vecVu = if (candSeekVec != null && myOfferVec != null) {
+                ((cosineInt8(candSeekVec, myOfferVec) + 1f) * 0.5f).coerceIn(0f, 1f)
+            } else {
+                topicOverlap
+            }
+
+            val roleUv = biotechRoleStageCompat(userPersona, candPersona, userStage, candStage, userIntent, candIntent)
+            val roleVu = biotechRoleStageCompat(candPersona, userPersona, candStage, userStage, candIntent, userIntent)
+            val ucbBonus = (bandit.score(featureVector(roleUv, roleVu, topicOverlap, vecUv, candPersona)) * 0.08f).coerceIn(-0.15f, 0.12f)
+
+            val pUv = (0.54f * roleUv + 0.28f * topicOverlap + 0.18f * vecUv + ucbBonus).coerceIn(0.05f, 0.98f)
+            val pVu = (0.56f * roleVu + 0.26f * topicOverlap + 0.18f * vecVu).coerceIn(0.05f, 0.98f)
+
+            val sameCompany = myCompany.isNotBlank() &&
+                person.company.isNotBlank() &&
+                myCompany.equals(person.company.trim(), ignoreCase = true)
+
+            candidates.add(
+                RecSysCandidate(
+                    id = person.id,
+                    pUv = pUv,
+                    pVu = pVu,
+                    persona = candPersona,
+                    stage = candStage,
+                    organization = person.company,
+                    topics = candTagNorms,
+                    embeddingInt8 = candOfferVec,
+                    hasSlotOverlap = true,
+                    sameCompanyAsUser = sameCompany,
+                ),
+            )
+        }
+
+        val ranked = rerankWithHideReasons(
+            candidates = candidates,
+            hideEvents = hideEvents,
+            limit = limit + 3,
+            mmrLambda = 0.72f,
+            abstentionThreshold = 0.25f,
+            nowMs = nowMs,
+            maxPerOrganization = 1,
+            includeExploratorySlot = true,
+        )
+
+        if (ranked.isEmpty()) {
+            return RecPeopleResponse(
+                items = emptyList(),
+                reserveItems = emptyList(),
+                degraded = true,
+                abstained = true,
+                abstentionMessage = "На сегодня все сильные совпадения показаны или не прошли порог взаимной релевантности. Уточните интересы или откройте каталог.",
+                dailyLimit = limit,
+                sourceLabel = "on-device",
+            )
+        }
+
+        val cards = ranked.mapNotNull { item ->
+            val person = personById[item.candidate.id] ?: return@mapNotNull null
+            val sharedTags = matchedTagsByPerson[person.id].orEmpty()
+            val displayTags = (sharedTags.ifEmpty { person.interestList }).take(3)
+            val roleHeadline = if (item.isExploratory) {
+                "Смежное направление: ${personaTitleRu(item.candidate.persona)}"
+            } else if (sharedTags.isNotEmpty()) {
+                "Общий фокус: ${sharedTags.take(2).joinToString(" · ")}"
+            } else {
+                "Взаимодополняющие роли: ${personaTitleRu(userPersona)} ↔ ${personaTitleRu(item.candidate.persona)}"
+            }
+            val bullets = buildList {
+                if (sharedTags.isNotEmpty()) {
+                    add("Совпадают темы: ${sharedTags.take(3).joinToString(", ")}")
+                }
+                add("Ролевой баланс: ${personaTitleRu(item.candidate.persona)} (${person.company.ifBlank { person.categoryLabel }})")
+                if (item.isExploratory) {
+                    add("Открывает новый контекст за пределами привычного круга")
+                } else {
+                    add("Есть совместимые окна 1:1 в зоне партнёринга")
+                }
+            }
+            val cardDraft = RecMatchCard(
+                personId = person.id,
+                name = person.name,
+                company = person.company,
+                position = person.position,
+                category = person.categoryLabel,
+                avatarUrl = person.avatarUrl,
+                personaRole = item.candidate.persona.code,
+                score = item.finalMmrScore.toDouble(),
+                mutualProbability = item.adjustedRelevance.toDouble(),
+                reasonCode = if (item.isExploratory) "explore" else "mutual_match",
+                reasonHeadline = roleHeadline,
+                reasonBullets = bullets,
+                matchedTags = displayTags,
+                slotCompatible = item.candidate.hasSlotOverlap,
+                freeSlotsCount = 3,
+                nextCommonSlot = "Завтра · 11:00–11:30",
+                isExploratory = item.isExploratory,
+                scrutabilityTag = if (item.isExploratory) "Новое направление" else "Взаимный подбор",
+                person = person,
+            )
+            cardDraft.copy(icebreakers = buildIcebreakers(me, interestProfile, person, cardDraft))
+        }
+
+        return RecPeopleResponse(
+            items = cards.take(limit),
+            reserveItems = cards.drop(limit),
+            degraded = vectorPack == null,
+            abstained = cards.isEmpty(),
+            dailyLimit = limit,
+            sourceLabel = if (vectorPack != null) "on-device-sbsv" else "on-device",
+        )
+    }
+
+    fun buildIcebreakers(
+        me: UserProfile?,
+        interestProfile: InterestProfile,
+        target: Person,
+        matchCard: RecMatchCard? = null,
+    ): List<IcebreakerDraft> {
+        val firstName = target.firstName.ifBlank { target.name.substringBefore(' ').ifBlank { "коллега" } }
+        val sharedTopics = matchCard?.matchedTags.orEmpty().ifEmpty { target.interestList }.take(2)
+        val topicPhrase = sharedTopics.joinToString(" и ").ifBlank { "биотехнологические проекты" }
+        val orgContext = target.company.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        val myOrg = me?.company?.takeIf { it.isNotBlank() }?.let { " из $it" }.orEmpty()
+        val facts = buildList {
+            if (sharedTopics.isNotEmpty()) add("Общая тема: ${sharedTopics.joinToString(", ")}")
+            if (target.company.isNotBlank()) add("Организация: ${target.company}")
+            if (target.position.isNotBlank()) add("Роль: ${target.position}")
+            if (interestProfile.personaRole.isNotBlank()) add("Ваш фокус: ${personaTitleRu(BiotechPersona.parse(interestProfile.personaRole))}")
+        }
+        return listOf(
+            IcebreakerDraft(
+                id = "business-${target.id}",
+                tone = "business",
+                toneLabel = "Деловой",
+                text = "Здравствуйте, $firstName! Я${myOrg}, работаю с направлением «$topicPhrase». Увидел ваш профиль$orgContext на Сириус.Биотех 2027 — предлагаю провести короткую 15-минутную ознакомительную встречу в зоне партнёринга, чтобы обсудить точки пересечения.",
+                groundedFacts = facts,
+                nonConfidentialFrame = true,
+            ),
+            IcebreakerDraft(
+                id = "brief-${target.id}",
+                tone = "brief",
+                toneLabel = "Краткий",
+                text = "Добрый день, $firstName! Пересекаемся по теме «$topicPhrase». Буду рад короткому знакомству на 15 минут в зоне партнёринга — удобен ли слот на Саммите?",
+                groundedFacts = facts,
+                nonConfidentialFrame = true,
+            ),
+            IcebreakerDraft(
+                id = "scientific-${target.id}",
+                tone = "scientific",
+                toneLabel = "Научный",
+                text = "Здравствуйте, $firstName! Очень интересен опыт вашей команды$orgContext в области «$topicPhrase». Хотел бы обменяться научными наблюдениями и обсудить возможные R&D-коллаборации без раскрытия конфиденциальных данных (NDA не требуется).",
+                groundedFacts = facts,
+                nonConfidentialFrame = true,
+            ),
+        )
+    }
+
+    private fun featureVector(
+        roleUv: Float,
+        roleVu: Float,
+        topicOverlap: Float,
+        vecSim: Float,
+        persona: BiotechPersona?,
+    ): FloatArray = floatArrayOf(
+        1f,
+        roleUv,
+        roleVu,
+        harmonicMutual(roleUv, roleVu),
+        topicOverlap,
+        vecSim,
+        if (persona == BiotechPersona.INVESTOR_VC || persona == BiotechPersona.PHARMA_BD) 1f else 0f,
+        if (persona == BiotechPersona.BIOTECH_STARTUP || persona == BiotechPersona.CRO_CDMO) 1f else 0f,
+    )
+
+    private fun normalizeTopic(raw: String): String = raw.trim().lowercase()
+        .replace('ё', 'е')
+        .replace("_", " ")
+
+    private fun inferPersona(person: Person): BiotechPersona {
+        val raw = listOf(person.categoryLabel, person.position, person.role, person.company).joinToString(" ")
+        return BiotechPersona.parse(raw)
+    }
+
+    private fun inferStage(person: Person): BiotechStage {
+        val raw = listOf(person.position, person.bio, person.interestList.joinToString(" ")).joinToString(" ")
+        return BiotechStage.parse(raw)
+    }
+
+    private fun inferIntent(persona: BiotechPersona): BiotechIntent = when (persona) {
+        BiotechPersona.PHARMA_BD -> BiotechIntent.IN_LICENSING
+        BiotechPersona.BIOTECH_STARTUP -> BiotechIntent.OUT_LICENSING
+        BiotechPersona.INVESTOR_VC -> BiotechIntent.PROVIDE_INVESTMENT
+        BiotechPersona.CRO_CDMO -> BiotechIntent.OFFER_CRO_CDMO
+        BiotechPersona.ACADEMIA_CAREER -> BiotechIntent.TECH_TRANSFER_IP
+    }
+
+    private fun personaTitleRu(persona: BiotechPersona): String = when (persona) {
+        BiotechPersona.PHARMA_BD -> "Pharma BD"
+        BiotechPersona.BIOTECH_STARTUP -> "Биотех-стартап"
+        BiotechPersona.INVESTOR_VC -> "Инвестор / VC"
+        BiotechPersona.ACADEMIA_CAREER -> "Наука / Академия"
+        BiotechPersona.CRO_CDMO -> "CRO / CDMO"
+    }
 }
 
 private fun newClientMessageId(): String {
@@ -88,17 +522,13 @@ class AppState(private val repo: AppRepository) {
 
     var stage by mutableStateOf(AppStage.Loading)
         private set
-    var splashProgress by mutableStateOf(0.06f)
-        private set
-    var loginMethod by mutableStateOf(LoginMethod.EmailCode)
+    var loginMethod by mutableStateOf(LoginMethod.ParticipantCode)
         private set
     var loginBusy by mutableStateOf(false)
         private set
     var loginError by mutableStateOf<String?>(null)
         private set
     var serverUrl by mutableStateOf(repo.getBaseUrl())
-        private set
-    var uiScale by mutableStateOf(normalizeUiScale(repo.getUiScale()))
         private set
     var authScreen by mutableStateOf(AuthScreen.Login)
         private set
@@ -119,6 +549,12 @@ class AppState(private val repo: AppRepository) {
         private set
     var onboardingDone by mutableStateOf(false)
         private set
+    var onboardingConsentAccepted by mutableStateOf(false)
+    var onboardingRequiresConsent by mutableStateOf(false)
+        private set
+    var onboardingNotice by mutableStateOf<String?>(null)
+        private set
+    var draftEmail by mutableStateOf("")
     var draftSurname by mutableStateOf("")
     var draftGivenName by mutableStateOf("")
     var draftPatronymic by mutableStateOf("")
@@ -193,6 +629,7 @@ class AppState(private val repo: AppRepository) {
     private val typingActive = mutableSetOf<String>()
     private val typingJobs = mutableMapOf<String, Job>()
     private var unauthorizedHandling = false
+    private var loggingOut = false
 
     val threads: SnapshotStateMap<String, List<ChatMessage>> = mutableStateMapOf()
     val attachmentBytes: SnapshotStateMap<String, ByteArray> = mutableStateMapOf()
@@ -228,6 +665,14 @@ class AppState(private val repo: AppRepository) {
     private var flushingOutgoing = false
     val meetingOptions: SnapshotStateMap<String, MeetingOptions> = mutableStateMapOf()
     val meetingOptionsLoading: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    val availableTablesBySlot: SnapshotStateMap<String, List<MeetingTableSlot>> = mutableStateMapOf()
+    val availableTablesLoading: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    var activeAvailableTableNumbers by mutableStateOf<Set<Int>?>(null)
+        private set
+    var newsRefreshing by mutableStateOf(false)
+        private set
+    var checkedInMeetingIds by mutableStateOf<Set<String>>(emptySet())
+        private set
     var creatingChat by mutableStateOf(false)
         private set
     var meetingActionId by mutableStateOf<String?>(null)
@@ -245,8 +690,6 @@ class AppState(private val repo: AppRepository) {
     var blockedUsers by mutableStateOf<List<Person>>(emptyList())
         private set
     var hiddenRecommendations by mutableStateOf<List<Person>>(emptyList())
-        private set
-    var aiRecommendations by mutableStateOf<List<RecMatchCard>>(emptyList())
         private set
     var accountSessions by mutableStateOf<List<SessionInfo>>(emptyList())
         private set
@@ -275,6 +718,70 @@ class AppState(private val repo: AppRepository) {
     var reportError by mutableStateOf<String?>(null)
         private set
     private var nextTempMessageId = -1L
+
+    // ---------------------------------------------------------------------
+    // 2027 Unified MSS & RecSys Reactive State
+    // ---------------------------------------------------------------------
+
+    var uiScale by mutableStateOf(normalizeUiScale(repo.getUiScale()))
+        private set
+    var splashProgress by mutableStateOf(0f)
+        private set
+    private val _darkTheme = mutableStateOf(repo.getDarkTheme())
+    val darkTheme: Boolean
+        get() = _darkTheme.value
+    private val _lang = mutableStateOf("ru")
+    val lang: String
+        get() = _lang.value
+    var showOnboarding by mutableStateOf(false)
+        private set
+    var interestProfile by mutableStateOf(InterestProfile())
+        private set
+    var recommendedMatches by mutableStateOf<List<RecMatchCard>>(emptyList())
+        private set
+    var recResponse by mutableStateOf(RecPeopleResponse())
+        private set
+    var recLoading by mutableStateOf(false)
+        private set
+    var savedRecIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    val icebreakersCache: SnapshotStateMap<String, List<IcebreakerDraft>> = mutableStateMapOf()
+    val icebreakersLoading: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    var polls by mutableStateOf<List<PollItem>>(emptyList())
+        private set
+    var pollsLoading by mutableStateOf(false)
+        private set
+    var partners by mutableStateOf<List<PartnerBoothItem>>(emptyList())
+        private set
+    var partnersLoading by mutableStateOf(false)
+        private set
+    var bookmarkedPartnerIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var qrBadge by mutableStateOf<QrBadgePayload?>(null)
+        private set
+    var qrContacts by mutableStateOf<List<QrContactItem>>(emptyList())
+        private set
+    var qrLoading by mutableStateOf(false)
+        private set
+    var availabilitySlots by mutableStateOf<List<AvailabilitySlot>>(emptyList())
+        private set
+    var availabilityDailyCap by mutableStateOf(6)
+        private set
+    var availabilitySaving by mutableStateOf(false)
+        private set
+    var selectedMapPoiId by mutableStateOf<String?>(null)
+        private set
+    private val _pendingAutoRoutePoiId = mutableStateOf<String?>(null)
+    var pendingAutoRoutePoiId: String?
+        get() = _pendingAutoRoutePoiId.value
+        set(value) {
+            _pendingAutoRoutePoiId.value = value
+        }
+    var bookedPartnerSlots by mutableStateOf<List<BookedPartnerSlot>>(emptyList())
+        private set
+    val sessionQaMap: SnapshotStateMap<String, List<SessionQaItem>> = mutableStateMapOf()
+    val sessionRatingsMap: SnapshotStateMap<String, SessionRatingSummary> = mutableStateMapOf()
+    val localRecSys = LocalRecSysEngine()
 
     val currentRoute: Route? get() = stack.lastOrNull()
     val favoriteSessionIds: Set<String>
@@ -505,6 +1012,14 @@ class AppState(private val repo: AppRepository) {
                     }
                 }
                 "notification" -> refreshServerNotifications()
+                "content_updated" -> {
+                    if (!isGuest && profile != null) {
+                        loadPolls()
+                        loadPartners()
+                        refreshPeopleQuietly()
+                        refreshNews()
+                    }
+                }
             }
         }
     }
@@ -534,7 +1049,7 @@ class AppState(private val repo: AppRepository) {
                 mutedPeople = if (currentlyMuted) mutedPeople - personId else mutedPeople + personId
                 showToast(if (currentlyMuted) "Беззвучный режим выключен" else "Беззвучный режим включён")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось изменить беззвучный режим")
+                showErrorToast(e, "Не удалось изменить беззвучный режим")
             }
         }
     }
@@ -571,9 +1086,7 @@ class AppState(private val repo: AppRepository) {
 
     private fun restoreSession() {
         scope.launch {
-            splashProgress = 0.08f
             refreshSystemConfig()
-            splashProgress = 0.22f
             if (maintenance) return@launch
             try {
                 val restored = repo.restoreSession()
@@ -584,46 +1097,37 @@ class AppState(private val repo: AppRepository) {
                     isGuest = false
                     outgoingQueue.clear()
                     outgoingQueue.addAll(runCatching { repo.loadCachedOutbox() }.getOrDefault(emptyList()))
-                    splashProgress = 0.42f
+                    if (isProfileMarkedOnboardingRequired(restored)) {
+                        beginServerOnboardingFlow(restored)
+                        return@launch
+                    }
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
-                    runSplashProgress(1500) { load.await() }
-                    stage = AppStage.Main
-                    tab = MainTab.Home
-                    stack = emptyList()
-                    flushOutgoingQueue()
+                    delay(1500)
+                    try {
+                        load.await()
+                        stage = AppStage.Main
+                        tab = MainTab.Home
+                        stack = emptyList()
+                        flushOutgoingQueue()
+                    } catch (e: Exception) {
+                        if (isOnboardingRequiredError(e)) {
+                            val current = runCatching { repo.getProfile() }.getOrNull() ?: restored
+                            beginServerOnboardingFlow(current)
+                        } else {
+                            stage = AppStage.Welcome
+                        }
+                    }
                 }
-            } catch (_: Exception) {
-                splashProgress = 0f
-                stage = AppStage.Welcome
-            }
-        }
-    }
-
-    /**
-     * Drives the SYS-01 progress bar while real startup work is running.
-     * The bar approaches the cap smoothly, waits for both the task and the
-     * minimum splash duration, then completes before the screen changes.
-     */
-    private suspend fun runSplashProgress(minDurationMs: Long, waitFor: suspend () -> Unit) {
-        coroutineScope {
-            var current = splashProgress.coerceAtLeast(0.08f)
-            splashProgress = current
-            val cap = 0.82f
-            val ticker = launch {
-                while (isActive && current < cap) {
-                    delay(70)
-                    current = (current + (cap - current) * 0.12f + 0.012f).coerceAtMost(cap)
-                    splashProgress = current
+            } catch (e: Exception) {
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    stage = AppStage.Welcome
                 }
             }
-            val minimum = launch { delay(minDurationMs) }
-            waitFor()
-            minimum.join()
-            ticker.cancel()
         }
-        splashProgress = 1f
-        delay(260)
     }
 
     private suspend fun refreshSystemConfig() {
@@ -664,10 +1168,20 @@ class AppState(private val repo: AppRepository) {
         sessions = boot.sessions
         posts = boot.posts
         people = boot.people
-        aiRecommendations = runCatching { repo.getRecSysPeople(limit = 3).items }.getOrDefault(emptyList())
+        if (boot.partners.isNotEmpty()) {
+            partners = boot.partners
+            bookmarkedPartnerIds = (
+                boot.partners.filter { it.bookmarked }.map { it.id } +
+                    fav.filter { it.kind == "partners" }.map { it.itemId }
+                ).toSet()
+        }
         favorites = fav
         chats = loadedChats
         meetings = loadedMeetings
+        loadRecommendations(force = true)
+        loadPolls()
+        loadPartners()
+        loadAvailability()
         serverNotifications = runCatching { repo.getServerNotifications() }.getOrDefault(emptyList())
         notifiedServerIds = (repo.getSeenNotificationIds(currentProfile.id) + serverNotifications.map { it.id }).toSet()
         repo.saveSeenNotificationIds(currentProfile.id, notifiedServerIds)
@@ -684,6 +1198,9 @@ class AppState(private val repo: AppRepository) {
             groupLoading.clear()
             meetingOptions.clear()
             meetingOptionsLoading.clear()
+            availableTablesBySlot.clear()
+            availableTablesLoading.clear()
+            activeAvailableTableNumbers = null
             lastSyncAt = currentMoscowClock()
             repo.saveLastSyncAt(lastSyncAt)
             warmChatCache()
@@ -704,21 +1221,27 @@ class AppState(private val repo: AppRepository) {
     }
 
     private suspend fun refreshPeopleQuietly() {
+        if (isGuest || profile == null) return
         try {
             val boot = repo.loadBootstrap()
-            sessions = boot.sessions
-            posts = boot.posts
-            people = boot.people
+            if (!isGuest && profile != null) {
+                sessions = boot.sessions
+                posts = boot.posts
+                people = boot.people
+            }
         } catch (_: Exception) {
             // background refresh error keeps the current snapshot
         }
     }
 
     fun showLogin() {
+        loginMethod = LoginMethod.ParticipantCode
         loginError = null
         authScreen = AuthScreen.Login
         authCandidates = emptyList()
         otpDemoCode = ""
+        onboardingRequiresConsent = false
+        onboardingNotice = null
         recoveryError = null
         resetRecoveryState()
         stage = AppStage.Login
@@ -736,6 +1259,45 @@ class AppState(private val repo: AppRepository) {
         authCandidates = emptyList()
     }
 
+    private fun isOnboardingRequiredError(error: Throwable): Boolean {
+        val msg = error.message.orEmpty().lowercase()
+        return "onboarding_required" in msg ||
+            "onboarding required" in msg ||
+            "verify_email" in msg ||
+            "email_verification_required" in msg ||
+            "profile_completed" in msg ||
+            "email_verified" in msg
+    }
+
+    private fun isProfileMarkedOnboardingRequired(user: UserProfile): Boolean =
+        user.role.equals("onboarding_required", ignoreCase = true) ||
+            !user.profileCompleted ||
+            !user.emailVerified
+
+    private fun beginServerOnboardingFlow(user: UserProfile?, notice: String? = null) {
+        if (user != null) {
+            profile = user
+            onboardingRequiresConsent = true
+            initOnboarding(user)
+            onboardingConsentAccepted = user.consentAcceptedAt.isNotBlank()
+            onboardingNotice = notice ?: if (!user.emailVerified) {
+                "Подтвердите электронную почту (вход по коду), заполните профиль и подтвердите согласие"
+            } else {
+                "Заполните обязательные данные профиля и подтвердите согласие"
+            }
+            onboardingStep = 0
+            onboardingError = null
+            loginError = null
+            stage = AppStage.Login
+            authScreen = AuthScreen.Onboarding
+        } else {
+            loginMethod = LoginMethod.EmailCode
+            authScreen = AuthScreen.Login
+            stage = AppStage.Login
+            loginError = notice ?: "Для первого входа подтвердите почту и согласие на обработку данных"
+        }
+    }
+
     fun login(participantCode: String) {
         val code = participantCode.trim()
         if (code.length != 6 || code.any { !it.isDigit() }) {
@@ -750,24 +1312,37 @@ class AppState(private val repo: AppRepository) {
                 val loggedIn = repo.loginByCode(code)
                 profile = loggedIn
                 loginBusy = false
-                splashProgress = 0.08f
+                if (isProfileMarkedOnboardingRequired(loggedIn)) {
+                    beginServerOnboardingFlow(loggedIn)
+                    return@launch
+                }
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
+                delay(1400)
                 try {
-                    runSplashProgress(1700) { load.await() }
+                    load.await()
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                 } catch (e: Exception) {
-                    splashProgress = 0f
-                    repo.logout()
-                    profile = null
-                    stage = AppStage.Login
-                    loginError = e.message ?: "Не удалось загрузить данные"
+                    if (isOnboardingRequiredError(e)) {
+                        val current = runCatching { repo.getProfile() }.getOrNull() ?: loggedIn
+                        beginServerOnboardingFlow(current)
+                    } else {
+                        repo.logout()
+                        profile = null
+                        stage = AppStage.Login
+                        loginError = e.message ?: "Не удалось загрузить данные"
+                    }
                 }
             } catch (e: Exception) {
                 loginBusy = false
-                loginError = e.message ?: "Не удалось войти"
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull()
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    loginError = e.message ?: "Не удалось войти"
+                }
             }
         }
     }
@@ -880,32 +1455,42 @@ class AppState(private val repo: AppRepository) {
                 otpChallengeId = ""
                 otpEmail = ""
                 otpDemoCode = ""
-                if (profileCompleteForMain(details)) {
-                    splashProgress = 0.08f
+                if (profileCompleteForMain(details) && !isProfileMarkedOnboardingRequired(details)) {
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
+                    delay(1500)
                     try {
-                        runSplashProgress(1500) { load.await() }
+                        load.await()
                         stage = AppStage.Main
                         tab = MainTab.Home
                         stack = emptyList()
                         authScreen = AuthScreen.Login
                     } catch (e: Exception) {
-                        splashProgress = 0f
-                        repo.logout()
-                        profile = null
-                        stage = AppStage.Login
-                        authScreen = AuthScreen.Login
-                        loginError = e.message ?: "Не удалось загрузить данные"
+                        if (isOnboardingRequiredError(e)) {
+                            beginServerOnboardingFlow(details)
+                        } else {
+                            repo.logout()
+                            profile = null
+                            stage = AppStage.Login
+                            authScreen = AuthScreen.Login
+                            loginError = e.message ?: "Не удалось загрузить данные"
+                        }
                     }
                 } else {
+                    onboardingRequiresConsent = !details.profileCompleted || details.consentAcceptedAt.isBlank()
                     initOnboarding(details)
+                    onboardingConsentAccepted = details.consentAcceptedAt.isNotBlank() || !onboardingRequiresConsent
                     onboardingStep = 0
                     onboardingError = null
                     authScreen = AuthScreen.Onboarding
                 }
             } catch (e: Exception) {
-                loginError = e.message ?: "Неверный или просроченный код"
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    loginError = e.message ?: "Неверный или просроченный код"
+                }
             } finally {
                 loginBusy = false
             }
@@ -913,7 +1498,9 @@ class AppState(private val repo: AppRepository) {
     }
 
     private fun profileCompleteForMain(details: UserProfile): Boolean =
-        details.surname.isNotBlank() &&
+        details.profileCompleted &&
+            details.emailVerified &&
+            details.surname.isNotBlank() &&
             details.givenName.isNotBlank() &&
             details.category.isNotBlank() &&
             details.company.isNotBlank() &&
@@ -932,31 +1519,45 @@ class AppState(private val repo: AppRepository) {
                 val loggedIn = repo.passwordLogin(email, password)
                 profile = loggedIn
                 loginBusy = false
-                splashProgress = 0.08f
+                if (isProfileMarkedOnboardingRequired(loggedIn)) {
+                    beginServerOnboardingFlow(loggedIn)
+                    return@launch
+                }
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
+                delay(1400)
                 try {
-                    runSplashProgress(1500) { load.await() }
+                    load.await()
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
-                    splashProgress = 0f
-                    repo.logout()
-                    profile = null
-                    stage = AppStage.Login
-                    loginError = e.message ?: "Не удалось загрузить данные"
+                    if (isOnboardingRequiredError(e)) {
+                        val current = runCatching { repo.getProfile() }.getOrNull() ?: loggedIn
+                        beginServerOnboardingFlow(current)
+                    } else {
+                        repo.logout()
+                        profile = null
+                        stage = AppStage.Login
+                        loginError = e.message ?: "Не удалось загрузить данные"
+                    }
                 }
             } catch (e: Exception) {
                 loginBusy = false
-                loginError = e.message ?: "Не удалось войти"
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull()
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    loginError = e.message ?: "Не удалось войти"
+                }
             }
         }
     }
 
     private fun initOnboarding(profile: UserProfile) {
         val nameParts = profile.name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        draftEmail = profile.email
         draftSurname = profile.surname.ifBlank { nameParts.lastOrNull().orEmpty() }
         draftGivenName = profile.givenName.ifBlank { nameParts.firstOrNull().orEmpty() }
         draftPatronymic = profile.patronymic
@@ -966,6 +1567,8 @@ class AppState(private val repo: AppRepository) {
         draftPhone = profile.phone
         draftBio = profile.bio
         draftInterests = profile.interests
+        onboardingConsentAccepted = !onboardingRequiresConsent
+        onboardingNotice = null
         onboardingDone = false
     }
 
@@ -975,10 +1578,15 @@ class AppState(private val repo: AppRepository) {
         when {
             onboardingStep > 0 -> onboardingStep -= 1
             else -> {
-                repo.logout()
-                profile = null
-                authScreen = AuthScreen.Login
-                authCandidates = emptyList()
+                scope.launch {
+                    val completed = withTimeoutOrNull(2500L) {
+                        runCatching { repo.logoutRemote() }.isSuccess
+                    } ?: false
+                    if (!completed) runCatching { repo.logout() }
+                    profile = null
+                    authScreen = AuthScreen.Login
+                    authCandidates = emptyList()
+                }
             }
         }
     }
@@ -995,6 +1603,10 @@ class AppState(private val repo: AppRepository) {
                     onboardingError = "Выберите категорию участника"
                     return
                 }
+                if (onboardingRequiresConsent && !onboardingConsentAccepted) {
+                    onboardingError = "Подтвердите согласие на обработку персональных данных"
+                    return
+                }
                 onboardingStep = 1
             }
             1 -> {
@@ -1005,27 +1617,37 @@ class AppState(private val repo: AppRepository) {
                 onboardingStep = 2
             }
             2 -> onboardingStep = 3
-            3 -> onboardingStep = 4
+            3 -> if (profile?.passwordSet == true) finishOnboarding(null) else onboardingStep = 4
             else -> Unit
         }
     }
 
     fun onboardingStepNext() {
         onboardingError = null
-        if (onboardingStep < 4) onboardingStep += 1
+        when {
+            onboardingStep == 3 && profile?.passwordSet == true -> finishOnboarding(null)
+            onboardingStep < 4 -> onboardingStep += 1
+        }
     }
 
     fun finishOnboarding(password: String?) {
         if (onboardingBusy) return
-        val cleanPassword = password?.trim().orEmpty()
+        val passwordAlreadySet = profile?.passwordSet == true
+        val cleanPassword = if (passwordAlreadySet) "" else password?.trim().orEmpty()
         if (cleanPassword.isNotEmpty() && cleanPassword.length < 12) {
             onboardingError = "Пароль должен быть не короче 12 символов"
+            return
+        }
+        if (onboardingRequiresConsent && !onboardingConsentAccepted) {
+            onboardingStep = 0
+            onboardingError = "Подтвердите согласие на обработку персональных данных"
             return
         }
         scope.launch {
             onboardingBusy = true
             onboardingError = null
             try {
+                val consentFlag = if (onboardingConsentAccepted) true else null
                 var updated = repo.patchOwnProfile(
                     OwnProfilePatch(
                         surname = draftSurname.trim(),
@@ -1037,26 +1659,30 @@ class AppState(private val repo: AppRepository) {
                         phone = draftPhone.trim(),
                         bio = draftBio.trim(),
                         interests = draftInterests,
+                        consent = consentFlag,
                     ),
                 )
-                if (cleanPassword.isNotEmpty()) updated = repo.setPassword(cleanPassword)
+                if (cleanPassword.isNotEmpty() && !updated.passwordSet) {
+                    updated = repo.setPassword(cleanPassword)
+                }
                 profile = updated
                 onboardingDone = true
+                onboardingRequiresConsent = false
+                onboardingNotice = null
                 onboardingBusy = false
-                splashProgress = 0.08f
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
+                delay(1600)
                 try {
-                    runSplashProgress(1600) { load.await() }
+                    load.await()
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
-                    splashProgress = 0f
                     stage = AppStage.Login
                     authScreen = AuthScreen.Onboarding
-                    onboardingStep = 4
+                    onboardingStep = if (updated.passwordSet) 3 else 4
                     onboardingError = e.message ?: "Не удалось загрузить данные"
                 }
             } catch (e: Exception) {
@@ -1161,14 +1787,23 @@ class AppState(private val repo: AppRepository) {
                 favorites = emptyList()
                 blockedUsers = emptyList()
                 hiddenRecommendations = emptyList()
-        aiRecommendations = emptyList()
-                aiRecommendations = emptyList()
                 accountSessions = emptyList()
                 serverNotifications = emptyList()
                 notifiedServerIds = emptySet()
                 sessions = boot.sessions
                 posts = boot.posts
                 people = boot.people
+                partners = boot.partners
+                recommendedMatches = emptyList()
+                recResponse = RecPeopleResponse()
+                showOnboarding = false
+                qrBadge = null
+                qrContacts = emptyList()
+                availabilitySlots = emptyList()
+                selectedMapPoiId = null
+                _pendingAutoRoutePoiId.value = null
+                bookedPartnerSlots = emptyList()
+                polls = emptyList()
                 threads.clear()
                 groupInfo.clear()
                 pendingForwards.clear()
@@ -1187,13 +1822,12 @@ class AppState(private val repo: AppRepository) {
                 stopAllTyping()
                 stack = emptyList()
                 tab = MainTab.Home
-                splashProgress = 0.08f
                 stage = AppStage.Splash
-                runSplashProgress(1200) { }
+                delay(1200)
                 stage = AppStage.Main
             } catch (e: Exception) {
                 if (e is ApiException && e.code == 0) isOffline = true
-                showToast(e.message ?: "Не удалось открыть гостевой режим")
+                showErrorToast(e, "Не удалось открыть гостевой режим")
             }
         }
     }
@@ -1213,11 +1847,14 @@ class AppState(private val repo: AppRepository) {
     fun openGuestLogin() {
         guestPrompt = null
         isGuest = false
+        loginMethod = LoginMethod.ParticipantCode
         loginBusy = false
         loginError = null
         authCandidates = emptyList()
         otpContact = ""
         otpDemoCode = ""
+        onboardingRequiresConsent = false
+        onboardingNotice = null
         authScreen = AuthScreen.Login
         stage = AppStage.Login
     }
@@ -1235,7 +1872,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun showNotificationsHint() {
-        showToast("Уведомления появятся после подключения backend")
+        showToast("Уведомления временно недоступны")
     }
 
     fun showBookingUnavailable() {
@@ -1267,11 +1904,11 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun showSupportUnavailable() {
-        showToast("Поддержка: support@example.ru")
+        showToast("Поддержка: support@siriusbiotech.ru")
     }
 
     fun showAboutUnavailable() {
-        showToast("Сириус.Биотех 2027, демо-прототип 0.1")
+        showToast("Сириус.Биотех 2027 · ${repo.appVersionName()}")
     }
 
     fun showCatalogFiltersUnavailable() {
@@ -1310,7 +1947,6 @@ class AppState(private val repo: AppRepository) {
         repo.setBaseUrl(url)
         serverUrl = repo.getBaseUrl()
         loginError = null
-        showToast("Адрес сервера: $serverUrl")
     }
 
     fun getSuggestedServerUrls(): List<String> = repo.getSuggestedBaseUrls()
@@ -1321,7 +1957,8 @@ class AppState(private val repo: AppRepository) {
             if (profile == null && stage != AppStage.Main && stage != AppStage.Splash) return@launch
             unauthorizedHandling = true
             try {
-                logout()
+                logoutSuspending()
+                showToast("Сессия завершена. Войдите снова.")
             } finally {
                 unauthorizedHandling = false
             }
@@ -1329,7 +1966,28 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun logout() {
-        repo.logout()
+        if (loggingOut) return
+        scope.launch { logoutSuspending() }
+    }
+
+    suspend fun logoutSuspending() {
+        if (loggingOut) return
+        loggingOut = true
+        stopAllTyping()
+        try {
+            val completed = withTimeoutOrNull(2500L) {
+                runCatching { repo.logoutRemote() }.isSuccess
+            } ?: false
+            if (!completed) {
+                runCatching { repo.logout() }
+            }
+        } finally {
+            resetLocalStateAfterLogout()
+            loggingOut = false
+        }
+    }
+
+    private fun resetLocalStateAfterLogout() {
         profile = null
         isGuest = false
         toastMessage = null
@@ -1384,6 +2042,10 @@ class AppState(private val repo: AppRepository) {
         groupLoading.clear()
         meetingOptions.clear()
         meetingOptionsLoading.clear()
+        availableTablesBySlot.clear()
+        availableTablesLoading.clear()
+        activeAvailableTableNumbers = null
+        checkedInMeetingIds = emptySet()
         meetingActionId = null
         bookingSubmitting = false
         bookingError = null
@@ -1391,6 +2053,27 @@ class AppState(private val repo: AppRepository) {
         stack = emptyList()
         tab = MainTab.Home
         mapFocus = null
+        selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
+        bookedPartnerSlots = emptyList()
+        showOnboarding = false
+        interestProfile = InterestProfile()
+        recommendedMatches = emptyList()
+        recResponse = RecPeopleResponse()
+        recLoading = false
+        savedRecIds = emptySet()
+        icebreakersCache.clear()
+        icebreakersLoading.clear()
+        polls = emptyList()
+        partners = emptyList()
+        bookmarkedPartnerIds = emptySet()
+        qrBadge = null
+        qrContacts = emptyList()
+        availabilitySlots = emptyList()
+        availabilityDailyCap = 6
+        sessionQaMap.clear()
+        sessionRatingsMap.clear()
+        localRecSys.reset()
         loginError = null
         authScreen = AuthScreen.Login
         authCandidates = emptyList()
@@ -1402,6 +2085,11 @@ class AppState(private val repo: AppRepository) {
         onboardingBusy = false
         onboardingError = null
         onboardingDone = false
+        onboardingConsentAccepted = false
+        onboardingRequiresConsent = false
+        onboardingNotice = null
+        draftEmail = ""
+        loginMethod = LoginMethod.ParticipantCode
         recoveryBusy = false
         recoveryError = null
         resetRecoveryState()
@@ -1411,14 +2099,298 @@ class AppState(private val repo: AppRepository) {
     fun selectTab(next: MainTab) {
         pendingForwards.clear()
         mapFocus = null
+        selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
         stack = emptyList()
         tab = next
     }
 
-    fun clearMapFocus() { mapFocus = null }
+    fun goHome() {
+        pendingForwards.clear()
+        mapFocus = null
+        selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
+        stack = emptyList()
+        tab = MainTab.Home
+    }
+
+    fun openProgram() {
+        scheduleTab = 1
+        selectTab(MainTab.Schedule)
+    }
+
+    fun openMySchedule() {
+        scheduleTab = 0
+        selectTab(MainTab.Schedule)
+    }
+
+    fun openNewsFeed() {
+        stack = stack + Route.NewsFeed
+        refreshNews()
+    }
+
+    fun refreshNews() {
+        if (newsRefreshing) return
+        scope.launch {
+            newsRefreshing = true
+            try {
+                val fresh = runCatching { repo.getNews() }.getOrDefault(emptyList())
+                if (fresh.isNotEmpty()) {
+                    posts = fresh
+                } else {
+                    val boot = if (isGuest || profile == null) repo.loadPublicBootstrap() else repo.loadBootstrap()
+                    posts = boot.posts
+                }
+            } catch (e: Exception) {
+                if (isConnectivityFailure(e)) isOffline = true
+            } finally {
+                newsRefreshing = false
+            }
+        }
+    }
+
+    fun openMeetingsHub() {
+        peopleTab = 2
+        meetingsTab = 0
+        selectTab(MainTab.People)
+    }
+
+    fun openChats() {
+        selectTab(MainTab.Chats)
+    }
+
+    fun openMap() {
+        selectTab(MainTab.Map)
+    }
+
+    fun clearMapFocus() {
+        mapFocus = null
+        selectedMapPoiId = null
+        _pendingAutoRoutePoiId.value = null
+    }
+
+    fun consumePendingAutoRoute() {
+        _pendingAutoRoutePoiId.value = null
+    }
+
+    fun openMapWithRouteTo(
+        poiId: String,
+        title: String = "",
+        subtitle: String = "",
+        tableNumber: Int? = null,
+    ) {
+        val clean = poiId.trim()
+        val resolvedId = MapVenueData.zoneById(clean)?.id
+            ?: MapVenueData.resolvePoiForVenue(clean)
+        val zone = MapVenueData.zoneById(resolvedId)
+        selectedMapPoiId = resolvedId
+        _pendingAutoRoutePoiId.value = resolvedId
+        mapFocusCounter += 1
+        mapFocus = MapFocusRequest(
+            zoneId = resolvedId,
+            tableNumber = tableNumber,
+            title = title.ifBlank { zone?.name.orEmpty() },
+            subtitle = subtitle.ifBlank { zone?.description.orEmpty() },
+            returnStack = stack,
+            nonce = mapFocusCounter,
+        )
+        pendingForwards.clear()
+        stack = emptyList()
+        tab = MainTab.Map
+    }
+
+    fun upcomingRouteSuggestions(): List<UpcomingRouteSuggestion> {
+        data class Candidate(
+            val suggestion: UpcomingRouteSuggestion,
+            val startMs: Long,
+            val endMs: Long,
+            val kindOrder: Int,
+            val dedupKey: String,
+        )
+
+        val me = profile?.id.orEmpty()
+        val favoriteIds = favoriteSessionIds
+        val candidates = mutableListOf<Candidate>()
+        val coveredSlotKeys = mutableSetOf<String>()
+
+        // 1. Enrolled or bookmarked schedule sessions
+        sessions
+            .filter { it.scheduled || it.id in favoriteIds }
+            .forEach { session ->
+                val poiId = MapVenueData.resolvePoiForVenue(
+                    location = session.room,
+                    fallbackKind = session.kind.ifBlank { "session" },
+                )
+                val poiMeta = MapVenueData.poiMetaById(poiId)
+                val poiZone = MapVenueData.zoneById(poiId)
+                val poiTitle = poiMeta?.shortName ?: poiZone?.name ?: session.room.ifBlank { "Конференц-зал" }
+                val startMs = parseMoscowDateTimeMillis(session.date, session.startTime) ?: Long.MAX_VALUE
+                val endMs = parseMoscowDateTimeMillis(session.date, session.endTime)
+                    ?: if (startMs < Long.MAX_VALUE) startMs + 60L * 60_000L else Long.MAX_VALUE
+                val timeLabel = listOf(
+                    formatDayMonth(session.date).takeIf { it.isNotBlank() },
+                    session.timeRange.ifBlank { session.startTime }.takeIf { it.isNotBlank() },
+                ).filterNotNull().joinToString(", ")
+                val venueLabel = session.room.ifBlank { poiTitle }
+                val subtitle = session.speakerLine.ifBlank { session.primaryDirection }
+                candidates += Candidate(
+                    suggestion = UpcomingRouteSuggestion(
+                        id = "session:${session.id}",
+                        kind = "session",
+                        title = session.title,
+                        subtitle = subtitle,
+                        timeLabel = timeLabel,
+                        venueLabel = venueLabel,
+                        poiId = poiId,
+                        poiTitle = poiTitle,
+                        autoStartRoute = true,
+                    ),
+                    startMs = startMs,
+                    endMs = endMs,
+                    kindOrder = 1,
+                    dedupKey = "session:${session.id}",
+                )
+            }
+
+        // 2. Confirmed, accepted, or pending 1:1 meetings (including server-backed booth meetings)
+        meetings
+            .filter { meeting ->
+                meeting.status in setOf("accepted", "confirmed", "pending") &&
+                    (me.isBlank() || meeting.ownerId == me || meeting.personId == me || meeting.ownerId.isBlank())
+            }
+            .forEach { meeting ->
+                val poiId = MapVenueData.resolvePoiForVenue(
+                    location = meeting.location.ifBlank { meeting.title },
+                    fallbackKind = "meeting",
+                )
+                val poiMeta = MapVenueData.poiMetaById(poiId)
+                val poiZone = MapVenueData.zoneById(poiId)
+                val poiTitle = poiMeta?.shortName ?: poiZone?.name ?: "Партнеринг"
+                val isBooth = poiId.startsWith("stand-")
+                val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
+                val otherName = people.firstOrNull { it.id == otherId }?.name
+                val statusHint = when (meeting.status) {
+                    "accepted", "confirmed" -> "Подтверждена"
+                    "pending" -> "Ожидает ответа"
+                    else -> meeting.statusLabel
+                }
+                val startMs = meetingTargetMillis(meeting.startsAt) ?: Long.MAX_VALUE
+                val endMs = if (startMs < Long.MAX_VALUE) startMs + 30L * 60_000L else Long.MAX_VALUE
+                val timeLabel = listOf(
+                    meeting.dayLabel.takeIf { it.isNotBlank() },
+                    "${meeting.startClock}–${meeting.endClock}".takeIf { meeting.startClock.isNotBlank() },
+                ).filterNotNull().joinToString(", ")
+                val venueLabel = meeting.location.ifBlank { poiTitle }
+                val title = meeting.title.ifBlank {
+                    otherName?.let { "Встреча с $it" } ?: if (isBooth) "Встреча у стенда $poiTitle" else "Встреча 1:1"
+                }
+                val subtitle = listOfNotNull(
+                    otherName?.takeIf { it.isNotBlank() },
+                    statusHint.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                val dateIso = meeting.moscowDate
+                if (dateIso.isNotBlank() && meeting.startClock.isNotBlank()) {
+                    coveredSlotKeys += "$poiId|$dateIso|${meeting.startClock}"
+                }
+                candidates += Candidate(
+                    suggestion = UpcomingRouteSuggestion(
+                        id = "meeting:${meeting.id}",
+                        kind = if (isBooth) "booth" else "meeting",
+                        title = title,
+                        subtitle = subtitle,
+                        timeLabel = timeLabel,
+                        venueLabel = venueLabel,
+                        poiId = poiId,
+                        poiTitle = poiTitle,
+                        autoStartRoute = true,
+                    ),
+                    startMs = startMs,
+                    endMs = endMs,
+                    kindOrder = if (meeting.status == "pending") 2 else 0,
+                    dedupKey = "meeting:${meeting.id}",
+                )
+            }
+
+        // 3. Booked partner booth slots (covers offline/local booth bookings too, deduplicated against meetings)
+        bookedPartnerSlots.forEach { slot ->
+            val locationHint = slot.zoneId.ifBlank {
+                slot.boothNumber?.let { "Стенд $it" } ?: slot.partnerName
+            }
+            val poiId = MapVenueData.resolvePoiForVenue(locationHint, fallbackKind = "booth")
+            val slotKey = "$poiId|${slot.date.take(10)}|${slot.time.take(5)}"
+            if (slotKey in coveredSlotKeys) return@forEach
+            coveredSlotKeys += slotKey
+
+            val poiMeta = MapVenueData.poiMetaById(poiId)
+            val poiZone = MapVenueData.zoneById(poiId)
+            val poiTitle = poiMeta?.shortName ?: poiZone?.name ?: slot.partnerName.ifBlank { "Выставочный стенд" }
+            val startClock = slot.time.take(5).ifBlank { "10:00" }
+            val startMs = parseMoscowDateTimeMillis(slot.date, startClock) ?: Long.MAX_VALUE
+            val endMs = if (startMs < Long.MAX_VALUE) startMs + 15L * 60_000L else Long.MAX_VALUE
+            val timeLabel = listOf(
+                formatDayMonth(slot.date).takeIf { it.isNotBlank() },
+                startClock,
+            ).filterNotNull().joinToString(", ")
+            val venueLabel = slot.boothNumber?.let { "Стенд № $it · $poiTitle" } ?: poiTitle
+            candidates += Candidate(
+                suggestion = UpcomingRouteSuggestion(
+                    id = "booth:${slot.id}",
+                    kind = "booth",
+                    title = slot.partnerName.ifBlank { poiTitle },
+                    subtitle = slot.topic.ifBlank { "Встреча 15 мин у стенда" },
+                    timeLabel = timeLabel,
+                    venueLabel = venueLabel,
+                    poiId = poiId,
+                    poiTitle = poiTitle,
+                    autoStartRoute = true,
+                ),
+                startMs = startMs,
+                endMs = endMs,
+                kindOrder = 0,
+                dedupKey = "booth:$slotKey",
+            )
+        }
+
+        if (candidates.isEmpty()) return emptyList()
+        val nowMs = currentMoscowMillis()
+        val upcomingOnly = candidates.filter { it.endMs > nowMs }
+        val pool = if (upcomingOnly.isNotEmpty()) upcomingOnly else candidates
+        return pool
+            .sortedWith(
+                compareBy<Candidate> { it.startMs }
+                    .thenBy { it.kindOrder }
+                    .thenBy { it.suggestion.title },
+            )
+            .distinctBy { it.dedupKey }
+            .map { it.suggestion }
+    }
+
+    fun openMapToPoi(poiId: String, title: String = "", subtitle: String = "") {
+        val clean = poiId.trim()
+        val zone = MapVenueData.zoneById(clean)
+            ?: clean.filter { it.isDigit() }.takeIf { it.isNotEmpty() }?.let { MapVenueData.zoneById("stand-$it") }
+            ?: MapVenueData.allZones.firstOrNull { z ->
+                z.name.equals(clean, ignoreCase = true) ||
+                    z.aliases.any { it.equals(clean, ignoreCase = true) }
+            }
+        val resolvedId = zone?.id ?: clean
+        selectedMapPoiId = resolvedId
+        mapFocusCounter += 1
+        mapFocus = MapFocusRequest(
+            zoneId = resolvedId,
+            title = title.ifBlank { zone?.name.orEmpty() },
+            subtitle = subtitle.ifBlank { zone?.description.orEmpty() },
+            returnStack = stack,
+            nonce = mapFocusCounter,
+        )
+        pendingForwards.clear()
+        stack = emptyList()
+        tab = MainTab.Map
+    }
 
     fun openMapForSession(session: SessionItem) {
         val zone = MapVenueData.zoneForRoom(session.room, session.kind, session.category)
+        selectedMapPoiId = zone.id
         mapFocusCounter += 1
         mapFocus = MapFocusRequest(
             zoneId = zone.id,
@@ -1451,10 +2423,24 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun openMapForMeeting(meeting: Meeting) {
-        val table = Regex("""стол\s*(\d+)""", RegexOption.IGNORE_CASE).find(meeting.location)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val table = Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(meeting.tableId.ifBlank { meeting.location })
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+                .find(meeting.location)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
+        val resolvedId = MapVenueData.resolvePoiForVenue(
+            location = meeting.location.ifBlank { meeting.title },
+            fallbackKind = "meeting",
+        )
+        selectedMapPoiId = resolvedId
         mapFocusCounter += 1
         mapFocus = MapFocusRequest(
-            zoneId = "partner",
+            zoneId = resolvedId,
             tableNumber = table,
             title = meeting.title,
             subtitle = listOf(meeting.dayLabel, meeting.startClock, meeting.location).filter { it.isNotBlank() }.joinToString(", "),
@@ -1530,7 +2516,7 @@ class AppState(private val repo: AppRepository) {
                 refreshPeopleQuietly()
                 showToast("Фото профиля обновлено")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось загрузить фото")
+                showErrorToast(e, "Не удалось загрузить фото")
             } finally {
                 avatarUploading = false
             }
@@ -1546,18 +2532,6 @@ class AppState(private val repo: AppRepository) {
     fun openSupport() { stack = stack + Route.Support }
     fun openNotificationSettings() { stack = stack + Route.NotificationSettings }
     fun openAboutApp() { stack = stack + Route.AboutApp }
-    fun openUiScale() { stack = stack + Route.UiScale }
-
-    fun updateUiScale(value: Float) {
-        val next = normalizeUiScale(value)
-        if (next == uiScale) return
-        uiScale = next
-        repo.saveUiScale(next)
-    }
-
-    fun resetUiScale() {
-        updateUiScale(UI_SCALE_DEFAULT)
-    }
     fun openSessions() {
         stack = stack + Route.Sessions
         loadSessions()
@@ -1580,11 +2554,10 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             try {
                 repo.hideRecommendation(person.id)
-                runCatching { repo.sendRecSysFeedback(person.id, "hide", "already_know") }
                 showToast("Скрыто. Вернуть можно в настройках")
             } catch (e: Exception) {
                 hiddenRecommendations = before
-                showToast(e.message ?: "Не удалось скрыть рекомендацию")
+                showErrorToast(e, "Не удалось скрыть рекомендацию")
             }
         }
     }
@@ -1592,13 +2565,15 @@ class AppState(private val repo: AppRepository) {
     fun restoreRecommendation(personId: String) {
         val before = hiddenRecommendations
         hiddenRecommendations = before.filterNot { it.id == personId }
+        localRecSys.clearHideEvent(personId)
         scope.launch {
             try {
                 repo.restoreRecommendation(personId)
+                loadRecommendations(force = true)
                 showToast("Участник возвращён в рекомендации")
             } catch (e: Exception) {
                 hiddenRecommendations = before
-                showToast(e.message ?: "Не удалось вернуть рекомендацию")
+                showErrorToast(e, "Не удалось вернуть рекомендацию")
             }
         }
     }
@@ -1615,7 +2590,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Пользователь заблокирован")
                 onBlocked()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось заблокировать пользователя")
+                showErrorToast(e, "Не удалось заблокировать пользователя")
             }
         }
     }
@@ -1628,7 +2603,7 @@ class AppState(private val repo: AppRepository) {
                 refreshPeopleQuietly()
                 showToast("Пользователь разблокирован")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось разблокировать пользователя")
+                showErrorToast(e, "Не удалось разблокировать пользователя")
             }
         }
     }
@@ -1802,7 +2777,7 @@ class AppState(private val repo: AppRepository) {
                 repo.confirmAccountDeletion(code)
                 deleteBusy = false
                 deleteChallenge = null
-                logout()
+                logoutSuspending()
                 showToast("Аккаунт удалён")
             } catch (e: Exception) {
                 deleteBusy = false
@@ -1922,7 +2897,7 @@ class AppState(private val repo: AppRepository) {
                 refreshThread(groupId)
                 showToast("Настройки доступа сохранены")
             } catch (e: Exception) {
-                groupError = e.message ?: "Не удалось сохранить настройки доступа"
+                groupError = userErrorMessage(e, "Не удалось сохранить настройки доступа")
                 showToast(groupError ?: "Не удалось сохранить настройки доступа")
             } finally {
                 groupActionBusy = false
@@ -1944,7 +2919,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Участники добавлены")
                 onUpdated()
             } catch (e: Exception) {
-                groupError = e.message ?: "Не удалось добавить участников"
+                groupError = userErrorMessage(e, "Не удалось добавить участников")
                 showToast(groupError ?: "Не удалось добавить участников")
             } finally {
                 groupActionBusy = false
@@ -1960,7 +2935,7 @@ class AppState(private val repo: AppRepository) {
                 groupInfo[groupId] = repo.updateGroupMemberRole(groupId, personId, role)
                 refreshThread(groupId)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось изменить роль")
+                showErrorToast(e, "Не удалось изменить роль")
             } finally {
                 groupActionBusy = false
             }
@@ -1977,7 +2952,7 @@ class AppState(private val repo: AppRepository) {
                 refreshThread(groupId)
                 showToast("Участник удалён")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось удалить участника")
+                showErrorToast(e, "Не удалось удалить участника")
             } finally {
                 groupActionBusy = false
             }
@@ -1993,7 +2968,7 @@ class AppState(private val repo: AppRepository) {
                 cleanupLeftGroup(groupId)
                 showToast("Вы вышли из группы")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось покинуть группу")
+                showErrorToast(e, "Не удалось покинуть группу")
             } finally {
                 groupActionBusy = false
             }
@@ -2009,7 +2984,7 @@ class AppState(private val repo: AppRepository) {
                 cleanupLeftGroup(groupId)
                 showToast("Группа удалена")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось удалить группу")
+                showErrorToast(e, "Не удалось удалить группу")
             } finally {
                 groupActionBusy = false
             }
@@ -2036,25 +3011,45 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             refreshing = true
             try {
+                if (isGuest || profile == null) {
+                    val boot = repo.loadPublicBootstrap()
+                    if (isGuest || profile == null) {
+                        sessions = boot.sessions
+                        posts = boot.posts
+                        if (boot.partners.isNotEmpty()) partners = boot.partners
+                        loadPartners()
+                        val usedCache = repo.consumeCacheFallback() || !repo.isNetworkAvailable()
+                        isOffline = usedCache
+                        if (!usedCache) {
+                            lastSyncAt = currentMoscowClock()
+                            repo.saveLastSyncAt(lastSyncAt)
+                        }
+                    }
+                    return@launch
+                }
                 val boot = repo.loadBootstrap()
                 val currentProfile = repo.getProfile()
-                val fav = repo.getFavorites()
-                val loadedChats = repo.getChats()
-                val loadedMeetings = repo.getMeetings()
+                val fav = runCatching { repo.getFavorites() }.getOrNull()
+                val loadedChats = runCatching { repo.getChats() }.getOrNull()
+                val loadedMeetings = runCatching { repo.getMeetings() }.getOrNull()
                 val hidden = runCatching { repo.getHiddenRecommendations() }.getOrNull()
                 val blocked = runCatching { repo.getBlockedUsers() }.getOrNull()
                 val sessionsList = runCatching { repo.getSessions() }.getOrNull()
+                if (isGuest || profile == null) return@launch
                 profile = currentProfile
                 sessions = boot.sessions
                 posts = boot.posts
                 people = boot.people
-                aiRecommendations = runCatching { repo.getRecSysPeople(limit = 3).items }.getOrDefault(emptyList())
-                favorites = fav
-                chats = loadedChats.sortedByDescending { it.updatedAt }
-                meetings = loadedMeetings
+                if (boot.partners.isNotEmpty()) partners = boot.partners
+                if (fav != null) favorites = fav
+                if (loadedChats != null) chats = loadedChats.sortedByDescending { it.updatedAt }
+                if (loadedMeetings != null) meetings = loadedMeetings
                 if (hidden != null) hiddenRecommendations = hidden
                 if (blocked != null) blockedUsers = blocked
                 if (sessionsList != null) accountSessions = sessionsList
+                loadRecommendations(force = true)
+                loadPolls()
+                loadPartners()
                 val usedCache = repo.consumeCacheFallback() || !repo.isNetworkAvailable()
                 if (usedCache) {
                     isOffline = true
@@ -2071,8 +3066,15 @@ class AppState(private val repo: AppRepository) {
                     flushOutgoingQueue()
                 }
             } catch (e: Exception) {
+                if (e is ApiException && e.code == 401) {
+                    if (!isGuest) {
+                        handleUnauthorizedSession()
+                        if (showToast) showToast("Сессия завершена. Войдите снова.")
+                    }
+                    return@launch
+                }
                 if (e is ApiException && e.code == 0) isOffline = true
-                if (showToast) showToast(e.message ?: "Не удалось обновить данные")
+                if (showToast) showErrorToast(e, "Не удалось обновить данные")
             } finally {
                 refreshing = false
             }
@@ -2104,7 +3106,7 @@ class AppState(private val repo: AppRepository) {
 
     fun canHandleBack(): Boolean = when (stage) {
         AppStage.Login -> true
-        AppStage.Main -> stack.isNotEmpty() || tab != MainTab.Home
+        AppStage.Main -> showOnboarding || stack.isNotEmpty() || tab != MainTab.Home
         else -> false
     }
 
@@ -2118,6 +3120,13 @@ class AppState(private val repo: AppRepository) {
             AppStage.Main -> {
                 val route = currentRoute
                 when {
+                    route is Route.MicroOnboarding -> {
+                        showOnboarding = false
+                        stack = stack.dropLast(1)
+                    }
+                    showOnboarding -> {
+                        showOnboarding = false
+                    }
                     route is Route.MeetingDetail && route.fromSuccess -> backToMeetingsOutgoing()
                     route is Route.BookingSuccess -> backToMeetingsOutgoing()
                     stack.isNotEmpty() -> {
@@ -2129,10 +3138,14 @@ class AppState(private val repo: AppRepository) {
                         val focus = mapFocus
                         if (tab == MainTab.Map && focus != null && focus.returnStack.isNotEmpty()) {
                             mapFocus = null
+                            selectedMapPoiId = null
+                            _pendingAutoRoutePoiId.value = null
                             stack = focus.returnStack
                         } else {
                             pendingForwards.clear()
                             mapFocus = null
+                            selectedMapPoiId = null
+                            _pendingAutoRoutePoiId.value = null
                             tab = MainTab.Home
                         }
                     }
@@ -2146,9 +3159,44 @@ class AppState(private val repo: AppRepository) {
         toastMessage = null
     }
 
+    private fun isAuthRequiredMessage(message: String): Boolean {
+        val lower = message.trim().lowercase()
+        return lower == "bearer token required" ||
+            "bearer token" in lower ||
+            lower == "unauthorized" ||
+            lower == "authentication required" ||
+            lower.startsWith("authentication required") ||
+            lower.startsWith("session expired") ||
+            lower == "invalid or expired token"
+    }
+
+    private fun normalizeToastMessage(message: String): String {
+        val trimmed = message.trim()
+        return if (isAuthRequiredMessage(trimmed)) {
+            "Требуется повторный вход в аккаунт"
+        } else {
+            trimmed
+        }
+    }
+
+    private fun userErrorMessage(e: Throwable, fallback: String): String {
+        if (e is ApiException && e.code == 401) {
+            return "Требуется повторный вход в аккаунт"
+        }
+        val raw = e.message?.trim().orEmpty()
+        if (raw.isBlank()) return fallback
+        return normalizeToastMessage(raw)
+    }
+
     private fun showToast(message: String) {
-        toastMessage = message
+        val normalized = normalizeToastMessage(message)
+        if (normalized.isBlank()) return
+        toastMessage = normalized
         toastId += 1
+    }
+
+    private fun showErrorToast(e: Throwable, fallback: String) {
+        showToast(userErrorMessage(e, fallback))
     }
 
     private fun persistReadNotificationIds() {
@@ -2180,7 +3228,7 @@ class AppState(private val repo: AppRepository) {
             } catch (e: Exception) {
                 favorites = before
                 sessions = beforeSessions
-                showToast(e.message ?: "Не удалось сохранить избранное")
+                showErrorToast(e, "Не удалось сохранить избранное")
             }
         }
     }
@@ -2199,7 +3247,7 @@ class AppState(private val repo: AppRepository) {
                 sessions = sessions.map { if (it.id == sessionId) updated else it }
             } catch (e: Exception) {
                 sessions = before
-                showToast(e.message ?: "Не удалось изменить расписание")
+                showErrorToast(e, "Не удалось изменить расписание")
             }
         }
     }
@@ -2244,7 +3292,7 @@ class AppState(private val repo: AppRepository) {
                 meeting.id != excludeMeetingId &&
                 meeting.status == "accepted" &&
                 (meeting.ownerId == me || meeting.personId == me) &&
-                meeting.startsAt.take(10) == date
+                meeting.moscowDate == date
             ) {
                 val mStart = clockMinutes(meeting.startClock)
                 val mEnd = clockMinutes(meeting.endClock)
@@ -2277,7 +3325,7 @@ class AppState(private val repo: AppRepository) {
                     }
                 )
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось обновить встречу")
+                showErrorToast(e, "Не удалось обновить встречу")
             } finally {
                 meetingActionId = null
             }
@@ -2300,7 +3348,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Встреча отменена")
                 onSuccess()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось отменить встречу")
+                showErrorToast(e, "Не удалось отменить встречу")
             } finally {
                 meetingActionId = null
             }
@@ -2316,17 +3364,89 @@ class AppState(private val repo: AppRepository) {
             try {
                 meetingOptions[personId] = repo.getMeetingOptions(personId)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось загрузить свободные слоты")
+                showErrorToast(e, "Не удалось загрузить свободные слоты")
             } finally {
                 meetingOptionsLoading[personId] = false
             }
         }
     }
 
-    private fun meetingErrorMessage(e: Exception, conflictMessage: String): String = when {
-        e is ApiException && e.code == 409 -> conflictMessage
-        e is ApiException && e.code == 422 -> "Проверьте выбранные данные встречи"
-        else -> e.message ?: "Не удалось отправить встречу"
+    fun availableTablesSlotKey(date: String, time: String): String =
+        "${date.take(10)}|${time.take(5)}"
+
+    fun availableTablesFor(date: String, time: String): List<MeetingTableSlot>? =
+        availableTablesBySlot[availableTablesSlotKey(date, time)]
+
+    fun loadAvailableTables(date: String, time: String, force: Boolean = false) {
+        val cleanDate = date.take(10)
+        val cleanTime = time.take(5)
+        if (cleanDate.length != 10 || cleanTime.length != 5) return
+        val key = availableTablesSlotKey(cleanDate, cleanTime)
+        if (!force && availableTablesBySlot.containsKey(key)) {
+            val cached = availableTablesBySlot[key].orEmpty()
+            activeAvailableTableNumbers = cached
+                .filter { it.available }
+                .mapNotNull { it.tableNumber }
+                .toSet()
+                .takeIf { cached.isNotEmpty() }
+            return
+        }
+        if (availableTablesLoading[key] == true) return
+        scope.launch {
+            availableTablesLoading[key] = true
+            try {
+                val slots = repo.getAvailableTables(cleanDate, cleanTime)
+                if (slots.isNotEmpty()) {
+                    availableTablesBySlot[key] = slots
+                    activeAvailableTableNumbers = slots
+                        .filter { it.available }
+                        .mapNotNull { it.tableNumber }
+                        .toSet()
+                }
+            } catch (_: Exception) {
+                // Gracefully fall back to local meeting table filtering when offline or unsupported
+            } finally {
+                availableTablesLoading[key] = false
+            }
+        }
+    }
+
+    private fun meetingErrorMessage(e: Exception, conflictMessage: String): String {
+        if (e is ApiException && e.code == 401) {
+            return "Требуется повторный вход в аккаунт"
+        }
+        val raw = e.message.orEmpty().trim()
+        val lower = raw.lowercase()
+        return when {
+            isAuthRequiredMessage(raw) -> "Требуется повторный вход в аккаунт"
+            e is ApiException && e.code == 409 -> when {
+                "no free meeting tables" in lower || "нет свободных стол" in lower ->
+                    if (lang == "en") "No free tables available for this time slot. Choose another time or custom location."
+                    else "На это время нет свободных столов. Выберите другой слот или укажите своё место."
+                "table" in lower || "стол" in lower ->
+                    if (lang == "en") "Selected table is already booked for this time slot. Choose another table."
+                    else "Выбранный стол уже занят на это время. Выберите другой стол."
+                "not available" in lower || "недоступен" in lower || "availability" in lower ->
+                    if (lang == "en") "Participant is not available in this time slot. Choose another time."
+                    else "Участник недоступен в выбранное время. Выберите другой слот."
+                "only pending" in lower || "reschedul" in lower || "перенес" in lower ->
+                    if (lang == "en") "Only pending meetings can be rescheduled. Cancel and book a new meeting instead."
+                    else "Перенести можно только ожидающую встречу. Отмените текущую и назначьте новую."
+                "already booked" in lower || "время уже занято" in lower ->
+                    conflictMessage
+                raw.isNotBlank() -> raw
+                else -> conflictMessage
+            }
+            e is ApiException && e.code == 422 ->
+                raw.ifBlank {
+                    if (lang == "en") "Check selected meeting details"
+                    else "Проверьте выбранные данные встречи"
+                }
+            else -> raw.ifBlank {
+                if (lang == "en") "Failed to send meeting request"
+                else "Не удалось отправить встречу"
+            }
+        }
     }
 
     fun createBooking(
@@ -2336,6 +3456,7 @@ class AppState(private val repo: AppRepository) {
         table: Int,
         title: String,
         message: String,
+        customLocation: String = "",
         onSuccess: () -> Unit,
     ) {
         val cleanTitle = title.trim()
@@ -2347,23 +3468,29 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             bookingSubmitting = true
             bookingError = null
+            val startClock = slotRange.substringBefore('–')
+            val cleanCustomLocation = customLocation.trim()
+            val resolvedLocation = cleanCustomLocation.ifBlank { "Стол $table, партнёринг" }
+            val resolvedTableId = if (cleanCustomLocation.isBlank() && table > 0) "table-$table" else ""
             try {
-                val startClock = slotRange.substringBefore('–')
                 val created = repo.createMeeting(
                     personId = personId,
                     startsAt = meetingSlotIso(date, startClock),
-                    location = "Стол $table, партнёринг",
+                    location = resolvedLocation,
                     title = cleanTitle,
                     message = message.trim(),
+                    tableId = resolvedTableId,
                 )
                 meetings = meetings + created
                 meetingOptions.remove(personId)
+                availableTablesBySlot.remove(availableTablesSlotKey(date, startClock))
                 stack = stack.dropLastWhile { it is Route.Booking } + Route.BookingSuccess(created.id, isCounter = false)
                 onSuccess()
             } catch (e: Exception) {
                 bookingError = meetingErrorMessage(e, "Это время уже занято. Выберите другой слот.")
                 showToast(bookingError ?: "Не удалось создать встречу")
                 loadMeetingOptions(personId, force = true)
+                loadAvailableTables(date, startClock, force = true)
             } finally {
                 bookingSubmitting = false
             }
@@ -2377,6 +3504,7 @@ class AppState(private val repo: AppRepository) {
         table: Int,
         title: String,
         message: String,
+        customLocation: String = "",
         onSuccess: () -> Unit,
     ) {
         val original = meetings.firstOrNull { it.id == meetingId }
@@ -2391,19 +3519,24 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             bookingSubmitting = true
             bookingError = null
+            val startClock = slotRange.substringBefore('–')
+            val cleanCustomLocation = customLocation.trim()
+            val resolvedLocation = cleanCustomLocation.ifBlank { "Стол $table, партнёринг" }
+            val resolvedTableId = if (cleanCustomLocation.isBlank() && table > 0) "table-$table" else ""
             try {
-                val startClock = slotRange.substringBefore('–')
                 val created = repo.counterMeeting(
                     meetingId = meetingId,
                     startsAt = meetingSlotIso(date, startClock),
-                    location = "Стол $table, партнёринг",
+                    location = resolvedLocation,
                     title = cleanTitle,
                     message = message.trim(),
+                    tableId = resolvedTableId,
                 )
                 val closedStatus = if (original.ownerId == me) "cancelled" else "declined"
                 val closed = original.copy(status = closedStatus, reason = "Предложено другое время")
                 meetings = meetings.map { if (it.id == meetingId) closed else it } + created
                 meetingOptions.remove(otherId)
+                availableTablesBySlot.remove(availableTablesSlotKey(date, startClock))
                 stack = stack.dropLastWhile { it is Route.CounterOffer } +
                     Route.BookingSuccess(created.id, isCounter = true)
                 onSuccess()
@@ -2411,6 +3544,7 @@ class AppState(private val repo: AppRepository) {
                 bookingError = meetingErrorMessage(e, "Это время уже занято. Выберите другое время.")
                 showToast(bookingError ?: "Не удалось предложить другое время")
                 loadMeetingOptions(otherId, force = true)
+                loadAvailableTables(date, startClock, force = true)
             } finally {
                 bookingSubmitting = false
             }
@@ -2465,7 +3599,7 @@ class AppState(private val repo: AppRepository) {
                     isOffline = true
                     mergePending(chatId, emptyList())
                 } else {
-                    showToast(e.message ?: "Не удалось загрузить сообщения")
+                    showErrorToast(e, "Не удалось загрузить сообщения")
                 }
             } finally {
                 threadLoading[chatId] = false
@@ -2568,7 +3702,7 @@ class AppState(private val repo: AppRepository) {
                     showToast("Нет соединения. Сообщение отправится позже")
                 } else {
                     threads[chatId] = threads[chatId].orEmpty().filterNot { it.id == tempId }
-                    showToast(e.message ?: "Сообщение не отправлено")
+                    showErrorToast(e, "Сообщение не отправлено")
                 }
             } finally {
                 threadSending[chatId] = false
@@ -2652,7 +3786,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     private fun flushOutgoingQueue() {
-        if (isOffline || flushingOutgoing || outgoingQueue.isEmpty()) return
+        if (isGuest || profile == null || isOffline || flushingOutgoing || outgoingQueue.isEmpty()) return
         scope.launch {
             flushingOutgoing = true
             try {
@@ -2671,7 +3805,7 @@ class AppState(private val repo: AppRepository) {
                             threads[item.chatId] = threads[item.chatId].orEmpty().filterNot { it.id == item.tempId }
                             item.tempAttachmentIds.forEach { attachmentBytes.remove(it) }
                             outgoingQueue.remove(item)
-                            showToast(e.message ?: "Сообщение не отправлено")
+                            showErrorToast(e, "Сообщение не отправлено")
                         }
                     } finally {
                         threadSending[item.chatId] = false
@@ -2726,7 +3860,7 @@ class AppState(private val repo: AppRepository) {
                     isOffline = true
                     queuePendingAttachments(chatId, attachments, text, replyToId, onSent)
                 } else {
-                    showToast(e.message ?: "Не удалось отправить вложения")
+                    showErrorToast(e, "Не удалось отправить вложения")
                 }
             } finally {
                 chatAttachmentSending[chatId] = false
@@ -2742,7 +3876,7 @@ class AppState(private val repo: AppRepository) {
                 refreshChatsQuietly()
                 showToast("Сообщение удалено")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось удалить сообщение")
+                showErrorToast(e, "Не удалось удалить сообщение")
             }
         }
     }
@@ -2792,7 +3926,7 @@ class AppState(private val repo: AppRepository) {
                 refreshChatsQuietly()
                 onSent()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось переслать сообщение")
+                showErrorToast(e, "Не удалось переслать сообщение")
             } finally {
                 chatAttachmentSending[chatId] = false
             }
@@ -2806,7 +3940,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 attachmentBytes[attachmentId] = repo.downloadChatAttachment(chatId, attachmentId, isImage)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось загрузить вложение")
+                showErrorToast(e, "Не удалось загрузить вложение")
             } finally {
                 attachmentLoading[attachmentId] = false
             }
@@ -2822,7 +3956,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Чат очищен")
                 onCleared()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось очистить чат")
+                showErrorToast(e, "Не удалось очистить чат")
             }
         }
     }
@@ -2842,31 +3976,21 @@ class AppState(private val repo: AppRepository) {
                 chats = (chats.filterNot { it.id == chat.id } + chat).sortedByDescending { it.updatedAt }
                 openChat(chat.id)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось создать диалог")
+                showErrorToast(e, "Не удалось создать диалог")
             } finally {
                 creatingChat = false
             }
         }
     }
 
-    fun refreshChats() {
-        scope.launch { refreshChatsQuietly() }
-    }
-
-    private suspend fun refreshChatsQuietly() {
-        try {
-            chats = repo.getChats().sortedByDescending { it.updatedAt }
-        } catch (e: Exception) {
-            if (e is ApiException && e.code == 0) isOffline = true
-            // keep previous state
-        }
-    }
+    val aiRecommendations: List<RecMatchCard>
+        get() = recommendedMatches
 
     fun recommendedPeople(): List<Person> {
         val me = profile?.id
         val hiddenIds = hiddenRecommendations.map { it.id }.toSet()
         val candidates = people.filter { it.id != me && it.id !in hiddenIds }
-        val aiOrdered = aiRecommendations.mapNotNull { card ->
+        val aiOrdered = recommendedMatches.mapNotNull { card ->
             candidates.firstOrNull { it.id == card.personId }
         }
         val preferred = listOf("mark-levin", "maria-kim", "dmitry-volkov")
@@ -2876,7 +4000,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun recommendationReasons(person: Person): List<String> {
-        val ai = aiRecommendations.firstOrNull { it.personId == person.id }
+        val ai = recommendedMatches.firstOrNull { it.personId == person.id }
         if (ai != null) {
             val merged = buildList {
                 if (ai.reasonHeadline.isNotBlank()) add(ai.reasonHeadline)
@@ -2886,28 +4010,15 @@ class AppState(private val repo: AppRepository) {
             if (merged.isNotEmpty()) return merged.take(4)
         }
         return when (person.id) {
-            "mark-levin" -> listOf(
-                "Общие интересы: генная терапия, онкология, CAR-T",
-                "Вы ищете партнёрство, Марк инвестирует в команды на ранних стадиях",
-                "Оба работаете с генной терапией и онкологией",
-            )
-            "maria-kim" -> listOf(
-                "Общие интересы: CRISPR, клеточные модели",
-                "Оба работаете с научными исследованиями и доклиникой",
-            )
-            "dmitry-volkov" -> listOf(
-                "Общие интересы: мРНК, доклиника",
-                "Оба работаете с разработкой и запуском препаратов",
-            )
-            else -> listOf(
-                "Общие интересы: биотехнологии и партнёрство",
-            )
+            "mark-levin" -> listOf("Общие интересы: генная терапия, онкология, CAR-T", "Вы ищете партнёрство, Марк инвестирует в команды на ранних стадиях")
+            "maria-kim" -> listOf("Общие интересы: CRISPR, клеточные модели", "Оба работаете с научными исследованиями и доклиникой")
+            "dmitry-volkov" -> listOf("Общие интересы: мРНК, доклиника", "Оба работаете с разработкой и запуском препаратов")
+            else -> listOf("Общие интересы: биотехнологии и партнёрство")
         }
     }
 
-    /** Compact text for the expandable panel on NEWS-01. */
     fun recommendationSummary(person: Person): String {
-        val ai = aiRecommendations.firstOrNull { it.personId == person.id }
+        val ai = recommendedMatches.firstOrNull { it.personId == person.id }
         if (ai != null) {
             val parts = buildList {
                 if (ai.reasonHeadline.isNotBlank()) add(ai.reasonHeadline)
@@ -2916,27 +4027,806 @@ class AppState(private val repo: AppRepository) {
             }.distinct()
             if (parts.isNotEmpty()) return parts.joinToString(". ") + "."
         }
-        return when (person.id) {
-        "mark-levin" -> "Общие интересы: генная терапия, онкология и CAR-T. Вы ищете партнёрство, Марк инвестирует в команды на ранних стадиях."
-        "maria-kim" -> "Общие интересы: CRISPR и клеточные модели. Оба работаете с научными исследованиями и доклиникой."
-        "dmitry-volkov" -> "Общие интересы: мРНК и доклиника. Оба работаете с разработкой и запуском препаратов."
-        else -> recommendationReasons(person).joinToString(". ") + "."
+        return recommendationReasons(person).joinToString(". ") + "."
+    }
+
+    fun recommendationBrief(person: Person): String {
+        val ai = recommendedMatches.firstOrNull { it.personId == person.id }
+        if (ai != null) {
+            ai.reasonHeadline.takeIf { it.isNotBlank() }?.let { return it }
+            ai.reasonBullets.firstOrNull { it.isNotBlank() }?.let { return it }
+        }
+        return recommendationReasons(person).firstOrNull()?.replaceFirstChar { it.lowercase() } ?: "совпадение по интересам и темам программы"
+    }
+
+    fun refreshChats() {
+        scope.launch { refreshChatsQuietly() }
+    }
+
+    private suspend fun refreshChatsQuietly() {
+        if (isGuest || profile == null) return
+        try {
+            chats = repo.getChats().sortedByDescending { it.updatedAt }
+        } catch (e: Exception) {
+            if (e is ApiException && e.code == 0) isOffline = true
+            // keep previous state
         }
     }
 
-    fun recommendationBrief(person: Person): String = when (person.id) {
-        "mark-levin" -> "Общий фокус на генной терапии и онкологии"
-        "maria-kim" -> "Общий интерес к CRISPR и клеточным моделям"
-        "dmitry-volkov" -> "Общий интерес к мРНК и доклинике"
-        else -> recommendationReasons(person).firstOrNull()?.replaceFirstChar { it.lowercase() }
-            ?: "совпадение по интересам и темам программы"
+    // ---------------------------------------------------------------------
+    // Theme, Language, Onboarding & 2027 MSS Module Navigation + Loaders
+    // ---------------------------------------------------------------------
+
+    fun openUiScale() { stack = stack + Route.UiScale }
+
+    fun updateUiScale(value: Float) {
+        val next = normalizeUiScale(value)
+        if (next == uiScale) return
+        uiScale = next
+        repo.saveUiScale(next)
     }
 
-    fun recommendationTag(person: Person): String = when (person.id) {
-        "mark-levin" -> "Генная терапия"
-        "maria-kim" -> "CRISPR"
-        "dmitry-volkov" -> "мРНК"
-        else -> person.company.ifBlank { "Биотех" }
+    fun resetUiScale() {
+        updateUiScale(UI_SCALE_DEFAULT)
+    }
+
+    fun setDarkTheme(enabled: Boolean) {
+        if (_darkTheme.value == enabled) return
+        _darkTheme.value = enabled
+        repo.saveDarkTheme(enabled)
+    }
+
+    fun toggleDarkTheme() {
+        _darkTheme.value = !_darkTheme.value
+    }
+
+    fun setLang(code: String) {
+        val normalized = if (code.trim().lowercase() == "en") "en" else "ru"
+        _lang.value = normalized
+        showToast(if (normalized == "en") "Language: English" else "Язык: Русский")
+    }
+
+    fun toggleLang() {
+        setLang(if (lang == "ru") "en" else "ru")
+    }
+
+    fun openMicroOnboarding() {
+        if (!requireAccount()) return
+        showOnboarding = true
+        if (currentRoute !is Route.MicroOnboarding) {
+            stack = stack + Route.MicroOnboarding
+        }
+    }
+
+    fun dismissMicroOnboarding() {
+        showOnboarding = false
+        if (currentRoute is Route.MicroOnboarding) {
+            stack = stack.dropLast(1)
+        }
+    }
+
+    private fun normalizeOnboardingPersonaId(raw: String): String = when (raw.trim().lowercase()) {
+        "pharma_bd", "pharma" -> "pharma_bd"
+        "biotech_startup", "startup" -> "biotech_startup"
+        "investor_vc", "investor", "vc" -> "investor_vc"
+        "academia_talent", "academia_career", "academia", "early_career", "student" -> "academia_talent"
+        "cro_cdmo", "cro", "cdmo" -> "cro_cdmo"
+        else -> raw.trim().lowercase()
+    }
+
+    private fun normalizeOnboardingStageId(raw: String): String = when (raw.trim().lowercase()) {
+        "discovery", "student_phd", "student_phd_cand" -> "discovery"
+        "preclinical_ind", "preclinical", "postdoc_junior" -> "preclinical_ind"
+        "phase_1_2", "clinical_early", "senior_pi" -> "phase_1_2"
+        "phase_3_gmp", "phase_3_commercial", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
+        else -> raw.trim().lowercase()
+    }
+
+    private fun partitionOnboardingTopics(topicIds: List<String>): Pair<List<String>, List<String>> {
+        val therapeuticAreaIds = setOf(
+            "oncology",
+            "immunology",
+            "cns_neuro",
+            "rare_orphan",
+            "metabolic_infectious",
+            "platform_agnostic",
+        )
+        val modalities = mutableListOf<String>()
+        val therapeuticAreas = mutableListOf<String>()
+        topicIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach { id ->
+            if (id.lowercase() in therapeuticAreaIds) {
+                if (therapeuticAreas.size < 5) therapeuticAreas += id
+            } else {
+                if (modalities.size < 5) modalities += id
+            }
+        }
+        return modalities to therapeuticAreas
+    }
+
+    private fun computeLocalEndowedProgress(user: UserProfile?, interest: InterestProfile): Int {
+        var pct = 35
+        if (!user?.company.isNullOrBlank() || !user?.position.isNullOrBlank()) pct += 10
+        if (user?.bio.orEmpty().trim().length >= 15) pct += 10
+        if (interest.personaRole.isNotBlank() && !interest.inferredFromMetadata) pct += 5
+        if (interest.stageFocus.isNotEmpty() && !interest.inferredFromMetadata) pct += 5
+        val userInterests = user?.interests.orEmpty().filter { it.isNotBlank() }
+        if (userInterests.isNotEmpty()) pct += 10
+        if (interest.seekingIntents.isNotEmpty()) pct += 5
+        if (interest.offeringIntents.isNotEmpty()) pct += 5
+        if (interest.modalities.isNotEmpty()) pct += 8
+        if (interest.therapeuticAreas.isNotEmpty()) pct += 7
+
+        val hasAny = userInterests.isNotEmpty() ||
+            interest.modalities.isNotEmpty() ||
+            interest.therapeuticAreas.isNotEmpty() ||
+            interest.seekingIntents.isNotEmpty() ||
+            interest.offeringIntents.isNotEmpty()
+        when {
+            !hasAny -> pct = minOf(pct, 65)
+            userInterests.isEmpty() -> pct = minOf(pct, 90)
+            interest.modalities.isEmpty() && interest.therapeuticAreas.isEmpty() -> pct = minOf(pct, 85)
+            interest.seekingIntents.isEmpty() && interest.offeringIntents.isEmpty() -> pct = minOf(pct, 90)
+        }
+        return pct.coerceIn(35, 100)
+    }
+
+    fun completeMicroOnboarding(
+        personaId: String,
+        intentIds: List<String>,
+        stageId: String,
+        topicIds: List<String>,
+        languageCode: String = lang,
+    ) {
+        if (languageCode == "en" || languageCode == "ru") {
+            _lang.value = languageCode
+        }
+        val normalizedPersona = normalizeOnboardingPersonaId(personaId)
+        val normalizedStage = normalizeOnboardingStageId(stageId)
+        val (selectedModalities, selectedTherapeuticAreas) = partitionOnboardingTopics(topicIds)
+        val offering = intentIds.filter {
+            val l = it.lowercase()
+            l.startsWith("offer_") || l.startsWith("provide_") || l == "mentorship"
+        }
+        val seeking = intentIds.filterNot { it in offering }
+        val draftProfile = interestProfile.copy(
+            personaRole = normalizedPersona,
+            goals = intentIds,
+            seekingIntents = seeking.ifEmpty { intentIds },
+            offeringIntents = offering,
+            stageFocus = listOfNotNull(normalizedStage.takeIf { it.isNotBlank() }),
+            modalities = selectedModalities,
+            therapeuticAreas = selectedTherapeuticAreas,
+            interests = topicIds,
+            onboardingCompleted = true,
+            onboardingSkipped = false,
+            inferredFromMetadata = false,
+        )
+        val updatedProfile = draftProfile.copy(
+            completionPercent = computeLocalEndowedProgress(profile, draftProfile),
+        )
+        interestProfile = updatedProfile
+        dismissMicroOnboarding()
+        scope.launch {
+            runCatching {
+                interestProfile = repo.updateInterestProfile(updatedProfile)
+            }
+            loadRecommendations(force = true)
+            showToast(if (lang == "en") "Recommendations updated" else "Интересы сохранены · рекомендации обновлены")
+        }
+    }
+
+    fun skipMicroOnboarding() {
+        val updatedProfile = interestProfile.copy(
+            onboardingSkipped = true,
+            inferredFromMetadata = true,
+        )
+        interestProfile = updatedProfile
+        dismissMicroOnboarding()
+        scope.launch {
+            runCatching { repo.updateInterestProfile(updatedProfile) }
+            loadRecommendations(force = true)
+            showToast(if (lang == "en") "Auto-matching enabled" else "Включён автоподбор по профилю")
+        }
+    }
+
+    fun openPolls() {
+        stack = stack + Route.Polls
+        loadPolls()
+    }
+
+    fun openPartners() {
+        stack = stack + Route.Partners
+        loadPartners()
+    }
+
+    fun openQrBadge() {
+        if (!requireAccount()) return
+        stack = stack + Route.QrBadge
+        loadQrBadge()
+    }
+
+    fun openMeetingAvailability() {
+        if (!requireAccount()) return
+        stack = stack + Route.MeetingAvailability
+        loadAvailability()
+    }
+
+    fun loadRecommendations(force: Boolean = false) {
+        if (isGuest || profile == null) return
+        if (recLoading && !force) return
+        scope.launch {
+            recLoading = true
+            val nowMs = currentMoscowMillis()
+            val hiddenIds = hiddenRecommendations.map { it.id }.toSet()
+            try {
+                // Background-ingest compact INT8 SBSV vector pack if available
+                runCatching { repo.downloadVectorPack() }.getOrNull()?.let { bytes ->
+                    if (bytes.isNotEmpty()) localRecSys.ingestVectorPack(bytes)
+                }
+                val fetchedProfile = runCatching { repo.getInterestProfile() }.getOrNull()
+                if (fetchedProfile != null) {
+                    interestProfile = fetchedProfile
+                }
+                val server = repo.getRecommendedPeople(limit = 3)
+                val resolved = if (server.items.isNotEmpty() || server.abstained) {
+                    localRecSys.applyLocalFilters(
+                        serverResponse = server,
+                        me = profile,
+                        interestProfile = interestProfile,
+                        people = people,
+                        hiddenIds = hiddenIds,
+                        limit = 3,
+                        nowMs = nowMs,
+                    )
+                } else {
+                    localRecSys.rankPeopleOffline(
+                        me = profile,
+                        interestProfile = interestProfile,
+                        people = people,
+                        hiddenIds = hiddenIds,
+                        limit = 3,
+                        nowMs = nowMs,
+                    )
+                }
+                recResponse = resolved
+                recommendedMatches = resolved.items
+            } catch (_: Exception) {
+                val offline = localRecSys.rankPeopleOffline(
+                    me = profile,
+                    interestProfile = interestProfile,
+                    people = people,
+                    hiddenIds = hiddenIds,
+                    limit = 3,
+                    nowMs = nowMs,
+                )
+                recResponse = offline
+                recommendedMatches = offline.items
+            } finally {
+                recLoading = false
+            }
+        }
+    }
+
+    fun submitRecFeedback(targetId: String, action: String, reason: String = "") {
+        if (targetId.isBlank()) return
+        val normAction = action.trim().lowercase()
+        val person = people.firstOrNull { it.id == targetId }
+            ?: recommendedMatches.firstOrNull { it.personId == targetId }?.person
+        val nowMs = currentMoscowMillis()
+        localRecSys.recordFeedback(
+            targetId = targetId,
+            action = normAction,
+            reason = reason,
+            person = person,
+            nowMs = nowMs,
+        )
+
+        when (normAction) {
+            "save" -> {
+                val nextSaved = if (targetId in savedRecIds) savedRecIds - targetId else savedRecIds + targetId
+                savedRecIds = nextSaved
+                showToast(
+                    if (targetId in nextSaved) {
+                        if (lang == "en") "Saved to bookmarks" else "Контакт сохранён"
+                    } else {
+                        if (lang == "en") "Removed from bookmarks" else "Убрано из сохранённых"
+                    },
+                )
+            }
+            "hide" -> {
+                val parsedReason = RecHideReason.fromCode(reason)
+                if (parsedReason != RecHideReason.NoTimeToday && person != null && hiddenRecommendations.none { it.id == person.id }) {
+                    hiddenRecommendations = listOf(person) + hiddenRecommendations
+                }
+                val hiddenIds = hiddenRecommendations.map { it.id }.toSet()
+                val nextResponse = localRecSys.applyLocalFilters(
+                    serverResponse = recResponse,
+                    me = profile,
+                    interestProfile = interestProfile,
+                    people = people,
+                    hiddenIds = hiddenIds,
+                    limit = 3,
+                    nowMs = nowMs,
+                )
+                val finalResponse = if (nextResponse.items.isNotEmpty()) {
+                    nextResponse
+                } else {
+                    localRecSys.rankPeopleOffline(
+                        me = profile,
+                        interestProfile = interestProfile,
+                        people = people,
+                        hiddenIds = hiddenIds,
+                        limit = 3,
+                        nowMs = nowMs,
+                    )
+                }
+                recResponse = finalResponse
+                recommendedMatches = finalResponse.items
+                showToast(
+                    when (parsedReason) {
+                        RecHideReason.AlreadyKnow -> "Скрыто · похожие профили сохранены"
+                        RecHideReason.WrongRoleOrStage -> "Скрыто · фильтр ролей обновлён"
+                        RecHideReason.NoTimeToday -> "Отложено до завтра"
+                        RecHideReason.WrongTopic -> "Скрыто · скорректировали темы"
+                        null -> "Рекомендация скрыта"
+                    },
+                )
+            }
+        }
+
+        if (!isGuest && profile != null) {
+            scope.launch {
+                runCatching {
+                    repo.sendRecFeedback(
+                        RecFeedbackRequest(
+                            targetId = targetId,
+                            entityKind = "person",
+                            action = normAction,
+                            hideReason = RecHideReason.fromCode(reason),
+                            reasonCode = reason,
+                            surface = "for_you",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadIcebreakers(targetId: String) {
+        if (targetId.isBlank()) return
+        val card = recommendedMatches.firstOrNull { it.personId == targetId }
+        val targetPerson = card?.person ?: people.firstOrNull { it.id == targetId }
+        if (icebreakersCache[targetId].isNullOrEmpty()) {
+            val seed = card?.icebreakers.orEmpty().ifEmpty {
+                targetPerson?.let { localRecSys.buildIcebreakers(profile, interestProfile, it, card) }.orEmpty()
+            }
+            if (seed.isNotEmpty()) {
+                icebreakersCache[targetId] = seed
+            }
+        }
+        if (isGuest || profile == null) return
+        scope.launch {
+            icebreakersLoading[targetId] = true
+            try {
+                val remote = repo.getIcebreakers(targetId)
+                if (remote.isNotEmpty()) {
+                    icebreakersCache[targetId] = remote
+                }
+            } catch (_: Exception) {
+                // Keep offline grounded icebreakers
+            } finally {
+                icebreakersLoading[targetId] = false
+            }
+        }
+    }
+
+    fun sendIntroMessage(person: Person, text: String) {
+        if (!requireAccount() || !ensureWritable()) return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        submitRecFeedback(person.id, "like")
+        val existing = chats.firstOrNull { it.personId == person.id }
+        if (existing != null) {
+            openChat(existing.id)
+            sendMessage(existing.id, clean) {}
+            return
+        }
+        if (creatingChat) return
+        scope.launch {
+            creatingChat = true
+            try {
+                val chat = repo.createChat(person.id)
+                chats = (chats.filterNot { it.id == chat.id } + chat).sortedByDescending { it.updatedAt }
+                openChat(chat.id)
+                sendMessage(chat.id, clean) {}
+            } catch (e: Exception) {
+                showErrorToast(e, "Не удалось отправить интро")
+            } finally {
+                creatingChat = false
+            }
+        }
+    }
+
+    fun loadPolls() {
+        scope.launch {
+            if (isGuest || profile == null) {
+                pollsLoading = false
+                return@launch
+            }
+            pollsLoading = true
+            try {
+                val loaded = repo.getPolls()
+                if (!isGuest && profile != null && (loaded.isNotEmpty() || polls.isNotEmpty())) {
+                    polls = loaded
+                }
+            } catch (_: Exception) {
+                // UI gracefully uses defaultSummitPolls() when empty/offline
+            } finally {
+                pollsLoading = false
+            }
+        }
+    }
+
+    fun votePoll(pollId: String, optionId: String) {
+        val before = polls
+        polls = polls.map { poll ->
+            if (poll.id != pollId) poll
+            else {
+                val nextTotal = poll.totalVotes + 1
+                poll.copy(
+                    myOptionId = optionId,
+                    status = "completed",
+                    totalVotes = nextTotal,
+                    options = poll.options.map { opt ->
+                        val nextVotes = if (opt.id == optionId) opt.votes + 1 else opt.votes
+                        val pct = if (nextTotal > 0) ((nextVotes * 100) / nextTotal) else 0
+                        opt.copy(votes = nextVotes, percent = pct, selected = opt.id == optionId)
+                    },
+                )
+            }
+        }
+        if (isGuest || profile == null) {
+            showToast("Голос учтён локально")
+            return
+        }
+        scope.launch {
+            try {
+                val updated = repo.votePoll(pollId, optionId)
+                if (updated.options.isNotEmpty()) {
+                    polls = polls.map { if (it.id == pollId) updated else it }
+                }
+                showToast("Голос учтён")
+            } catch (e: Exception) {
+                if (!isConnectivityFailure(e)) {
+                    polls = before
+                    showErrorToast(e, "Не удалось проголосовать")
+                } else {
+                    showToast("Голос сохранён офлайн")
+                }
+            }
+        }
+    }
+
+    fun loadPartners(query: String = "", category: String = "") {
+        scope.launch {
+            partnersLoading = true
+            try {
+                val loaded = repo.getPartners(query = query, category = category)
+                if (loaded.isNotEmpty()) {
+                    partners = loaded
+                    val serverBookmarks = loaded.filter { it.bookmarked }.map { it.id }.toSet()
+                    if (serverBookmarks.isNotEmpty()) {
+                        bookmarkedPartnerIds = bookmarkedPartnerIds + serverBookmarks
+                    }
+                }
+            } catch (_: Exception) {
+                // PartnersCatalogScreen falls back to canonical 23 booths when empty
+            } finally {
+                partnersLoading = false
+            }
+        }
+    }
+
+    fun togglePartnerBookmark(partnerId: String) {
+        val currentlyBookmarked = partnerId in bookmarkedPartnerIds
+        bookmarkedPartnerIds = if (currentlyBookmarked) {
+            bookmarkedPartnerIds - partnerId
+        } else {
+            bookmarkedPartnerIds + partnerId
+        }
+        partners = partners.map { if (it.id == partnerId) it.copy(bookmarked = !currentlyBookmarked) else it }
+        if (!isGuest && profile != null) {
+            scope.launch {
+                runCatching { repo.togglePartnerBookmark(partnerId) }
+            }
+        }
+    }
+
+    fun bookPartnerSlot(
+        partnerId: String,
+        date: String,
+        time: String,
+        topic: String = "",
+        partnerName: String = "",
+        boothNumber: Int? = null,
+        zoneId: String = "",
+    ) {
+        if (!requireAccount() || !ensureWritable()) return
+        val matchedPartner = partners.firstOrNull { it.id == partnerId }
+        val resolvedBooth = boothNumber
+            ?: matchedPartner?.boothNumber?.filter { it.isDigit() }?.toIntOrNull()
+            ?: zoneId.removePrefix("stand-").toIntOrNull()
+        val resolvedZone = MapVenueData.resolvePoiForVenue(
+            location = zoneId.ifBlank {
+                matchedPartner?.mapZoneId.orEmpty().ifBlank {
+                    resolvedBooth?.let { "Стенд $it" } ?: partnerName.ifBlank { matchedPartner?.name.orEmpty() }
+                }
+            },
+            fallbackKind = "booth",
+        )
+        val resolvedName = partnerName.ifBlank {
+            matchedPartner?.name.orEmpty().ifBlank {
+                MapVenueData.poiMetaById(resolvedZone)?.shortName ?: "Выставочный стенд"
+            }
+        }
+        val cleanTime = time.trim().take(5).ifBlank { "10:00" }
+        val localSlot = BookedPartnerSlot(
+            id = "${partnerId}_${date.take(10)}_$cleanTime",
+            partnerId = partnerId,
+            partnerName = resolvedName,
+            boothNumber = resolvedBooth ?: resolvedZone.removePrefix("stand-").toIntOrNull(),
+            zoneId = resolvedZone,
+            date = date.take(10),
+            time = cleanTime,
+            topic = topic.trim(),
+        )
+        scope.launch {
+            try {
+                val created = repo.bookPartnerSlot(partnerId, date, time, topic)
+                if (created.id.isNotBlank()) {
+                    val enriched = if (created.location.isBlank()) {
+                        val boothLabel = localSlot.boothNumber?.let { "$resolvedName, стенд $it" } ?: resolvedName
+                        created.copy(location = boothLabel)
+                    } else {
+                        created
+                    }
+                    meetings = meetings.filterNot { it.id == enriched.id } + enriched
+                }
+                bookedPartnerSlots = bookedPartnerSlots.filterNot { it.id == localSlot.id } + localSlot
+                showToast("Встреча 15 мин у стенда запрошена")
+            } catch (e: Exception) {
+                if (isConnectivityFailure(e)) {
+                    bookedPartnerSlots = bookedPartnerSlots.filterNot { it.id == localSlot.id } + localSlot
+                    showToast("Запрос на встречу у стенда сохранён")
+                } else {
+                    showErrorToast(e, "Не удалось забронировать слот у стенда")
+                }
+            }
+        }
+    }
+
+    fun loadQrBadge() {
+        if (isGuest || profile == null) return
+        scope.launch {
+            qrLoading = true
+            try {
+                val badge = repo.getMyQrBadge()
+                if (badge.token.isNotBlank()) {
+                    qrBadge = badge
+                }
+            } catch (_: Exception) {
+                val p = profile
+                if (p != null && qrBadge == null) {
+                    qrBadge = QrBadgePayload(
+                        token = "SBS27-${p.id.take(8).uppercase()}",
+                        personId = p.id,
+                        fullName = p.name,
+                        company = p.company,
+                        position = p.position,
+                        category = p.category,
+                    )
+                }
+            }
+            runCatching { repo.getQrContacts() }.getOrNull()?.let { loaded ->
+                if (loaded.isNotEmpty()) qrContacts = loaded
+            }
+            qrLoading = false
+        }
+    }
+
+    fun scanQr(
+        token: String,
+        context: String = "networking",
+        meetingId: String? = null,
+        onResult: (QrScanResult) -> Unit = {},
+    ) {
+        if (!requireAccount() || !ensureWritable()) {
+            onResult(
+                QrScanResult(
+                    status = "error",
+                    kind = context,
+                    message = if (lang == "en") "Sign in required to scan QR codes" else "Для сканирования QR-кода требуется вход",
+                ),
+            )
+            return
+        }
+        val clean = token.trim()
+        if (clean.isEmpty()) {
+            onResult(
+                QrScanResult(
+                    status = "error",
+                    kind = context,
+                    message = if (lang == "en") "Empty QR code" else "Пустой QR-код",
+                ),
+            )
+            return
+        }
+        scope.launch {
+            try {
+                val result = repo.scanQrToken(clean, context = context, meetingId = meetingId)
+                if (result.isSuccess) {
+                    val confirmedMeetingId = result.meetingId.ifBlank { meetingId.orEmpty() }
+                    if (context == "meeting_checkin" && confirmedMeetingId.isNotBlank()) {
+                        checkedInMeetingIds = checkedInMeetingIds + confirmedMeetingId
+                    }
+                    runCatching { repo.getQrContacts() }.getOrNull()?.let { qrContacts = it }
+                    showToast(result.message.ifBlank { "QR-код подтверждён" })
+                } else {
+                    showToast(result.message.ifBlank { "Не удалось распознать QR-код" })
+                }
+                onResult(result)
+            } catch (e: Exception) {
+                val errorMessage = when {
+                    e is ApiException && e.code == 401 -> "Требуется повторный вход в аккаунт"
+                    isConnectivityFailure(e) ->
+                        if (lang == "en") "No network connection. Retry QR scan when online."
+                        else "Нет соединения. Повторите сканирование QR-кода при подключении к сети."
+                    !e.message.isNullOrBlank() -> normalizeToastMessage(e.message!!)
+                    else ->
+                        if (lang == "en") "Failed to verify QR code"
+                        else "Не удалось проверить QR-код"
+                }
+                val failure = QrScanResult(
+                    status = "error",
+                    kind = context,
+                    message = errorMessage,
+                )
+                showToast(errorMessage)
+                onResult(failure)
+            }
+        }
+    }
+
+    fun loadAvailability() {
+        if (isGuest || profile == null) return
+        scope.launch {
+            runCatching { repo.getMyAvailability() }.getOrNull()?.let { loaded ->
+                availabilitySlots = loaded
+            }
+        }
+    }
+
+    fun saveAvailability(slots: List<AvailabilitySlot>, dailyCap: Int = availabilityDailyCap) {
+        if (!requireAccount() || !ensureWritable()) return
+        availabilitySlots = slots
+        availabilityDailyCap = dailyCap
+        scope.launch {
+            availabilitySaving = true
+            try {
+                availabilitySlots = repo.updateMyAvailability(slots)
+                meetingOptions.clear()
+                showToast("Свободные слоты обновлены (лимит $dailyCap/день)")
+            } catch (e: Exception) {
+                if (isConnectivityFailure(e)) {
+                    showToast("Слоты сохранены локально (офлайн)")
+                } else {
+                    showErrorToast(e, "Не удалось сохранить доступность")
+                }
+            } finally {
+                availabilitySaving = false
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Session Q&A & 1–5 Star Ratings
+    // ---------------------------------------------------------------------
+
+    fun loadSessionEngagement(sessionId: String) {
+        if (sessionId.isBlank() || isGuest || profile == null) return
+        scope.launch {
+            runCatching { repo.getSessionQa(sessionId) }.getOrNull()?.let { loaded ->
+                sessionQaMap[sessionId] = loaded
+            }
+            runCatching { repo.getSessionRating(sessionId) }.getOrNull()?.let { rating ->
+                sessionRatingsMap[sessionId] = rating
+            }
+        }
+    }
+
+    fun rateSession(sessionId: String, stars: Int, comment: String) {
+        if (!requireAccount() || !ensureWritable()) return
+        val bounded = stars.coerceIn(1, 5)
+        val prev = sessionRatingsMap[sessionId]
+        sessionRatingsMap[sessionId] = (prev ?: SessionRatingSummary(sessionId = sessionId)).copy(
+            myStars = bounded,
+            myComment = comment.trim(),
+            totalRatings = (prev?.totalRatings ?: 0) + if (prev?.isRated == true) 0 else 1,
+            averageStars = if (prev != null && prev.totalRatings > 0) prev.averageStars else bounded.toDouble(),
+        )
+        scope.launch {
+            try {
+                sessionRatingsMap[sessionId] = repo.rateSession(sessionId, bounded, comment.trim())
+                showToast("Спасибо! Оценка $bounded ★ сохранена")
+            } catch (e: Exception) {
+                if (isConnectivityFailure(e)) {
+                    showToast("Оценка сохранена локально")
+                } else {
+                    showErrorToast(e, "Не удалось сохранить оценку")
+                }
+            }
+        }
+    }
+
+    fun postSessionQuestion(sessionId: String, text: String, anonymous: Boolean) {
+        if (!requireAccount() || !ensureWritable()) return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            try {
+                val created = repo.postSessionQa(sessionId, clean, anonymous)
+                val existing = sessionQaMap[sessionId].orEmpty().filterNot { it.id == created.id }
+                sessionQaMap[sessionId] = listOf(created) + existing
+                showToast("Вопрос отправлен спикерам")
+            } catch (e: Exception) {
+                if (isConnectivityFailure(e)) {
+                    val local = SessionQaItem(
+                        id = "local-qa-${currentMoscowMillis()}",
+                        sessionId = sessionId,
+                        personId = profile?.id.orEmpty(),
+                        authorName = if (anonymous) "Анонимный участник" else userName(),
+                        text = clean,
+                        anonymous = anonymous,
+                        upvotes = 1,
+                        upvoted = true,
+                    )
+                    sessionQaMap[sessionId] = listOf(local) + sessionQaMap[sessionId].orEmpty()
+                    showToast("Вопрос сохранён локально")
+                } else {
+                    showErrorToast(e, "Не удалось отправить вопрос")
+                }
+            }
+        }
+    }
+
+    fun upvoteSessionQuestion(sessionId: String, qaId: String) {
+        if (!requireAccount() || !ensureWritable()) return
+        val current = sessionQaMap[sessionId].orEmpty()
+        sessionQaMap[sessionId] = current.map { item ->
+            if (item.id != qaId) item
+            else if (item.upvoted) item.copy(upvoted = false, upvotes = (item.upvotes - 1).coerceAtLeast(0))
+            else item.copy(upvoted = true, upvotes = item.upvotes + 1)
+        }
+        scope.launch {
+            runCatching { repo.upvoteSessionQa(sessionId, qaId) }.getOrNull()?.let { updated ->
+                sessionQaMap[sessionId] = sessionQaMap[sessionId].orEmpty().map { existing ->
+                    if (existing.id != qaId) {
+                        existing
+                    } else {
+                        existing.copy(
+                            upvotes = updated.upvotes,
+                            upvoted = updated.upvoted,
+                            text = updated.text.ifBlank { existing.text },
+                            authorName = updated.authorName.ifBlank { existing.authorName },
+                            authorAvatarUrl = updated.authorAvatarUrl.ifBlank { existing.authorAvatarUrl },
+                            answer = updated.answer.ifBlank { existing.answer },
+                            answeredBy = updated.answeredBy.ifBlank { existing.answeredBy },
+                            createdAt = updated.createdAt.ifBlank { existing.createdAt },
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun heartbeatPresence() {

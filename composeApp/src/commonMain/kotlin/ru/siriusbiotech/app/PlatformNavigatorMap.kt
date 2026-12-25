@@ -1,28 +1,26 @@
 package ru.siriusbiotech.app
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
+import ru.siriusbiotech.app.data.UpcomingRouteSuggestion
 
-enum class NavigatorCameraAction {
-    ZoomIn,
-    ZoomOut,
-    ResetView,
-}
-
-data class NavigatorCameraCommand(
-    val action: NavigatorCameraAction,
-    val nonce: Long,
+/**
+ * Parameters passed from the Sirius.Biotech MSS Compose UI into the authentic native
+ * `mv/navigator` Floor-2 map activity ([com.gmcnav.navi.MainActivity]).
+ */
+data class NativeNavigatorLaunchRequest(
+    val destPoiId: String? = null,
+    val focusPoiId: String? = null,
+    val suggestions: List<UpcomingRouteSuggestion> = emptyList(),
+    val apiBaseUrl: String? = null,
 )
 
+/**
+ * Remembers a platform launcher that opens the authentic native `mv/navigator` Floor-2 map
+ * (`com.gmcnav.navi.MainActivity`) with `extra_dest_poi`, `extra_focus_poi`,
+ * `extra_suggestions_json`, and `extra_api_base_url`. When the user exits the map
+ * («В меню SBS» or Back), [onReturned] runs.
+ */
 @Composable
-expect fun NativeNavigatorMapView(
-    selectedPoiId: String?,
-    routeFromId: String?,
-    routeToId: String?,
-    onPoiSelected: (String) -> Unit,
-    onRouteComputed: (distanceMeters: Int, etaMinutes: Int) -> Unit,
-    modifier: Modifier = Modifier,
-    categoryFilter: String? = null,
-    cameraCommand: NavigatorCameraCommand? = null,
-    onEmptyTap: (() -> Unit)? = null,
-)
+expect fun rememberNativeNavigatorLauncher(
+    onReturned: () -> Unit,
+): (NativeNavigatorLaunchRequest) -> Boolean

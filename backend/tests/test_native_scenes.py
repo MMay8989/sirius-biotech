@@ -36,3 +36,43 @@ def test_meeting_availability_options_and_booking_conflict(client):
     assert client.post('/api/v1/meetings',headers=h3,json=data).status_code==201
     assert client.get('/api/v1/meeting-options',params={'person_id':p['id']},headers=h).status_code==422
     assert client.put('/api/v1/meeting-availability',headers=h,json={'items':[{'start':'2027-05-20T12:00:00','end':'2027-05-20T10:00:00'}]}).status_code==422
+
+
+def test_public_pwa_removed_and_map_admin_wired(client):
+    """Public attendee web app (/app) is removed while Admin, health/ready, MSS logo,
+    mobile APIs, and flexible map admin endpoints are wired into main.py."""
+    assert client.get('/health').status_code == 200
+    assert client.get('/ready').status_code == 200
+    root_resp = client.get('/', follow_redirects=False)
+    assert root_resp.status_code == 302 and root_resp.headers['location'] == '/admin'
+    assert client.get('/admin').status_code == 200
+    assert client.get('/app').status_code == 404
+    assert client.get('/app/').status_code == 404
+    assert client.get('/app/index.html').status_code == 404
+    logo = client.get('/static/assets/menu-logo-2027.png')
+    assert logo.status_code == 200 and logo.content.startswith(b'\x89PNG\r\n\x1a\n')
+
+    # Public mobile map sync routes work without authentication
+    cfg = client.get('/api/v1/map/config')
+    assert cfg.status_code == 200
+    body = cfg.json()
+    assert body['floor'] == 2 and body['base_places_count'] > 0
+    assert client.get('/api/map/config').status_code == 200
+    img = client.get('/api/v1/map/image')
+    assert img.status_code == 200 and img.content.startswith(b'\x89PNG\r\n\x1a\n')
+
+    # Admin map endpoints enforce auth/CSRF and persist closures + audit log
+    assert client.get('/api/v1/admin/map/state').status_code == 401
+    a = admin(client)
+    state = client.get('/api/v1/admin/map/state', headers={'Cookie': f"{m.COOKIE}={client.cookies.get(m.COOKIE)}"})
+    assert state.status_code == 200 and state.json()['has_image'] is True
+    created = client.post(
+        '/api/v1/admin/map/closures',
+        headers={**a, 'Cookie': f"{m.COOKIE}={client.cookies.get(m.COOKIE)}"},
+        json={'title': 'Перекрытие фойе', 'x': 10.0, 'y': 20.0, 'radius_m': 4.5},
+    )
+    assert created.status_code == 201, created.text
+    cid = created.json()['id']
+    updated_cfg = client.get('/api/v1/map/config').json()
+    assert any(c['id'] == cid for c in updated_cfg['closures'])
+    assert updated_cfg['revision'] != body['revision']

@@ -1,0 +1,427 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "name": "Sirius Biotech 2027 Design System",
+    "version": "2.0.0",
+    "event": "Sirius.Biotech 2027",
+    "fontFamily": "Montserrat",
+    "description": "Single source of truth for Light/Dark semantic tokens, typography, spacing, radii, elevation, motion, and MSS badge tokens across KMP Compose and PWA."
+  },
+  "palette": {
+    "primaryTeal": "#249BA0",
+    "deepTeal": "#0F6D72",
+    "mintSoft": "#E6F5F4",
+    "darkSurface": "#0F161D",
+    "darkCard": "#17222D",
+    "darkElevated": "#1F2E3D",
+    "lightCanvas": "#F1F5F8",
+    "lightCard": "#FFFFFF",
+    "lightElevated": "#E8EEF2",
+    "ink": "#111827",
+    "muted": "#64748B",
+    "success": "#16A34A",
+    "warning": "#D97706",
+    "danger": "#DC2626",
+    "accentPurple": "#7C3AED",
+    "tealBright": "#2EC4C9",
+    "tealDeepDark": "#0A4E52",
+    "heroEndLight": "#16B39A",
+    "heroEndDark": "#117A6A",
+    "white": "#FFFFFF",
+    "black": "#000000"
+  },
+  "themes": {
+    "light": {
+      "canvas": "#F1F5F8",
+      "surface": "#FFFFFF",
+      "surfaceElevated": "#E8EEF2",
+      "surfaceMuted": "#F8FAFC",
+      "card": "#FFFFFF",
+      "cardHover": "#F8FAFC",
+      "border": "#D8E2E8",
+      "borderStrong": "#B8C7D1",
+      "divider": "#E2E8F0",
+      "ink": "#111827",
+      "inkSecondary": "#334155",
+      "muted": "#64748B",
+      "placeholder": "#94A3B8",
+      "primary": "#249BA0",
+      "primaryDark": "#0F6D72",
+      "primaryDeep": "#0A4E52",
+      "primarySoft": "#E6F5F4",
+      "primarySoftStrong": "#CBEAE8",
+      "onPrimary": "#FFFFFF",
+      "onPrimarySoft": "#0F6D72",
+      "ctaBg": "#0F6D72",
+      "ctaText": "#FFFFFF",
+      "accentPurple": "#7C3AED",
+      "accentPurpleSoft": "#F3E8FF",
+      "onAccentPurple": "#FFFFFF",
+      "onAccentPurpleSoft": "#6D28D9",
+      "success": "#16A34A",
+      "successSoft": "#DCFCE7",
+      "onSuccess": "#FFFFFF",
+      "onSuccessSoft": "#15803D",
+      "warning": "#D97706",
+      "warningSoft": "#FEF3C7",
+      "onWarning": "#FFFFFF",
+      "onWarningSoft": "#B45309",
+      "danger": "#DC2626",
+      "dangerSoft": "#FEE2E2",
+      "onDanger": "#FFFFFF",
+      "onDangerSoft": "#B91C1C",
+      "info": "#0284C7",
+      "infoSoft": "#E0F2FE",
+      "onInfoSoft": "#0369A1",
+      "navBarBg": "#FFFFFF",
+      "navBarBorder": "#D8E2E8",
+      "navActiveIndicator": "#E6F5F4",
+      "navActiveIcon": "#0F6D72",
+      "navInactiveIcon": "#64748B",
+      "inputBg": "#FFFFFF",
+      "inputBorder": "#CBD5E1",
+      "inputFocusBorder": "#249BA0",
+      "chipBg": "#FFFFFF",
+      "chipBorder": "#CBD5E1",
+      "chipText": "#334155",
+      "chipSelectedBg": "#0F6D72",
+      "chipSelectedText": "#FFFFFF",
+      "chatBubbleMineBg": "#0F6D72",
+      "chatBubbleMineText": "#FFFFFF",
+      "chatBubblePeerBg": "#FFFFFF",
+      "chatBubblePeerText": "#111827",
+      "qrQuietZoneBg": "#FFFFFF",
+      "qrInk": "#111827",
+      "heroGradientStart": "#0F6D72",
+      "heroGradientMid": "#249BA0",
+      "heroGradientEnd": "#16B39A",
+      "scrim": "#0F161D99"
+    },
+    "dark": {
+      "canvas": "#0F161D",
+      "surface": "#17222D",
+      "surfaceElevated": "#1F2E3D",
+      "surfaceMuted": "#131C25",
+      "card": "#17222D",
+      "cardHover": "#1E2C3A",
+      "border": "#263545",
+      "borderStrong": "#384E64",
+      "divider": "#22303F",
+      "ink": "#F1F5F9",
+      "inkSecondary": "#CBD5E1",
+      "muted": "#94A3B8",
+      "placeholder": "#64748B",
+      "primary": "#2EC4C9",
+      "primaryDark": "#249BA0",
+      "primaryDeep": "#0F6D72",
+      "primarySoft": "#13363B",
+      "primarySoftStrong": "#1B4B52",
+      "onPrimary": "#08161A",
+      "onPrimarySoft": "#7DE2E5",
+      "ctaBg": "#249BA0",
+      "ctaText": "#FFFFFF",
+      "accentPurple": "#A78BFA",
+      "accentPurpleSoft": "#2E1F4D",
+      "onAccentPurple": "#0F161D",
+      "onAccentPurpleSoft": "#DDD6FE",
+      "success": "#22C55E",
+      "successSoft": "#143322",
+      "onSuccess": "#052E16",
+      "onSuccessSoft": "#86EFAC",
+      "warning": "#F59E0B",
+      "warningSoft": "#382810",
+      "onWarning": "#1C1304",
+      "onWarningSoft": "#FCD34D",
+      "danger": "#EF4444",
+      "dangerSoft": "#3B181B",
+      "onDanger": "#FFFFFF",
+      "onDangerSoft": "#FCA5A5",
+      "info": "#38BDF8",
+      "infoSoft": "#122D3D",
+      "onInfoSoft": "#7DD3FC",
+      "navBarBg": "#17222D",
+      "navBarBorder": "#263545",
+      "navActiveIndicator": "#13363B",
+      "navActiveIcon": "#2EC4C9",
+      "navInactiveIcon": "#94A3B8",
+      "inputBg": "#131C25",
+      "inputBorder": "#334659",
+      "inputFocusBorder": "#2EC4C9",
+      "chipBg": "#17222D",
+      "chipBorder": "#334659",
+      "chipText": "#CBD5E1",
+      "chipSelectedBg": "#249BA0",
+      "chipSelectedText": "#FFFFFF",
+      "chatBubbleMineBg": "#0F6D72",
+      "chatBubbleMineText": "#FFFFFF",
+      "chatBubblePeerBg": "#1F2E3D",
+      "chatBubblePeerText": "#F1F5F9",
+      "qrQuietZoneBg": "#FFFFFF",
+      "qrInk": "#111827",
+      "heroGradientStart": "#0A4A4E",
+      "heroGradientMid": "#17767B",
+      "heroGradientEnd": "#117A6A",
+      "scrim": "#050A0FCC"
+    }
+  },
+  "typography": {
+    "fontFamily": "Montserrat",
+    "fallbackStack": "'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif",
+    "tabularNums": true,
+    "weights": {
+      "regular": 400,
+      "medium": 500,
+      "semiBold": 600,
+      "bold": 700,
+      "extraBold": 800
+    },
+    "scale": {
+      "displayLarge": {
+        "sizeSp": 44,
+        "lineHeightSp": 46,
+        "weight": 800,
+        "letterSpacingSp": -1.2
+      },
+      "displayHero": {
+        "sizeSp": 30,
+        "lineHeightSp": 34,
+        "weight": 800,
+        "letterSpacingSp": -0.8
+      },
+      "headlineLarge": {
+        "sizeSp": 26,
+        "lineHeightSp": 31,
+        "weight": 700,
+        "letterSpacingSp": -0.6
+      },
+      "screenTitle": {
+        "sizeSp": 22,
+        "lineHeightSp": 28,
+        "weight": 700,
+        "letterSpacingSp": -0.4
+      },
+      "sectionTitle": {
+        "sizeSp": 17,
+        "lineHeightSp": 22,
+        "weight": 700,
+        "letterSpacingSp": -0.2
+      },
+      "cardTitle": {
+        "sizeSp": 15,
+        "lineHeightSp": 20,
+        "weight": 600,
+        "letterSpacingSp": -0.1
+      },
+      "bodyLarge": {
+        "sizeSp": 15,
+        "lineHeightSp": 22,
+        "weight": 400,
+        "letterSpacingSp": 0.0
+      },
+      "body": {
+        "sizeSp": 14,
+        "lineHeightSp": 20,
+        "weight": 400,
+        "letterSpacingSp": 0.0
+      },
+      "bodySmall": {
+        "sizeSp": 12,
+        "lineHeightSp": 17,
+        "weight": 400,
+        "letterSpacingSp": 0.0
+      },
+      "labelAction": {
+        "sizeSp": 14,
+        "lineHeightSp": 18,
+        "weight": 600,
+        "letterSpacingSp": 0.0
+      },
+      "meta": {
+        "sizeSp": 12,
+        "lineHeightSp": 16,
+        "weight": 500,
+        "letterSpacingSp": 0.0
+      },
+      "micro": {
+        "sizeSp": 10.5,
+        "lineHeightSp": 14,
+        "weight": 600,
+        "letterSpacingSp": 0.2
+      }
+    }
+  },
+  "spacing": {
+    "xxs": 2,
+    "xs": 4,
+    "tiny": 5,
+    "sm": 8,
+    "md": 12,
+    "cardPadding": 14,
+    "compactScreen": 14,
+    "lg": 16,
+    "screen": 16,
+    "section": 20,
+    "xl": 24,
+    "xxl": 32,
+    "xxxl": 48,
+    "touchTargetMin": 44,
+    "ctaHeight": 48,
+    "headerHeight": 56,
+    "tabBarHeight": 64,
+    "hubMinCellWidth": 110,
+    "hubGap": 8,
+    "qrQuietZone": 16
+  },
+  "radii": {
+    "none": 0,
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "sheet": 20,
+    "pill": 999
+  },
+  "elevation": {
+    "none": {
+      "dp": 0,
+      "cssLight": "none",
+      "cssDark": "none"
+    },
+    "card": {
+      "dp": 1,
+      "cssLight": "0 1px 3px rgba(17, 24, 39, 0.06), 0 1px 2px rgba(17, 24, 39, 0.04)",
+      "cssDark": "0 1px 3px rgba(0, 0, 0, 0.34)"
+    },
+    "headerScroll": {
+      "dp": 3,
+      "cssLight": "0 4px 12px rgba(15, 22, 29, 0.08)",
+      "cssDark": "0 4px 12px rgba(0, 0, 0, 0.42)"
+    },
+    "floating": {
+      "dp": 4,
+      "cssLight": "0 6px 20px rgba(15, 22, 29, 0.10)",
+      "cssDark": "0 6px 24px rgba(0, 0, 0, 0.48)"
+    },
+    "modal": {
+      "dp": 8,
+      "cssLight": "0 16px 48px rgba(15, 22, 29, 0.18)",
+      "cssDark": "0 16px 48px rgba(0, 0, 0, 0.65)"
+    }
+  },
+  "motion": {
+    "pressScale": 0.985,
+    "pressMs": 80,
+    "headerShadowMs": 150,
+    "tabCrossfadeMs": 180,
+    "screenTransitionMs": 280,
+    "splashMinMs": 450,
+    "splashFadeMs": 300,
+    "undoSnackbarMs": 5000
+  },
+  "badges": {
+    "unreadDot": {
+      "sizeDp": 10,
+      "borderWidthDp": 1.5,
+      "radiusDp": 999,
+      "lightBg": "#DC2626",
+      "lightText": "#FFFFFF",
+      "darkBg": "#EF4444",
+      "darkText": "#FFFFFF"
+    },
+    "unreadCounter": {
+      "minWidthDp": 18,
+      "heightDp": 18,
+      "radiusDp": 999,
+      "lightBg": "#DC2626",
+      "lightText": "#FFFFFF",
+      "darkBg": "#EF4444",
+      "darkText": "#FFFFFF"
+    },
+    "liveSession": {
+      "heightDp": 20,
+      "radiusDp": 999,
+      "lightBg": "#DC2626",
+      "lightText": "#FFFFFF",
+      "darkBg": "#EF4444",
+      "darkText": "#FFFFFF"
+    },
+    "presenceOnline": {
+      "sizeDp": 12,
+      "borderWidthDp": 2,
+      "radiusDp": 999,
+      "lightBg": "#16A34A",
+      "lightText": "#FFFFFF",
+      "darkBg": "#22C55E",
+      "darkText": "#052E16"
+    },
+    "matchMutual": {
+      "heightDp": 24,
+      "radiusDp": 999,
+      "lightBg": "#E6F5F4",
+      "lightText": "#0F6D72",
+      "darkBg": "#13363B",
+      "darkText": "#7DE2E5"
+    },
+    "exploreSerendipity": {
+      "heightDp": 24,
+      "radiusDp": 999,
+      "lightBg": "#F3E8FF",
+      "lightText": "#7C3AED",
+      "darkBg": "#2E1F4D",
+      "darkText": "#C4B5FD"
+    },
+    "nonConfidentialTriage": {
+      "heightDp": 24,
+      "radiusDp": 999,
+      "lightBg": "#E0F2FE",
+      "lightText": "#0369A1",
+      "darkBg": "#122D3D",
+      "darkText": "#7DD3FC"
+    },
+    "statusConfirmed": {
+      "heightDp": 24,
+      "radiusDp": 999,
+      "lightBg": "#DCFCE7",
+      "lightText": "#15803D",
+      "darkBg": "#143322",
+      "darkText": "#86EFAC"
+    },
+    "statusPending": {
+      "heightDp": 24,
+      "radiusDp": 999,
+      "lightBg": "#FEF3C7",
+      "lightText": "#B45309",
+      "darkBg": "#382810",
+      "darkText": "#FCD34D"
+    },
+    "statusDeclined": {
+      "heightDp": 24,
+      "radiusDp": 999,
+      "lightBg": "#FEE2E2",
+      "lightText": "#B91C1C",
+      "darkBg": "#3B181B",
+      "darkText": "#FCA5A5"
+    },
+    "menuHubTile": {
+      "minCellWidthDp": 110,
+      "minColumns": 2,
+      "maxColumns": 5,
+      "gapDp": 8,
+      "iconContainerDp": 44,
+      "radiusDp": 12,
+      "badgeOffsetDp": 6,
+      "lightBg": "#FFFFFF",
+      "lightText": "#111827",
+      "darkBg": "#17222D",
+      "darkText": "#F1F5F9"
+    },
+    "venueCapacity": {
+      "freeLight": "#16A34A",
+      "freeDark": "#22C55E",
+      "fillingLight": "#D97706",
+      "fillingDark": "#F59E0B",
+      "fullLight": "#DC2626",
+      "fullDark": "#EF4444"
+    }
+  }
+}

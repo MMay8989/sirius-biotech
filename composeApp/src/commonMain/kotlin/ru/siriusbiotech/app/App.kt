@@ -265,5 +265,6 @@ private fun RouteContent(state: AppState, route: Route) {
         Route.PasswordSetup -> PasswordSetupScreen(state)
         Route.UiScale -> UiScaleScreen(state)
         Route.Notifications -> NotificationsScreen(state)
+        else -> Unit
     }
 }

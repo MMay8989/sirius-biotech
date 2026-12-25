@@ -357,7 +357,6 @@ fun LoginScreen(state: AppState) {
     var participantCode by rememberSaveable { mutableStateOf("") }
     var consentChecked by rememberSaveable { mutableStateOf(false) }
     var showConsent by remember { mutableStateOf(false) }
-    var showServerDialog by remember { mutableStateOf(false) }
     val selectedIndex = LoginMethod.entries.indexOf(state.loginMethod)
 
     BoxWithConstraints(
@@ -557,7 +556,7 @@ fun LoginScreen(state: AppState) {
                 LoginMethod.ParticipantCode -> {
                     Spacer(Modifier.height(18.dp))
                     WireText(
-                        text = "Введите шестизначный код, который выдал организатор. Этот способ временный, для работы с demo backend.",
+                        text = "Введите шестизначный код доступа из письма, отправленного организатором.",
                         size = 14.sp,
                         lineHeight = 20.sp,
                         weight = FontWeight.Medium,
@@ -597,47 +596,11 @@ fun LoginScreen(state: AppState) {
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Spacer(Modifier.height(18.dp))
-                    DemoCodesNote(onDark = true)
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
-            WireText(
-                text = "Сервер: ${state.serverUrl}",
-                size = 11.sp,
-                lineHeight = 14.sp,
-                weight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.78f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(SiriusShape)
-                    .clickable { showServerDialog = true }
-                    .padding(vertical = 8.dp),
-            )
-            WireText(
-                text = "Нажмите, чтобы изменить адрес backend",
-                size = 10.sp,
-                lineHeight = 13.sp,
-                color = Color.White.copy(alpha = 0.58f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().clickable { showServerDialog = true }.padding(bottom = 4.dp),
-            )
             }
         }
-    }
-
-    if (showServerDialog) {
-        ServerAddressDialog(
-            current = state.serverUrl,
-            suggestions = state.getSuggestedServerUrls(),
-            onDismiss = { showServerDialog = false },
-            onConfirm = {
-                state.updateServerUrl(it)
-                showServerDialog = false
-            },
-        )
     }
 
     if (showConsent) {
@@ -745,93 +708,4 @@ private fun LoginLink(
             textAlign = TextAlign.Center,
         )
     }
-}
-
-@Composable
-private fun DemoCodesNote(onDark: Boolean = false) {
-    val shape = SiriusShape
-    val background = if (onDark) Color.White.copy(alpha = 0.12f) else Color(0xFFF6F8F8)
-    val border = if (onDark) Color.White.copy(alpha = 0.3f) else SiriusColors.LineStrong
-    val titleColor = if (onDark) Color.White else SiriusColors.Ink
-    val bodyColor = if (onDark) Color.White.copy(alpha = 0.86f) else SiriusColors.Muted
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(background)
-            .border(1.5.dp, border, shape)
-            .padding(12.dp),
-    ) {
-        WireText(
-            "Демо-коды для теста",
-            size = 12.sp,
-            lineHeight = 15.sp,
-            weight = FontWeight.Bold,
-            color = titleColor,
-        )
-        WireText(
-            text = "111111 — Анна Петрова\n222222 — Марк Левин\n333333 — Дмитрий Волков\n444444 — Елена Соколова\n555555 — Игорь Смирнов\n666666 — Ольга Кузнецова\n777777 — Мария Ким",
-            size = 12.sp,
-            lineHeight = 17.sp,
-            weight = FontWeight.Medium,
-            color = bodyColor,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-    }
-}
-
-@Composable
-private fun ServerAddressDialog(
-    current: String,
-    suggestions: List<String>,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var value by remember(current) { mutableStateOf(current) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { WireText("Адрес backend", size = 19.sp, lineHeight = 23.sp, weight = FontWeight.Bold, color = SiriusColors.Ink) },
-        text = {
-            Column {
-                SiriusTextField(
-                    label = "Базовый URL",
-                    value = value,
-                    onValueChange = { value = it },
-                    placeholder = "http://10.0.2.2:8080",
-                    keyboardType = KeyboardType.Uri,
-                )
-                WireText(
-                    text = "Эмулятор: http://10.0.2.2:8080\nТелефон по USB (adb reverse): http://127.0.0.1:8080\nТелефон по Wi-Fi: http://<IP компьютера>:8080",
-                    size = 11.sp,
-                    lineHeight = 16.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-                suggestions.forEach { suggestion ->
-                    if (suggestion != value) {
-                        WireText(
-                            text = suggestion,
-                            size = 12.5.sp,
-                            lineHeight = 16.sp,
-                            weight = FontWeight.SemiBold,
-                            color = SiriusColors.TealDark,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(SiriusShape)
-                                .clickable { value = suggestion }
-                                .padding(vertical = 8.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            DialogActionButton("Сохранить", SiriusColors.TealDark, onClick = { onConfirm(value) })
-        },
-        dismissButton = {
-            DialogActionButton("Отмена", SiriusColors.Muted, onDismiss)
-        },
-        containerColor = SiriusColors.Surface,
-        shape = SiriusShape,
-    )
 }
