@@ -2346,7 +2346,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
             speakers = speakers,
             description = obj.str("description"),
             tags = tags,
-            scheduled = obj.optBoolean("scheduled", false),
+            scheduled = overrideValue == true,
             scheduleOverride = overrideValue,
             matchesDirection = obj.optBoolean("schedule_matches_direction", false),
         )

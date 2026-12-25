@@ -39,6 +39,7 @@ import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusTheme
 import ru.siriusbiotech.app.design.InAppNotificationBanner
 import ru.siriusbiotech.app.design.Toast
+import ru.siriusbiotech.app.design.ThemedPillNotice
 import ru.siriusbiotech.app.design.UI_SCALE_BASE
 import ru.siriusbiotech.app.screens.BookingScreen
 import ru.siriusbiotech.app.screens.BookingSuccessScreen
@@ -222,6 +223,19 @@ private fun MainShell(state: AppState) {
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(bottom = if (route == null) 104.dp else 18.dp),
+            )
+        }
+        state.scheduleNoticeMessage?.let { message ->
+            val noticeId = state.scheduleNoticeId
+            LaunchedEffect(noticeId) {
+                delay(2300)
+                if (state.scheduleNoticeId == noticeId) state.consumeScheduleNotice()
+            }
+            ThemedPillNotice(
+                message = message,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 150.dp),
             )
         }
     }

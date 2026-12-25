@@ -850,6 +850,51 @@ fun DividerLine(modifier: Modifier = Modifier, color: Color = SiriusColors.Line)
 }
 
 @Composable
+fun ScheduleTimeBlock(
+    start: String,
+    end: String,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val timeWidth = if (compact) 46.dp else 52.dp
+    val blockHeight = if (compact) 62.dp else 70.dp
+    val textSize = if (compact) 15.sp else 17.sp
+    val textLine = if (compact) 18.sp else 20.sp
+    Column(
+        modifier = modifier
+            .width(timeWidth)
+            .height(blockHeight)
+            .padding(vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        WireText(
+            text = start,
+            size = textSize,
+            lineHeight = textLine,
+            weight = FontWeight.Bold,
+            color = SiriusColors.Ink,
+            softWrap = false,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 2.dp)
+                .width(1.5.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(SiriusColors.LineStrong),
+        )
+        WireText(
+            text = end,
+            size = textSize,
+            lineHeight = textLine,
+            weight = FontWeight.Bold,
+            color = SiriusColors.Ink,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
 fun BrandWordmark(
     light: Boolean = false,
     compact: Boolean = false,
@@ -875,7 +920,8 @@ fun BrandWordmark(
             modifier = if (underlined) {
                 Modifier.yearUnderline(
                     color = if (light) Color.White.copy(alpha = 0.94f) else SiriusColors.Teal,
-                    lineYFraction = 0.828f,
+                    lineTopFraction = 0.758f,
+                    endFraction = 0.845f,
                     strokeWidth = (size.value * 0.052f).dp,
                 )
             } else {
@@ -1329,7 +1375,7 @@ fun SectionTitle(
 @Composable
 fun EmptyState(
     title: String,
-    text: String,
+    text: String = "",
     modifier: Modifier = Modifier,
     actionText: String? = null,
     onAction: (() -> Unit)? = null,
@@ -1341,8 +1387,10 @@ fun EmptyState(
         WireText(":(", size = 34.sp, lineHeight = 36.sp, weight = FontWeight.ExtraBold, color = SiriusColors.TealDark)
         Spacer(Modifier.height(14.dp))
         WireText(title, size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
-        WireText(text, size = 13.5.sp, lineHeight = 19.sp, color = SiriusColors.Muted, textAlign = TextAlign.Center)
+        if (text.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            WireText(text, size = 13.5.sp, lineHeight = 19.sp, color = SiriusColors.Muted, textAlign = TextAlign.Center)
+        }
         if (actionText != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
             SiriusButton(
@@ -1434,6 +1482,30 @@ fun Toast(message: String, modifier: Modifier = Modifier) {
             size = 13.sp,
             lineHeight = 17.sp,
             weight = FontWeight.Medium,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+        )
+    }
+}
+
+@Composable
+fun ThemedPillNotice(
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(SiriusColors.TealDark)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WireText(
+            text = message,
+            size = 13.sp,
+            lineHeight = 17.sp,
+            weight = FontWeight.SemiBold,
             color = Color.White,
             textAlign = TextAlign.Center,
             maxLines = 2,

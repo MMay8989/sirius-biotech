@@ -64,6 +64,8 @@ import ru.siriusbiotech.app.design.GuestPromptCard
 import ru.siriusbiotech.app.design.FilterChipFlow
 import ru.siriusbiotech.app.design.MainTabBottomSpacer
 import ru.siriusbiotech.app.design.PhotoPlaceholder
+import ru.siriusbiotech.app.design.RemotePhoto
+import ru.siriusbiotech.app.design.ScheduleTimeBlock
 import ru.siriusbiotech.app.design.PillButton
 import ru.siriusbiotech.app.design.SearchField
 import ru.siriusbiotech.app.design.SegmentedTabs
@@ -97,6 +99,7 @@ private data class ScheduleEntry(
     val personName: String?,
     val sessionId: String?,
     val meetingId: String?,
+    val avatarUrl: String? = null,
 )
 
 @Composable
@@ -142,7 +145,7 @@ fun ScheduleScreen(state: AppState) {
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 17.dp),
+                    .padding(horizontal = 15.dp),
             ) {
                 Spacer(Modifier.height(14.dp))
                 val titleSize = if (compact) 25.sp else 28.sp
@@ -241,22 +244,9 @@ private fun PersonalSchedule(state: AppState, date: String, compact: Boolean) {
         group to (group.options.firstOrNull { it.key == selectedKey } ?: group.options.first())
     }
 
-    val interestLine = state.profile?.interests.orEmpty()
-        .take(5)
-        .joinToString(", ") { it.replaceFirstChar { ch -> ch.lowercaseChar() } }
-    WireText(
-        text = if (interestLine.isNotBlank()) "Подобрано по вашим интересам: $interestLine" else "Ваше персональное расписание",
-        size = if (compact) 11.5.sp else 12.sp,
-        lineHeight = if (compact) 15.5.sp else 16.5.sp,
-        color = SiriusColors.Muted,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
-    Spacer(Modifier.height(if (compact) 10.dp else 12.dp))
     if (displayed.isEmpty()) {
         EmptyState(
             title = "На этот день событий нет",
-            text = "Выберите другой день, добавьте сессии в расписание из общей программы или примите встречу.",
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 14.dp)) {
@@ -339,18 +329,6 @@ private fun PersonalSchedule(state: AppState, date: String, compact: Boolean) {
                         }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            if (option.tag.isNotBlank()) {
-                                WireText(
-                                    text = option.tag.uppercase(),
-                                    size = 11.sp,
-                                    lineHeight = 14.sp,
-                                    weight = FontWeight.Bold,
-                                    color = SiriusColors.TealDark,
-                                    letterSpacing = 0.2.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
                             WireText(
                                 text = option.title,
                                 size = 14.5.sp,
@@ -359,7 +337,6 @@ private fun PersonalSchedule(state: AppState, date: String, compact: Boolean) {
                                 color = SiriusColors.Ink,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = if (option.tag.isNotBlank()) 3.dp else 0.dp),
                             )
                             if (option.meta.isNotBlank()) {
                                 WireText(
@@ -398,15 +375,9 @@ private fun entriesOverlap(a: ScheduleEntry, b: ScheduleEntry): Boolean {
 }
 
 private fun buildPersonalScheduleGroups(state: AppState, date: String, me: String): List<ScheduleGroup> {
-    val favoriteIds = state.favoriteSessionIds
     val sessionEntries = state.sessions
         .filter { it.date == date && it.scheduled }
         .map { session ->
-            val reasons = buildList {
-                if (session.id in favoriteIds) add("в избранном")
-                if (session.matchesDirection) add("по направлению")
-                if (isEmpty()) add("в расписании")
-            }.joinToString(", ")
             ScheduleEntry(
                 key = "session-" + session.id,
                 start = session.startTime,
@@ -415,7 +386,7 @@ private fun buildPersonalScheduleGroups(state: AppState, date: String, me: Strin
                 tag = session.primaryDirection,
                 meta = listOf(
                     session.room.takeIf { it.isNotBlank() },
-                    reasons.takeIf { it.isNotBlank() },
+                    session.speakerLine.takeIf { it.isNotBlank() },
                 ).filterNotNull().joinToString(", "),
                 isMeeting = false,
                 meetingStatus = null,
@@ -431,6 +402,7 @@ private fun buildPersonalScheduleGroups(state: AppState, date: String, me: Strin
         }
         .map { meeting ->
             val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
+            val other = state.people.firstOrNull { it.id == otherId }
             ScheduleEntry(
                 key = "meeting-" + meeting.id,
                 start = meeting.startClock,
@@ -438,14 +410,15 @@ private fun buildPersonalScheduleGroups(state: AppState, date: String, me: Strin
                 title = meeting.title,
                 tag = "",
                 meta = listOf(
-                    state.people.firstOrNull { it.id == otherId }?.name,
+                    other?.name,
                     meeting.location.takeIf { it.isNotBlank() },
                 ).filterNotNull().joinToString(", "),
                 isMeeting = true,
                 meetingStatus = meeting.status,
-                personName = state.people.firstOrNull { it.id == otherId }?.name,
+                personName = other?.name,
                 sessionId = null,
                 meetingId = meeting.id,
+                avatarUrl = other?.avatarUrl,
             )
         }
     val candidates = (sessionEntries + meetingEntries).sortedWith(
@@ -488,6 +461,8 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
     val query = state.scheduleProgramQuery
     val filterCategory = state.scheduleProgramCategory
     val filterRoom = state.scheduleProgramRoom
+    val favoritesOnly = state.scheduleProgramFavoritesOnly
+    val favoriteIds = state.favoriteSessionIds
 
     val categories = remember(state.sessions) {
         state.sessions.map { it.category }.filter { it.isNotBlank() }.distinct()
@@ -499,12 +474,21 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
             .sortedWith(compareBy<MapZone>({ it.number ?: 999 }, { it.name }))
             .map { it.name }
     }
-    val sessions = remember(state.sessions, date, state.scheduleProgramQuery, state.scheduleProgramCategory, state.scheduleProgramRoom) {
+    val sessions = remember(
+        state.sessions,
+        date,
+        state.scheduleProgramQuery,
+        state.scheduleProgramCategory,
+        state.scheduleProgramRoom,
+        favoritesOnly,
+        favoriteIds,
+    ) {
         val q = query.trim()
         state.sessions
             .filter { it.date == date }
             .filter { filterCategory == null || it.category == filterCategory }
             .filter { filterRoom == null || MapVenueData.zoneForRoom(it.room, it.kind, it.category).name == filterRoom }
+            .filter { !favoritesOnly || it.id in favoriteIds }
             .filter {
                 q.isBlank() || listOf(it.title, it.room, it.speakerLine, it.category, it.description)
                     .any { value -> value.contains(q, ignoreCase = true) }
@@ -524,7 +508,9 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
             modifier = Modifier.weight(1f),
             minHeight = 44.dp,
         )
-        val activeFilters = (if (filterCategory != null) 1 else 0) + (if (filterRoom != null) 1 else 0)
+        val activeFilters = (if (filterCategory != null) 1 else 0) +
+            (if (filterRoom != null) 1 else 0) +
+            (if (favoritesOnly) 1 else 0)
         PillButton(
             text = if (activeFilters > 0) "Фильтр ($activeFilters)" else "Фильтр",
             onClick = { filtersOpen = true },
@@ -539,9 +525,9 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
     }
     Spacer(Modifier.height(if (compact) 11.dp else 13.dp))
     if (sessions.isEmpty()) {
+        val hasDaySessions = state.sessions.any { it.date == date }
         EmptyState(
-            title = "Ничего не найдено",
-            text = "Измените запрос или выберите другие фильтры программы.",
+            title = if (hasDaySessions) "Ничего не найдено" else "На этот день событий нет",
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 14.dp)) {
@@ -607,6 +593,15 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
                 allLabel = "Все",
                 onSelect = { state.scheduleProgramRoom = it },
             )
+            Spacer(Modifier.height(14.dp))
+            WireText("Избранное", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+            Spacer(Modifier.height(8.dp))
+            FilterChips(
+                options = listOf<String?>(null, "В избранном"),
+                selected = if (favoritesOnly) "В избранном" else null,
+                allLabel = "Все",
+                onSelect = { state.scheduleProgramFavoritesOnly = it != null },
+            )
             Spacer(Modifier.height(18.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -617,6 +612,7 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
                     onClick = {
                         state.scheduleProgramCategory = null
                         state.scheduleProgramRoom = null
+                        state.scheduleProgramFavoritesOnly = false
                     },
                     kind = SiriusButtonKind.Secondary,
                     modifier = Modifier.weight(1f),
@@ -651,32 +647,16 @@ private fun ScheduleTimelineRow(
     onClick: () -> Unit,
     onSwitch: () -> Unit,
 ) {
-    val timeWidth = if (compact) 46.dp else 52.dp
     Row(
         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            modifier = Modifier.width(timeWidth),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            WireText(
-                text = entry.start,
-                size = if (compact) 15.sp else 17.sp,
-                lineHeight = if (compact) 18.sp else 20.sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
-                softWrap = false,
-            )
-            WireText(
-                text = entry.end,
-                size = if (compact) 11.sp else 12.sp,
-                lineHeight = if (compact) 14.sp else 15.sp,
-                color = SiriusColors.Muted,
-                softWrap = false,
-            )
-        }
-        Spacer(Modifier.width(if (compact) 9.dp else 11.dp))
+        ScheduleTimeBlock(
+            start = entry.start,
+            end = entry.end,
+            compact = compact,
+        )
+        Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
         Box(
             modifier = Modifier
                 .width(if (compact) 3.dp else 4.dp)
@@ -684,7 +664,7 @@ private fun ScheduleTimelineRow(
                 .clip(SiriusShape)
                 .background(SiriusColors.Accent),
         )
-        Spacer(Modifier.width(if (compact) 9.dp else 11.dp))
+        Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
         AppCard(
             onClick = onClick,
             modifier = Modifier.weight(1f),
@@ -695,17 +675,6 @@ private fun ScheduleTimelineRow(
                     if (entry.isMeeting) {
                         WireStatus(text = "Принята", tone = WireStatusTone.Ok)
                         Spacer(Modifier.height(5.dp))
-                    } else if (entry.tag.isNotBlank()) {
-                        WireText(
-                            text = entry.tag.uppercase(),
-                            size = if (compact) 11.sp else 11.5.sp,
-                            lineHeight = if (compact) 13.5.sp else 14.5.sp,
-                            weight = FontWeight.Bold,
-                            color = SiriusColors.TealDark,
-                            letterSpacing = 0.2.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                     WireText(
                         text = entry.title,
@@ -715,12 +684,19 @@ private fun ScheduleTimelineRow(
                         color = SiriusColors.Ink,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = if (entry.isMeeting) 0.dp else 4.dp),
                     )
                     Spacer(Modifier.height(5.dp))
                     if (entry.isMeeting) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            PhotoPlaceholder(size = 32.dp)
+                            if (!entry.avatarUrl.isNullOrBlank()) {
+                                RemotePhoto(url = entry.avatarUrl, size = 32.dp)
+                            } else {
+                                Avatar(
+                                    name = entry.personName.orEmpty().ifBlank { "Участник" },
+                                    size = 32.dp,
+                                    fontSize = 11,
+                                )
+                            }
                             Spacer(Modifier.width(8.dp))
                             WireText(
                                 text = entry.meta,
@@ -917,7 +893,11 @@ private fun SpeakerRow(person: Person?, fallbackName: String, onClick: () -> Uni
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (person != null) {
-                PhotoPlaceholder(size = 48.dp)
+                if (person.avatarUrl.isNotBlank()) {
+                    RemotePhoto(url = person.avatarUrl, size = 48.dp)
+                } else {
+                    Avatar(person.name, size = 48.dp, fontSize = 14)
+                }
             } else {
                 Avatar(fallbackName, size = 48.dp, fontSize = 14)
             }

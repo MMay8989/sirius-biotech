@@ -121,7 +121,8 @@ fun WelcomeScreen(state: AppState) {
                             softWrap = false,
                             modifier = Modifier.yearUnderline(
                                 color = Color.White.copy(alpha = 0.94f),
-                                lineYFraction = 0.792f,
+                                lineTopFraction = 0.759f,
+                                endFraction = 0.833f,
                                 strokeWidth = (titleSize.value * 0.052f).dp,
                             ),
                         )
@@ -288,7 +289,8 @@ fun SplashScreen(progress: Float = 0f) {
                     softWrap = false,
                     modifier = Modifier.yearUnderline(
                         color = Color.White.copy(alpha = 0.94f),
-                        lineYFraction = 0.800f,
+                        lineTopFraction = 0.765f,
+                        endFraction = 0.833f,
                         strokeWidth = (titleSize.value * 0.052f).dp,
                     ),
                 )

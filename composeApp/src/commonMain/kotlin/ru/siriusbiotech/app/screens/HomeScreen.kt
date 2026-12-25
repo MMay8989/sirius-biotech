@@ -71,6 +71,7 @@ import ru.siriusbiotech.app.design.EmptyState
 import ru.siriusbiotech.app.design.FilterChipFlow
 import ru.siriusbiotech.app.design.PhotoPlaceholder
 import ru.siriusbiotech.app.design.RemotePhoto
+import ru.siriusbiotech.app.design.ScheduleTimeBlock
 import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
@@ -206,6 +207,9 @@ fun HomeScreen(state: AppState) {
                                         meta = upcoming.meta,
                                         timerLabel = formatEventCountdown(upcoming.targetMs, nowMs, compact),
                                         statusLabel = if (upcoming.isMeeting) "Принята" else null,
+                                        isMeeting = upcoming.isMeeting,
+                                        personName = upcoming.personName,
+                                        avatarUrl = upcoming.avatarUrl,
                                         onClick = {
                                             if (upcoming.isMeeting) {
                                                 state.openMeeting(upcoming.id)
@@ -396,94 +400,105 @@ private fun HomeEventCard(
     meta: String,
     timerLabel: String,
     statusLabel: String?,
+    isMeeting: Boolean,
+    personName: String?,
+    avatarUrl: String?,
     onClick: () -> Unit,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val compact = maxWidth < 340.dp
-        val timeWidth = if (compact) 46.dp else 52.dp
-        Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            verticalAlignment = Alignment.CenterVertically,
+        AppCard(
+            onClick = onClick,
+            background = SiriusColors.Surface,
+            borderColor = SiriusColors.Line,
+            padding = PaddingValues(if (compact) 15.dp else 17.dp),
         ) {
-            Column(
-                modifier = Modifier.width(timeWidth),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                WireText(
-                    text = start,
-                    size = if (compact) 15.sp else 17.sp,
-                    lineHeight = if (compact) 18.sp else 20.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    softWrap = false,
+                Tag(
+                    text = "БЛИЖАЙШЕЕ МЕРОПРИЯТИЕ",
+                    color = SiriusColors.TealDark,
+                    fontSize = 9.5.sp,
                 )
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
                 WireText(
-                    text = end,
-                    size = if (compact) 11.sp else 12.sp,
-                    lineHeight = if (compact) 14.sp else 15.sp,
+                    text = timerLabel,
+                    size = 9.5.sp,
+                    lineHeight = 12.5.sp,
                     color = SiriusColors.Muted,
+                    maxLines = 1,
                     softWrap = false,
                 )
             }
-            Spacer(Modifier.width(if (compact) 9.dp else 11.dp))
-            Box(
-                modifier = Modifier
-                    .width(if (compact) 3.dp else 4.dp)
-                    .fillMaxHeight()
-                    .clip(SiriusShape)
-                    .background(SiriusColors.Accent),
-            )
-            Spacer(Modifier.width(if (compact) 9.dp else 11.dp))
-            AppCard(
-                onClick = onClick,
-                modifier = Modifier.weight(1f),
-                background = SiriusColors.Surface,
-                borderColor = SiriusColors.Line,
-                padding = PaddingValues(if (compact) 14.dp else 17.dp),
+            Spacer(Modifier.height(if (compact) 11.dp else 13.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                WireText(
-                    text = "БЛИЖАЙШЕЕ МЕРОПРИЯТИЕ",
-                    size = if (compact) 10.5.sp else 11.5.sp,
-                    lineHeight = if (compact) 13.sp else 14.5.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.TealDark,
-                    letterSpacing = 0.2.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                ScheduleTimeBlock(
+                    start = start,
+                    end = end,
+                    compact = compact,
                 )
-                if (statusLabel != null) {
+                Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
+                Box(
+                    modifier = Modifier
+                        .width(if (compact) 3.dp else 4.dp)
+                        .fillMaxHeight()
+                        .clip(SiriusShape)
+                        .background(SiriusColors.Accent),
+                )
+                Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+                Column(Modifier.weight(1f)) {
+                    if (statusLabel != null) {
+                        WireStatus(text = statusLabel, tone = WireStatusTone.Ok)
+                        Spacer(Modifier.height(5.dp))
+                    }
+                    WireText(
+                        text = title,
+                        size = if (compact) 14.5.sp else 15.5.sp,
+                        lineHeight = if (compact) 18.sp else 19.5.sp,
+                        weight = FontWeight.Bold,
+                        color = SiriusColors.Ink,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Spacer(Modifier.height(5.dp))
-                    WireStatus(text = statusLabel, tone = WireStatusTone.Ok)
+                    if (isMeeting) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!avatarUrl.isNullOrBlank()) {
+                                RemotePhoto(url = avatarUrl, size = 32.dp)
+                            } else {
+                                Avatar(
+                                    name = personName.orEmpty().ifBlank { "Участник" },
+                                    size = 32.dp,
+                                    fontSize = 11,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            WireText(
+                                text = meta,
+                                size = if (compact) 11.5.sp else 12.sp,
+                                lineHeight = if (compact) 15.sp else 16.sp,
+                                color = SiriusColors.Muted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        WireText(
+                            text = meta,
+                            size = if (compact) 11.5.sp else 12.sp,
+                            lineHeight = if (compact) 15.sp else 16.sp,
+                            color = SiriusColors.Muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Spacer(Modifier.height(4.dp))
-                WireText(
-                    text = title,
-                    size = if (compact) 14.5.sp else 15.5.sp,
-                    lineHeight = if (compact) 18.sp else 19.5.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(5.dp))
-                WireText(
-                    text = meta,
-                    size = if (compact) 11.5.sp else 12.sp,
-                    lineHeight = if (compact) 15.sp else 16.sp,
-                    color = SiriusColors.Muted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
-                WireText(
-                    text = timerLabel,
-                    size = if (compact) 11.sp else 12.sp,
-                    lineHeight = if (compact) 14.sp else 15.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.TealDark,
-                    maxLines = 1,
-                    softWrap = false,
-                )
             }
         }
     }
@@ -755,6 +770,8 @@ private data class HomeUpcoming(
     val start: String,
     val end: String,
     val targetMs: Long,
+    val personName: String? = null,
+    val avatarUrl: String? = null,
 )
 
 private fun pickHomeUpcoming(state: AppState, nowMs: Long): HomeUpcoming? {
@@ -765,7 +782,8 @@ private fun pickHomeUpcoming(state: AppState, nowMs: Long): HomeUpcoming? {
         .mapNotNull { meeting ->
             val target = meetingTargetMillis(meeting.startsAt) ?: return@mapNotNull null
             val otherId = if (meeting.ownerId == profileId) meeting.personId else meeting.ownerId
-            val otherName = state.people.firstOrNull { it.id == otherId }?.name ?: "Участник"
+            val other = state.people.firstOrNull { it.id == otherId }
+            val otherName = other?.name ?: "Участник"
             HomeUpcoming(
                 isMeeting = true,
                 id = meeting.id,
@@ -774,6 +792,8 @@ private fun pickHomeUpcoming(state: AppState, nowMs: Long): HomeUpcoming? {
                 start = meeting.startClock,
                 end = meeting.endClock,
                 targetMs = target,
+                personName = otherName,
+                avatarUrl = other?.avatarUrl,
             )
         }
     fun upcomingFrom(session: SessionItem): HomeUpcoming? {

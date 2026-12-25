@@ -608,11 +608,16 @@ class AppState(private val repo: AppRepository) {
         private set
     var toastId by mutableStateOf(0L)
         private set
+    var scheduleNoticeMessage by mutableStateOf<String?>(null)
+        private set
+    var scheduleNoticeId by mutableStateOf(0L)
+        private set
     var scheduleDate by mutableStateOf("")
     var scheduleTab by mutableStateOf(0)
     var scheduleProgramQuery by mutableStateOf("")
     var scheduleProgramCategory by mutableStateOf<String?>(null)
     var scheduleProgramRoom by mutableStateOf<String?>(null)
+    var scheduleProgramFavoritesOnly by mutableStateOf(false)
     val scheduleChoices: SnapshotStateMap<String, String> = mutableStateMapOf()
     var readNotificationIds by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -1832,6 +1837,7 @@ class AppState(private val repo: AppRepository) {
                 scheduleProgramQuery = ""
                 scheduleProgramCategory = null
                 scheduleProgramRoom = null
+                scheduleProgramFavoritesOnly = false
                 scheduleChoices.clear()
                 readNotificationIds = emptySet()
                 dismissedNotificationIds = emptySet()
@@ -2018,6 +2024,7 @@ class AppState(private val repo: AppRepository) {
         profile = null
         isGuest = false
         toastMessage = null
+        scheduleNoticeMessage = null
         stopAllTyping()
         presence = emptyMap()
         chatActivities = emptyMap()
@@ -2058,6 +2065,7 @@ class AppState(private val repo: AppRepository) {
         scheduleProgramQuery = ""
         scheduleProgramCategory = null
         scheduleProgramRoom = null
+        scheduleProgramFavoritesOnly = false
         scheduleChoices.clear()
         readNotificationIds = emptySet()
         threads.clear()
@@ -2436,6 +2444,7 @@ class AppState(private val repo: AppRepository) {
         scheduleProgramQuery = ""
         scheduleProgramCategory = null
         scheduleProgramRoom = zone.name
+        scheduleProgramFavoritesOnly = false
         val matching = sessions
             .filter { MapVenueData.zoneForRoom(it.room, it.kind, it.category).id == zone.id }
             .sortedWith(compareBy<SessionItem> { it.date }.thenBy { it.startTime })
@@ -3186,6 +3195,10 @@ class AppState(private val repo: AppRepository) {
         toastMessage = null
     }
 
+    fun consumeScheduleNotice() {
+        scheduleNoticeMessage = null
+    }
+
     private fun isAuthRequiredMessage(message: String): Boolean {
         val lower = message.trim().lowercase()
         return lower == "bearer token required" ||
@@ -3222,6 +3235,11 @@ class AppState(private val repo: AppRepository) {
         toastId += 1
     }
 
+    private fun showScheduleNotice(message: String) {
+        scheduleNoticeMessage = message
+        scheduleNoticeId += 1
+    }
+
     private fun showErrorToast(e: Throwable, fallback: String) {
         showToast(userErrorMessage(e, fallback))
     }
@@ -3231,16 +3249,9 @@ class AppState(private val repo: AppRepository) {
         repo.saveReadNotificationIds(userId, readNotificationIds)
     }
 
-    private fun sessionDefaultScheduled(session: SessionItem, favoriteItems: List<FavoriteRef>): Boolean =
-        session.matchesDirection || favoriteItems.any { it.kind == "sessions" && it.itemId == session.id }
-
-    private fun applyScheduleState(session: SessionItem, favoriteItems: List<FavoriteRef>): SessionItem =
-        session.copy(scheduled = session.scheduleOverride ?: sessionDefaultScheduled(session, favoriteItems))
-
     fun toggleFavorite(sessionId: String) {
         if (!requireAccount() || !ensureWritable()) return
         val before = favorites
-        val beforeSessions = sessions
         val exists = before.any { it.kind == "sessions" && it.itemId == sessionId }
         val next = if (exists) {
             before.filterNot { it.kind == "sessions" && it.itemId == sessionId }
@@ -3248,13 +3259,11 @@ class AppState(private val repo: AppRepository) {
             before + FavoriteRef("sessions", sessionId)
         }
         favorites = next
-        sessions = sessions.map { if (it.id == sessionId) applyScheduleState(it, next) else it }
         scope.launch {
             try {
                 repo.saveFavorites(next)
             } catch (e: Exception) {
                 favorites = before
-                sessions = beforeSessions
                 showErrorToast(e, "Не удалось сохранить избранное")
             }
         }
@@ -3268,12 +3277,14 @@ class AppState(private val repo: AppRepository) {
         sessions = sessions.map {
             if (it.id == sessionId) it.copy(scheduled = desired, scheduleOverride = desired) else it
         }
+        if (desired) showScheduleNotice("Добавлено в персональное расписание")
         scope.launch {
             try {
                 val updated = repo.setSessionScheduled(sessionId, desired)
                 sessions = sessions.map { if (it.id == sessionId) updated else it }
             } catch (e: Exception) {
                 sessions = before
+                if (desired) scheduleNoticeMessage = null
                 showErrorToast(e, "Не удалось изменить расписание")
             }
         }

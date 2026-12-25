@@ -110,19 +110,30 @@ fun Modifier.homeHeroBackdrop(): Modifier {
 fun Modifier.yearUnderline(
     color: Color = Color.White,
     strokeWidth: Dp = 1.5.dp,
-    lineYFraction: Float = 0.878f,
+    lineTopFraction: Float = 0.86f,
     startFraction: Float = 0.017f,
-    endFraction: Float = 0.854f,
+    endFraction: Float = 0.833f,
+    roundStart: Boolean = true,
 ): Modifier = drawBehind {
     val stroke = strokeWidth.toPx()
-    val lineY = (size.height * lineYFraction).coerceAtMost(size.height - stroke / 2f)
+    val lineY = (size.height * lineTopFraction + stroke / 2f)
+        .coerceAtMost(size.height - stroke / 2f)
+    val start = Offset(size.width * startFraction, lineY)
+    val end = Offset(size.width * endFraction, lineY)
     drawLine(
         color = color,
-        start = Offset(size.width * startFraction, lineY),
-        end = Offset(size.width * endFraction, lineY),
+        start = start,
+        end = end,
         strokeWidth = stroke,
-        cap = StrokeCap.Round,
+        cap = StrokeCap.Butt,
     )
+    if (roundStart) {
+        drawCircle(
+            color = color,
+            radius = stroke / 2f,
+            center = start,
+        )
+    }
 }
 
 private fun DrawScope.drawBrandMesh(
