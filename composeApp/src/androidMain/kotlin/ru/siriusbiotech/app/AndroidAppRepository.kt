@@ -458,6 +458,53 @@ class AndroidAppRepository(context: Context) : AppRepository {
         JSONObject(request("GET", "/api/v1/me/hidden-recommendations")).array("items").objects().map(::parsePerson)
     }
 
+    override suspend fun getRecSysPeople(limit: Int): RecPeopleResponse = withContext(Dispatchers.IO) {
+        val root = JSONObject(request("GET", "/api/v1/recsys/people?limit=$limit"))
+        val items = root.array("items").objects().map { obj ->
+            val badges = obj.optJSONArray("xai_badges")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it, "").takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
+            val tags = obj.optJSONArray("scrutable_tags")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    arr.optJSONObject(idx)?.optString("label", "")?.takeIf { s -> s.isNotBlank() }
+                }
+            }.orEmpty()
+            val cleanTags = tags.distinct().take(4)
+            val bullets = buildList {
+                badges.drop(1).take(3).forEach(::add)
+                if (isEmpty() && cleanTags.isNotEmpty()) add("Общие интересы: " + cleanTags.joinToString(", "))
+            }
+            RecMatchCard(
+                personId = obj.str("id"),
+                name = obj.str("name"),
+                company = obj.str("company"),
+                position = obj.str("position"),
+                bio = obj.str("bio"),
+                avatarUrl = absoluteMedia(obj.str("avatar_url")),
+                reasonCode = obj.str("reason_code"),
+                reasonHeadline = badges.firstOrNull().orEmpty(),
+                reasonBullets = bullets,
+                matchedTags = cleanTags,
+                score = obj.optDouble("score", 0.0),
+            )
+        }.filter { it.personId.isNotBlank() }
+        RecPeopleResponse(
+            items = items,
+            abstained = root.optBoolean("abstained", false),
+            abstentionReason = root.str("abstention_reason"),
+        )
+    }
+
+    override suspend fun sendRecSysFeedback(targetId: String, action: String, reason: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("target_id", targetId)
+            .put("target_kind", "person")
+            .put("action", action)
+            .put("reason", reason)
+        request("POST", "/api/v1/recsys/feedback", body = body)
+        Unit
+    }
+
     override suspend fun hideRecommendation(personId: String) = withContext(Dispatchers.IO) {
         request("POST", "/api/v1/me/hidden-recommendations/$personId", body = JSONObject())
         Unit

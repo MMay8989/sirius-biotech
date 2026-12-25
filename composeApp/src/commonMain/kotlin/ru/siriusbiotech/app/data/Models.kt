@@ -534,3 +534,24 @@ data class MapFocusRequest(
     val returnStack: List<Route> = emptyList(),
     val nonce: Long = 0L,
 )
+
+
+data class RecMatchCard(
+    val personId: String,
+    val name: String = "",
+    val company: String = "",
+    val position: String = "",
+    val bio: String = "",
+    val avatarUrl: String = "",
+    val reasonCode: String = "",
+    val reasonHeadline: String = "",
+    val reasonBullets: List<String> = emptyList(),
+    val matchedTags: List<String> = emptyList(),
+    val score: Double = 0.0,
+)
+
+data class RecPeopleResponse(
+    val items: List<RecMatchCard> = emptyList(),
+    val abstained: Boolean = false,
+    val abstentionReason: String = "",
+)

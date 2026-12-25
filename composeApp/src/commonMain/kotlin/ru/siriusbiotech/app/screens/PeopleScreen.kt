@@ -357,7 +357,7 @@ private fun PersonListCard(person: Person, compact: Boolean, onClick: () -> Unit
 
 @Composable
 private fun PeopleRecommendationsTab(state: AppState, compact: Boolean) {
-    val allRecommended = remember(state.people, state.profile, state.hiddenRecommendations) { state.recommendedPeople() }
+    val allRecommended = remember(state.people, state.profile, state.hiddenRecommendations, state.aiRecommendations) { state.recommendedPeople() }
     var expandedId by remember { mutableStateOf<String?>(null) }
     val visible = allRecommended
 

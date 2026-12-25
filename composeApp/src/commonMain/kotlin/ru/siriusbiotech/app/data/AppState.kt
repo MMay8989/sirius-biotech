@@ -246,6 +246,8 @@ class AppState(private val repo: AppRepository) {
         private set
     var hiddenRecommendations by mutableStateOf<List<Person>>(emptyList())
         private set
+    var aiRecommendations by mutableStateOf<List<RecMatchCard>>(emptyList())
+        private set
     var accountSessions by mutableStateOf<List<SessionInfo>>(emptyList())
         private set
     var sessionsLoading by mutableStateOf(false)
@@ -662,6 +664,7 @@ class AppState(private val repo: AppRepository) {
         sessions = boot.sessions
         posts = boot.posts
         people = boot.people
+        aiRecommendations = runCatching { repo.getRecSysPeople(limit = 3).items }.getOrDefault(emptyList())
         favorites = fav
         chats = loadedChats
         meetings = loadedMeetings
@@ -1158,6 +1161,8 @@ class AppState(private val repo: AppRepository) {
                 favorites = emptyList()
                 blockedUsers = emptyList()
                 hiddenRecommendations = emptyList()
+        aiRecommendations = emptyList()
+                aiRecommendations = emptyList()
                 accountSessions = emptyList()
                 serverNotifications = emptyList()
                 notifiedServerIds = emptySet()
@@ -1575,6 +1580,7 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             try {
                 repo.hideRecommendation(person.id)
+                runCatching { repo.sendRecSysFeedback(person.id, "hide", "already_know") }
                 showToast("Скрыто. Вернуть можно в настройках")
             } catch (e: Exception) {
                 hiddenRecommendations = before
@@ -2042,6 +2048,7 @@ class AppState(private val repo: AppRepository) {
                 sessions = boot.sessions
                 posts = boot.posts
                 people = boot.people
+                aiRecommendations = runCatching { repo.getRecSysPeople(limit = 3).items }.getOrDefault(emptyList())
                 favorites = fav
                 chats = loadedChats.sortedByDescending { it.updatedAt }
                 meetings = loadedMeetings
@@ -2859,13 +2866,25 @@ class AppState(private val repo: AppRepository) {
         val me = profile?.id
         val hiddenIds = hiddenRecommendations.map { it.id }.toSet()
         val candidates = people.filter { it.id != me && it.id !in hiddenIds }
+        val aiOrdered = aiRecommendations.mapNotNull { card ->
+            candidates.firstOrNull { it.id == card.personId }
+        }
         val preferred = listOf("mark-levin", "maria-kim", "dmitry-volkov")
         val curated = preferred.mapNotNull { id -> candidates.firstOrNull { it.id == id } }
         val rest = candidates.filterNot { it.id in preferred }
-        return (curated + rest).take(3)
+        return (aiOrdered + curated + rest).distinctBy { it.id }.take(3)
     }
 
     fun recommendationReasons(person: Person): List<String> {
+        val ai = aiRecommendations.firstOrNull { it.personId == person.id }
+        if (ai != null) {
+            val merged = buildList {
+                if (ai.reasonHeadline.isNotBlank()) add(ai.reasonHeadline)
+                addAll(ai.reasonBullets.filter { it.isNotBlank() })
+                if (isEmpty() && ai.matchedTags.isNotEmpty()) add("Общие интересы: " + ai.matchedTags.joinToString(", "))
+            }.distinct()
+            if (merged.isNotEmpty()) return merged.take(4)
+        }
         return when (person.id) {
             "mark-levin" -> listOf(
                 "Общие интересы: генная терапия, онкология, CAR-T",
@@ -2887,11 +2906,22 @@ class AppState(private val repo: AppRepository) {
     }
 
     /** Compact text for the expandable panel on NEWS-01. */
-    fun recommendationSummary(person: Person): String = when (person.id) {
+    fun recommendationSummary(person: Person): String {
+        val ai = aiRecommendations.firstOrNull { it.personId == person.id }
+        if (ai != null) {
+            val parts = buildList {
+                if (ai.reasonHeadline.isNotBlank()) add(ai.reasonHeadline)
+                addAll(ai.reasonBullets.filter { it.isNotBlank() })
+                if (isEmpty() && ai.matchedTags.isNotEmpty()) add("Общие интересы: " + ai.matchedTags.joinToString(", "))
+            }.distinct()
+            if (parts.isNotEmpty()) return parts.joinToString(". ") + "."
+        }
+        return when (person.id) {
         "mark-levin" -> "Общие интересы: генная терапия, онкология и CAR-T. Вы ищете партнёрство, Марк инвестирует в команды на ранних стадиях."
         "maria-kim" -> "Общие интересы: CRISPR и клеточные модели. Оба работаете с научными исследованиями и доклиникой."
         "dmitry-volkov" -> "Общие интересы: мРНК и доклиника. Оба работаете с разработкой и запуском препаратов."
         else -> recommendationReasons(person).joinToString(". ") + "."
+        }
     }
 
     fun recommendationBrief(person: Person): String = when (person.id) {

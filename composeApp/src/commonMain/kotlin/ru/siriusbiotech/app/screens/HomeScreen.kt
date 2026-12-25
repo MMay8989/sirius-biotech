@@ -97,7 +97,7 @@ fun HomeScreen(state: AppState) {
     val visiblePosts = remember(state.posts, selectedCategory) {
         selectedCategory?.let { cat -> state.posts.filter { it.category == cat } } ?: state.posts
     }
-    val recommendations = remember(state.people, state.profile, state.hiddenRecommendations) {
+    val recommendations = remember(state.people, state.profile, state.hiddenRecommendations, state.aiRecommendations) {
         state.recommendedPeople().take(3)
     }
     var nowMs by remember { mutableStateOf(currentMoscowMillis()) }

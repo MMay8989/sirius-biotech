@@ -67,6 +67,8 @@ interface AppRepository {
     suspend fun blockPerson(personId: String)
     suspend fun unblockPerson(personId: String)
     suspend fun getHiddenRecommendations(): List<Person>
+    suspend fun getRecSysPeople(limit: Int = 3): RecPeopleResponse = RecPeopleResponse()
+    suspend fun sendRecSysFeedback(targetId: String, action: String, reason: String = "") {}
     suspend fun hideRecommendation(personId: String)
     suspend fun restoreRecommendation(personId: String)
     suspend fun sendReport(targetType: String, targetId: String, reason: String, comment: String)
