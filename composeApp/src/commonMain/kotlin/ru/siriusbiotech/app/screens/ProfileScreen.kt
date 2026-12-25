@@ -1140,6 +1140,11 @@ fun ProfileScreen(state: AppState) {
                 scrolled = scrolled,
                 trailing = {
                     MssTopBarActionButton(
+                        icon = WireIcons.Settings,
+                        contentDescription = if (ru) "Настройки" else "Settings",
+                        onClick = { state.openSettings() },
+                    )
+                    MssTopBarActionButton(
                         icon = WireIcons.Pencil,
                         contentDescription = if (ru) "Расширенное редактирование" else "Edit details",
                         onClick = { state.openEditProfile() },

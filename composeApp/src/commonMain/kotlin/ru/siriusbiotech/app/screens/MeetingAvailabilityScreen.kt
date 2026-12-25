@@ -74,6 +74,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.PlatformBackHandler
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.DialogActionButton
@@ -432,7 +433,7 @@ fun MeetingAvailabilityScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         // Authentic MSS Top Bar with Back button (`←`)
         MssTopBar(

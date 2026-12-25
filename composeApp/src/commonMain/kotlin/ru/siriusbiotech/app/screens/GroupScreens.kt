@@ -101,6 +101,7 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.PickedFile
 import ru.siriusbiotech.app.PickedPhoto
@@ -2153,7 +2154,7 @@ fun GroupEditorScreen(state: AppState, groupId: String?) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background)
+                .siriusBackground()
                 .imePadding(),
         ) {
             MssTopBar(
@@ -2423,7 +2424,7 @@ fun GroupInfoScreen(state: AppState, groupId: String) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background),
+                .siriusBackground(),
         ) {
             MssTopBar(
                 title = if (ru) "О группе" else "Group info",
@@ -2938,7 +2939,7 @@ fun GroupAddMembersScreen(state: AppState, groupId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .imePadding(),
     ) {
         MssTopBar(
@@ -3156,7 +3157,7 @@ fun GroupSettingsScreen(state: AppState, groupId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         MssTopBar(
             title = if (ru) "Настройки группы" else "Group settings",
@@ -3602,7 +3603,7 @@ fun GroupChatScreen(state: AppState, groupId: String) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background)
+                .siriusBackground()
                 .imePadding(),
         ) {
             // Authentic MSS Group Chat Top Bar + `MssScrollElevationShadow`

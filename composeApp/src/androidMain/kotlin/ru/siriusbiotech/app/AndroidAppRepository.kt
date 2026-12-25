@@ -268,6 +268,18 @@ class AndroidAppRepository(context: Context) : AppRepository {
 
     override fun getBaseUrl(): String = configuredBaseUrl()
 
+    override fun getUiScale(): Float = prefs.getFloat(KEY_UI_SCALE, 1f)
+
+    override fun saveUiScale(scale: Float) {
+        prefs.edit().putFloat(KEY_UI_SCALE, scale).apply()
+    }
+
+    override fun getDarkTheme(): Boolean = prefs.getBoolean(KEY_DARK_THEME, false)
+
+    override fun saveDarkTheme(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
+    }
+
     override fun setBaseUrl(url: String) {
         val normalized = normalizeBaseUrl(url) ?: return
         if (!isAllowedBaseUrl(normalized)) return
@@ -317,6 +329,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
             appInfo.metaData?.getString(META_API_BASE_URL)
         }.getOrNull()?.let(::normalizeBaseUrl)
         if (metaUrl != null && isAllowedBaseUrl(metaUrl)) return metaUrl
+        if (isDebugBuild) return DEBUG_EMULATOR_BASE_URL
         return DEFAULT_PRODUCTION_BASE_URL
     }
 
@@ -2874,6 +2887,8 @@ class AndroidAppRepository(context: Context) : AppRepository {
         private const val PREFS = "sirius_demo_session"
         private const val KEY_TOKEN = "api_token"
         private const val KEY_BASE_URL = "base_url"
+        private const val KEY_UI_SCALE = "ui_scale"
+        private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_LAST_SYNC = "last_sync_at"
         private const val KEY_DEVICE_ID = "install_device_id"
         private const val KEY_APP_FOREGROUND = "app_foreground_active"

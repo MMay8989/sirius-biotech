@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.BrandWordmark
 import ru.siriusbiotech.app.design.MssElevation
@@ -59,7 +60,7 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .statusBarsPadding(),
     ) {
         Box(

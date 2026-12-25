@@ -30,7 +30,7 @@ import ru.siriusbiotech.app.AppFontFamily
  * Exact MSS button, card, and control corner shape
  * (`ShapeAppearance.Eventicious.Button`, Compose `MaterialTheme.shapes.medium`, `q.G` card).
  */
-val SiriusShape: RoundedCornerShape = RoundedCornerShape(12.dp)
+val SiriusShape: RoundedCornerShape = RoundedCornerShape(10.dp)
 
 /**
  * Exact MSS corner radii extracted directly from `res/drawable/`, `res/values/styles.xml`,
@@ -107,142 +107,75 @@ object MssElevation {
  * Exact MSS light palette aligned 1:1 to decompiled `res/values/colors.xml` (`ev_sys_*`),
  * Compose `ob/a.java` + `ob/c.java`, and runtime MSS navy CTA branding.
  */
-private val MssLightColorTokens = SiriusColorTokens(
-    canvas = Color(0xFFF2F3F5),            // ev_sys_surfaceContainerHighest
-    surface = Color(0xFFFFFFFF),           // ev_sys_surface / ev_sys_surfaceContainerLowest
-    surfaceElevated = Color(0xFFF4F5F7),   // ev_sys_surfaceContainerHigh
-    surfaceMuted = Color(0xFFF6F7F8),      // ev_sys_surfaceContainer
-    card = Color(0xFFFFFFFF),              // ev_sys_surfaceContainerLowest
-    cardHover = Color(0xFFFBFBFC),         // ev_sys_surfaceContainerLow
-    border = Color(0xFFE9EBEF),            // ev_sys_outlineVariant / ev_sys_surfaceVariant
-    borderStrong = Color(0xFFB1BAC6),      // ev_sys_outline
-    divider = Color(0xFFE9EBEF),           // ev_sys_outlineVariant (MaterialDivider)
-    ink = Color(0xFF2A333D),               // ev_sys_onSurface (@color/dark)
-    inkSecondary = Color(0xCC2A333D),      // on_surface_80.xml
-    muted = Color(0xFF8F9DAD),             // ev_sys_onSurfaceVariant / ev_sys_secondary (@color/blue_grey)
-    placeholder = Color(0xFF94999E),       // ev_sys_onSecondaryContainer
-    primary = Color(0xFF356AFF),           // ev_sys_primary (@color/lightish_blue)
-    primaryDark = Color(0xFF252650),       // MSS runtime event navy CTA
-    primaryDeep = Color(0xFF00164F),       // Compose ob/c.java onPrimaryContainer
-    primarySoft = Color(0xFFEBF1FC),       // MSS avatar & soft tint placeholder (#EBF1FC)
-    primarySoftStrong = Color(0xFFE9EEF5), // ev_sys_primaryContainer
-    onPrimary = Color(0xFFFFFFFF),         // ev_sys_onPrimary
-    onPrimarySoft = Color(0xFF2A333D),     // ev_sys_onPrimaryContainer
-    ctaBg = Color(0xFF252650),             // MSS navy CTA
-    ctaText = Color(0xFFFFFFFF),           // ev_sys_onPrimary
-    accentPurple = Color(0xFF511BDF),      // @color/purple
-    accentPurpleSoft = Color(0xFFEDE7FC),
-    onAccentPurple = Color(0xFFFFFFFF),
-    onAccentPurpleSoft = Color(0xFF511BDF),
-    success = Color(0xFF0FC42E),           // ev_sys_tertiary (@color/green)
-    successSoft = Color(0xFFE7F9EA),       // ev_sys_tertiaryContainer
-    onSuccess = Color(0xFFFFFFFF),         // ev_sys_onTertiary
-    onSuccessSoft = Color(0xFF0FC42E),     // ev_sys_onTertiaryContainer
-    warning = Color(0xFFFFD900),           // @color/sunflower_yellow
-    warningSoft = Color(0xFFFFF8D6),
-    onWarning = Color(0xFF2A333D),
-    onWarningSoft = Color(0xFF9A6B00),
-    danger = Color(0xFFFB1616),            // ev_sys_error (@color/red)
-    dangerSoft = Color(0xFFFFDEE2),        // ev_sys_errorContainer
-    onDanger = Color(0xFFFFFFFF),          // ev_sys_onError
-    onDangerSoft = Color(0xFFFF223D),      // ev_sys_onErrorContainer
-    info = Color(0xFF0F94F3),              // @color/azure
-    infoSoft = Color(0xFFE9EEF5),          // ev_sys_primaryContainer
-    onInfoSoft = Color(0xFF356AFF),        // ev_sys_primary
-    navBarBg = Color(0xFFFFFFFF),          // ev_sys_surface
-    navBarBorder = Color(0xFFE9EBEF),      // ev_sys_outlineVariant
-    navActiveIndicator = Color(0xFFEBF1FC),
-    navActiveIcon = Color(0xFF356AFF),     // ev_sys_primary
-    navInactiveIcon = Color(0xFF8F9DAD),   // ev_sys_onSurfaceVariant
-    inputBg = Color(0xFFF4F5F7),           // ev_sys_surfaceContainerHigh (Compose n1.b)
-    inputBorder = Color(0xFFE9EBEF),       // ev_sys_outlineVariant
-    inputFocusBorder = Color(0xFF356AFF),  // ev_sys_primary
-    chipBg = Color(0xFFEDEFF2),            // ev_sys_surfaceDim
-    chipBorder = Color(0xFFE9EBEF),        // ev_sys_outlineVariant
-    chipText = Color(0xFF2A333D),          // ev_sys_onSurface
-    chipSelectedBg = Color(0xFF356AFF),    // ev_sys_primary
-    chipSelectedText = Color(0xFFFFFFFF),  // ev_sys_onPrimary
-    chatBubbleMineBg = Color(0xFF356AFF),  // ThemeOverlay.Eventicious.Chat.Message.Outgoing
+private val OurLightTokens = GeneratedTokens.LightColorTokens.copy(
+    canvas = Color(0xFFFBFCFC),
+    surface = Color(0xFFFFFFFF),
+    surfaceElevated = Color(0xFFEEF2F2),
+    surfaceMuted = Color(0xFFF8FAFA),
+    card = Color(0xFFFFFFFF),
+    cardHover = Color(0xFFF7FBFB),
+    border = Color(0xFFCFD8D9),
+    borderStrong = Color(0xFFB8C4C5),
+    divider = Color(0xFFCFD8D9),
+    ink = Color(0xFF1F2A2C),
+    inkSecondary = Color(0xFF2A3A3D),
+    muted = Color(0xFF748184),
+    placeholder = Color(0xFF9AA6A8),
+    primary = Color(0xFF009DA1),
+    primaryDark = Color(0xFF007377),
+    primaryDeep = Color(0xFF005E62),
+    primarySoft = Color(0xFFE7F6F6),
+    primarySoftStrong = Color(0xFFCFEDEE),
+    onPrimary = Color(0xFFFFFFFF),
+    onPrimarySoft = Color(0xFF005E62),
+    ctaBg = Color(0xFF2A3A3D),
+    ctaText = Color(0xFFFFFFFF),
+    success = Color(0xFF4CBF64),
+    successSoft = Color(0xFFE5EFEA),
+    onSuccess = Color(0xFFFFFFFF),
+    onSuccessSoft = Color(0xFF3F6651),
+    warning = Color(0xFF8A6A2F),
+    warningSoft = Color(0xFFF4EDDE),
+    onWarning = Color(0xFFFFFFFF),
+    onWarningSoft = Color(0xFF8A6A2F),
+    danger = Color(0xFF8B4343),
+    dangerSoft = Color(0xFFF1E3E3),
+    onDanger = Color(0xFFFFFFFF),
+    onDangerSoft = Color(0xFF8B4343),
+    info = Color(0xFF007D9D),
+    infoSoft = Color(0xFFE7F6F6),
+    onInfoSoft = Color(0xFF007377),
+    navBarBg = Color(0xFFFFFFFF),
+    navBarBorder = Color(0xFFCFD8D9),
+    navActiveIndicator = Color(0xFFDFE8E9),
+    navActiveIcon = Color(0xFF1F2A2C),
+    navInactiveIcon = Color(0xFF748184),
+    inputBg = Color(0xFFFFFFFF),
+    inputBorder = Color(0xFFCFD8D9),
+    inputFocusBorder = Color(0xFF009DA1),
+    chipBg = Color(0xFFFFFFFF),
+    chipBorder = Color(0xFFCFD8D9),
+    chipText = Color(0xFF748184),
+    chipSelectedBg = Color(0xFF2A3A3D),
+    chipSelectedText = Color(0xFFFFFFFF),
+    chatBubbleMineBg = Color(0xFF007377),
     chatBubbleMineText = Color(0xFFFFFFFF),
-    chatBubblePeerBg = Color(0xFFE9EEF5),  // ThemeOverlay.Eventicious.Chat.Message.Incoming
-    chatBubblePeerText = Color(0xFF2A333D),
+    chatBubblePeerBg = Color(0xFFFFFFFF),
+    chatBubblePeerText = Color(0xFF1F2A2C),
     qrQuietZoneBg = Color(0xFFFFFFFF),
-    qrInk = Color(0xFF2A333D),
-    heroGradientStart = Color(0xFF252650),
-    heroGradientMid = Color(0xFF356AFF),
-    heroGradientEnd = Color(0xFF65709A),   // @color/splash_background_color
-    scrim = Color(0x52000000),             // mtrl_scrim_color (32% black)
+    qrInk = Color(0xFF1F2A2C),
+    heroGradientStart = Color(0xFF007D9D),
+    heroGradientMid = Color(0xFF00A39E),
+    heroGradientEnd = Color(0xFF00AF92),
+    scrim = Color(0x2E0F1F21),
 )
+
+private val MssLightColorTokens = OurLightTokens
 
 /**
  * Harmonized MSS dark palette preserving MSS contrast ratios and brand hue roles.
  */
-private val MssDarkColorTokens = SiriusColorTokens(
-    canvas = Color(0xFF10131C),
-    surface = Color(0xFF181C28),
-    surfaceElevated = Color(0xFF222738),
-    surfaceMuted = Color(0xFF141824),
-    card = Color(0xFF181C28),
-    cardHover = Color(0xFF1E2333),
-    border = Color(0xFF2B3144),
-    borderStrong = Color(0xFF3F4863),
-    divider = Color(0xFF2B3144),
-    ink = Color(0xFFF1F4FA),
-    inkSecondary = Color(0xCCF1F4FA),
-    muted = Color(0xFF8F9DAD),
-    placeholder = Color(0xFF6D7A8E),
-    primary = Color(0xFF6B93FF),
-    primaryDark = Color(0xFF4F6BFF),
-    primaryDeep = Color(0xFFB6C4FF),
-    primarySoft = Color(0xFF232C44),
-    primarySoftStrong = Color(0xFF2A3554),
-    onPrimary = Color(0xFFFFFFFF),
-    onPrimarySoft = Color(0xFFD6E2FF),
-    ctaBg = Color(0xFF356AFF),
-    ctaText = Color(0xFFFFFFFF),
-    accentPurple = Color(0xFF8C6BFF),
-    accentPurpleSoft = Color(0xFF261E45),
-    onAccentPurple = Color(0xFFFFFFFF),
-    onAccentPurpleSoft = Color(0xFFD8CCFF),
-    success = Color(0xFF22D35C),
-    successSoft = Color(0xFF143120),
-    onSuccess = Color(0xFF04220E),
-    onSuccessSoft = Color(0xFF6EE7A0),
-    warning = Color(0xFFFFD900),
-    warningSoft = Color(0xFF362B12),
-    onWarning = Color(0xFF1C1504),
-    onWarningSoft = Color(0xFFFDE68A),
-    danger = Color(0xFFFF4D4F),
-    dangerSoft = Color(0xFF3A1A22),
-    onDanger = Color(0xFFFFFFFF),
-    onDangerSoft = Color(0xFFFF8595),
-    info = Color(0xFF42AEFF),
-    infoSoft = Color(0xFF1A2940),
-    onInfoSoft = Color(0xFF93C5FD),
-    navBarBg = Color(0xFF181C28),
-    navBarBorder = Color(0xFF2B3144),
-    navActiveIndicator = Color(0xFF232C44),
-    navActiveIcon = Color(0xFF6B93FF),
-    navInactiveIcon = Color(0xFF8F9DAD),
-    inputBg = Color(0xFF222738),
-    inputBorder = Color(0xFF2B3144),
-    inputFocusBorder = Color(0xFF6B93FF),
-    chipBg = Color(0xFF222738),
-    chipBorder = Color(0xFF2B3144),
-    chipText = Color(0xFFF1F4FA),
-    chipSelectedBg = Color(0xFF356AFF),
-    chipSelectedText = Color(0xFFFFFFFF),
-    chatBubbleMineBg = Color(0xFF356AFF),
-    chatBubbleMineText = Color(0xFFFFFFFF),
-    chatBubblePeerBg = Color(0xFF222738),
-    chatBubblePeerText = Color(0xFFF1F4FA),
-    qrQuietZoneBg = Color(0xFFFFFFFF),
-    qrInk = Color(0xFF2A333D),
-    heroGradientStart = Color(0xFF191C3B),
-    heroGradientMid = Color(0xFF2B46A8),
-    heroGradientEnd = Color(0xFF47527A),
-    scrim = Color(0x99000000),
-)
+private val MssDarkColorTokens = GeneratedTokens.DarkColorTokens
 
 val LocalSiriusColors = staticCompositionLocalOf<SiriusColorTokens> {
     MssLightColorTokens
@@ -279,14 +212,14 @@ object SiriusColors {
     val SurfaceAlt: Color get() = activeTokens.surfaceElevated
     val Background: Color get() = activeTokens.canvas
     val Dark: Color get() = activeTokens.ctaBg
-    val Accent: Color get() = activeTokens.primary
-    val AccentSoft: Color get() = activeTokens.primarySoft
+    val Accent: Color get() = if (darkModeState) activeTokens.primary else Color(0xFF3E5C61)
+    val AccentSoft: Color get() = if (darkModeState) activeTokens.primarySoft else Color(0xFFDFE8E9)
     val Teal: Color get() = activeTokens.primary
     val TealDark: Color get() = activeTokens.primaryDark
     val TealDeep: Color get() = activeTokens.onPrimarySoft
     val TealTint: Color get() = activeTokens.primarySoft
     val TealTintStrong: Color get() = activeTokens.primarySoftStrong
-    val Blue: Color get() = activeTokens.info
+    val Blue: Color get() = activeTokens.heroGradientStart
     val Green: Color get() = activeTokens.success
     val Warn: Color get() = activeTokens.onWarningSoft
     val WarnBg: Color get() = activeTokens.warningSoft
@@ -313,10 +246,10 @@ object SiriusColors {
 
     // Exact MSS system token aliases (res/values/colors.xml & ob/c.java)
     val Primary: Color get() = activeTokens.primary
-    val PrimaryContainer: Color get() = if (darkModeState) Color(0xFF1F2A44) else Color(0xFFE9EEF5)
-    val SecondaryContainer: Color get() = if (darkModeState) Color(0xFF23283B) else Color(0xFFEEF0F3)
-    val OnSecondaryContainer: Color get() = if (darkModeState) Color(0xFF9AA3B5) else Color(0xFF94999E)
-    val SurfaceDim: Color get() = if (darkModeState) Color(0xFF1C2030) else Color(0xFFEDEFF2)
+    val PrimaryContainer: Color get() = if (darkModeState) Color(0xFF123B3E) else Color(0xFFE7F6F6)
+    val SecondaryContainer: Color get() = if (darkModeState) Color(0xFF173136) else Color(0xFFEEF2F2)
+    val OnSecondaryContainer: Color get() = if (darkModeState) Color(0xFFA9B8B9) else Color(0xFF748184)
+    val SurfaceDim: Color get() = if (darkModeState) Color(0xFF112227) else Color(0xFFEEF2F2)
     val SurfaceContainerLowest: Color get() = activeTokens.surface
     val SurfaceContainerLow: Color get() = activeTokens.cardHover
     val SurfaceContainer: Color get() = activeTokens.surfaceMuted
@@ -324,12 +257,12 @@ object SiriusColors {
     val SurfaceContainerHighest: Color get() = activeTokens.canvas
     val Outline: Color get() = activeTokens.borderStrong
     val OutlineVariant: Color get() = activeTokens.border
-    val AvatarPlaceholderBg: Color get() = if (darkModeState) Color(0xFF232C44) else Color(0xFFEBF1FC)
-    val AvatarPlaceholderInk: Color get() = if (darkModeState) Color(0xFFA5BDFF) else Color(0xFF252650)
+    val AvatarPlaceholderBg: Color get() = if (darkModeState) Color(0xFF1D3A3C) else Color(0xFFDFE8E9)
+    val AvatarPlaceholderInk: Color get() = if (darkModeState) Color(0xFF9DD6D8) else Color(0xFF3E5C61)
     val SunflowerYellow: Color = Color(0xFFFFD900)
     val Azure: Color = Color(0xFF0F94F3)
     val Purple: Color = Color(0xFF511BDF)
-    val SplashBackground: Color = Color(0xFF65709A)
+    val SplashBackground: Color get() = if (darkModeState) Color(0xFF0A4E52) else Color(0xFF007D9D)
     val ErrorContainer: Color get() = activeTokens.dangerSoft
     val OnErrorContainer: Color get() = activeTokens.onDangerSoft
     val TertiaryContainer: Color get() = activeTokens.successSoft
@@ -346,6 +279,17 @@ object SiriusColors {
     val Red: Color get() = Danger
     val RedTint: Color get() = DangerTint
     val White: Color = Color.White
+
+    // Theme-aware glass tint for the floating bottom tab bar.
+    val TabBarGlass: Color get() = if (darkModeState) Color(0xFF070C10) else Color.White
+
+    val HeaderGradientColors: List<Color>
+        get() = if (darkModeState) {
+            listOf(Color(0xFF00535A), Color(0xFF006C85))
+        } else {
+            listOf(Color(0xFF007377), Color(0xFF007D9D))
+        }
+    val HeaderGradient: Brush get() = Brush.linearGradient(HeaderGradientColors)
 
     val HeroGradient: Brush get() = activeTokens.heroGradient
     val HeroGradientColors: List<Color> get() = activeTokens.heroGradientColors

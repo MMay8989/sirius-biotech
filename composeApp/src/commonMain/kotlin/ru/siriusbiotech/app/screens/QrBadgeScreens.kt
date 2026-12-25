@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAvatar
 import ru.siriusbiotech.app.design.MssBottomSheet
@@ -281,7 +282,7 @@ fun QrBadgeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         // Exact MSS TopAppBar (g1.e): ← back + optional icon_edit_24 action
         MssTopBar(

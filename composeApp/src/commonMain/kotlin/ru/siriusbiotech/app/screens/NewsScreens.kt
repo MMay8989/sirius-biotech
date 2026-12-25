@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppNotification
 import ru.siriusbiotech.app.data.AppNotificationKind
@@ -280,7 +281,7 @@ fun NewsFeedScreen(state: AppState) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Exact MSS `feed.xml` toolbar (`icon_back_24` ← + `20sp/26sp Medium` title)
@@ -732,7 +733,7 @@ fun PostDetailScreen(state: AppState, postId: String) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Exact MSS `feed_theme.xml` toolbar (`icon_back_24` ← + `48dp` share action)
@@ -988,7 +989,7 @@ fun NotificationsScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         // Exact MSS TopBar with authentic ← Back button + borderless "Прочитать все" action
         MssTopBar(

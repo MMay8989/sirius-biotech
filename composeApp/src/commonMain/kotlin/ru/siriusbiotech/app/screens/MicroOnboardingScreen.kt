@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAnimatedProgressBar
 import ru.siriusbiotech.app.design.MssDivider
@@ -337,7 +338,7 @@ fun MicroOnboardingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         // Authentic MSS TopBar (56dp actionBarSize, icon_back_24, 20sp/26sp Medium, scroll shadow, clean «Пропустить»)
         MssTopBar(

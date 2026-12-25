@@ -21,6 +21,8 @@ import ru.siriusbiotech.app.currentMoscowClock
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.currentMoscowMillis
 import ru.siriusbiotech.app.parseMoscowDateTimeMillis
+import ru.siriusbiotech.app.design.UI_SCALE_DEFAULT
+import ru.siriusbiotech.app.design.normalizeUiScale
 
 enum class AppStage { Loading, Welcome, Login, Splash, Main }
 
@@ -69,6 +71,7 @@ sealed interface Route {
     data object Sessions : Route
     data object DeleteAccount : Route
     data object PasswordSetup : Route
+    data object UiScale : Route
     data object MicroOnboarding : Route
     data object Polls : Route
     data object Partners : Route
@@ -99,7 +102,6 @@ data class BookedPartnerSlot(
     val time: String,
     val topic: String,
 )
-
 /**
  * Stateful on-device RecSys facade wrapping the pure KMP vector/bandit/rerank
  * primitives from `LocalRecSysEngine.kt` for instant offline fallback and
@@ -526,6 +528,8 @@ class AppState(private val repo: AppRepository) {
         private set
     var serverUrl by mutableStateOf(repo.getBaseUrl())
         private set
+    var uiScale by mutableStateOf(normalizeUiScale(repo.getUiScale()))
+        private set
     var authScreen by mutableStateOf(AuthScreen.Login)
         private set
     var authCandidates by mutableStateOf<List<AuthCandidate>>(emptyList())
@@ -710,7 +714,7 @@ class AppState(private val repo: AppRepository) {
     // 2027 Unified MSS & RecSys Reactive State
     // ---------------------------------------------------------------------
 
-    private val _darkTheme = mutableStateOf(false)
+    private val _darkTheme = mutableStateOf(repo.getDarkTheme())
     val darkTheme: Boolean
         get() = _darkTheme.value
     private val _lang = mutableStateOf("ru")
@@ -2386,6 +2390,19 @@ class AppState(private val repo: AppRepository) {
     fun openSupport() { stack = stack + Route.Support }
     fun openNotificationSettings() { stack = stack + Route.NotificationSettings }
     fun openAboutApp() { stack = stack + Route.AboutApp }
+    fun openUiScale() { stack = stack + Route.UiScale }
+
+    fun updateUiScale(value: Float) {
+        val next = normalizeUiScale(value)
+        if (next == uiScale) return
+        uiScale = next
+        repo.saveUiScale(next)
+    }
+
+    fun resetUiScale() {
+        updateUiScale(UI_SCALE_DEFAULT)
+    }
+
     fun openSessions() {
         stack = stack + Route.Sessions
         loadSessions()
@@ -3710,11 +3727,13 @@ class AppState(private val repo: AppRepository) {
     // ---------------------------------------------------------------------
 
     fun setDarkTheme(enabled: Boolean) {
+        if (_darkTheme.value == enabled) return
         _darkTheme.value = enabled
+        repo.saveDarkTheme(enabled)
     }
 
     fun toggleDarkTheme() {
-        _darkTheme.value = !_darkTheme.value
+        setDarkTheme(!_darkTheme.value)
     }
 
     fun setLang(code: String) {
@@ -3828,7 +3847,7 @@ class AppState(private val repo: AppRepository) {
                     interestProfile = fetchedProfile
                 }
                 val server = repo.getRecommendedPeople(limit = 3)
-                val resolved = if (server.items.isNotEmpty() || server.abstained) {
+                val serverResolved = if (server.items.isNotEmpty()) {
                     localRecSys.applyLocalFilters(
                         serverResponse = server,
                         me = profile,
@@ -3838,6 +3857,11 @@ class AppState(private val repo: AppRepository) {
                         limit = 3,
                         nowMs = nowMs,
                     )
+                } else {
+                    null
+                }
+                val resolved = if (serverResolved != null && serverResolved.items.isNotEmpty()) {
+                    serverResolved
                 } else {
                     localRecSys.rankPeopleOffline(
                         me = profile,
@@ -3849,7 +3873,9 @@ class AppState(private val repo: AppRepository) {
                     )
                 }
                 recResponse = resolved
-                recommendedMatches = resolved.items
+                recommendedMatches = resolved.items.ifEmpty {
+                    fallbackRecommendationCards(profile, people, hiddenIds)
+                }
             } catch (_: Exception) {
                 val offline = localRecSys.rankPeopleOffline(
                     me = profile,
@@ -3860,10 +3886,48 @@ class AppState(private val repo: AppRepository) {
                     nowMs = nowMs,
                 )
                 recResponse = offline
-                recommendedMatches = offline.items
+                recommendedMatches = offline.items.ifEmpty {
+                    fallbackRecommendationCards(profile, people, hiddenIds)
+                }
             } finally {
                 recLoading = false
             }
+        }
+    }
+
+    private fun fallbackRecommendationCards(
+        me: UserProfile?,
+        candidates: List<Person>,
+        hiddenIds: Set<String>,
+    ): List<RecMatchCard> {
+        val blockedIds = blockedUsers.map { it.id }.toSet()
+        val available = candidates.filter {
+            it.id != me?.id && it.id !in hiddenIds && it.id !in blockedIds
+        }
+        if (available.isEmpty()) return emptyList()
+        val preferred = listOf("mark-levin", "maria-kim", "dmitry-volkov")
+        val curated = preferred.mapNotNull { id -> available.firstOrNull { it.id == id } }
+        val rest = available.filterNot { it.id in preferred }
+        return (curated + rest).take(3).map { person ->
+            val tags = person.interestList.take(4)
+            RecMatchCard(
+                personId = person.id,
+                name = person.name,
+                company = person.company,
+                position = person.position,
+                category = person.categoryLabel,
+                avatarUrl = person.avatarUrl,
+                person = person,
+                reasonCode = "profile_fallback",
+                reasonHeadline = "Подобрано по вашему профилю и интересам",
+                reasonBullets = if (tags.isNotEmpty()) {
+                    listOf("Общие интересы: " + tags.joinToString(", "))
+                } else {
+                    listOf("Профиль и направление подходят для знакомства на саммите")
+                },
+                matchedTags = tags,
+                scrutabilityTag = "Демо-подбор",
+            )
         }
     }
 

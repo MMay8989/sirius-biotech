@@ -1003,8 +1003,8 @@ _SSE_CLOSE = object()
 _sse_clients: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue, str, float]]] = {}
 _sse_counts: dict[str, int] = {}
 SSE_HEARTBEAT_SECONDS = float(os.getenv('SBS_SSE_HEARTBEAT', '15'))
-DEFAULT_FORUM_START = '2027-05-20'
-DEFAULT_FORUM_END = '2027-05-22'
+DEFAULT_FORUM_START = '2027-05-17'
+DEFAULT_FORUM_END = '2027-05-21'
 
 
 def _put_queue_nowait(q: asyncio.Queue, item):
@@ -1186,7 +1186,7 @@ def forum_closed(now: datetime | None = None) -> bool:
     try:
         _, end_str = forum_dates()
         end_date = date.fromisoformat(end_str)
-        # All 3 forum days (default May 20–22, 2027) remain open through 23:59:59.999999 MSK of the end date.
+        # All 3 forum days (default May 17–21, 2027) remain open through 23:59:59.999999 MSK of the end date.
         end_cutoff = datetime(end_date.year, end_date.month, end_date.day, 23, 59, 59, 999999, tzinfo=MSK)
         current_dt = (now or datetime.now(MSK)).astimezone(MSK)
         return current_dt > end_cutoff

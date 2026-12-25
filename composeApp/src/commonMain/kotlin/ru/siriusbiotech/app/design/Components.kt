@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -1722,27 +1725,34 @@ fun SiriusButton(
     loading: Boolean = false,
     kind: SiriusButtonKind = SiriusButtonKind.Primary,
     height: Dp = 52.dp,
+    onDark: Boolean = false,
 ) {
     val active = enabled && !loading
-    val container = when (kind) {
+    val container = if (onDark) {
+        if (active) Color.White else Color.White.copy(alpha = 0.52f)
+    } else when (kind) {
         SiriusButtonKind.Primary -> if (active) SiriusColors.Dark else SiriusColors.Ink.copy(alpha = 0.12f)
         SiriusButtonKind.Secondary -> if (active) SiriusColors.PrimaryContainer else SiriusColors.Ink.copy(alpha = 0.08f)
         SiriusButtonKind.Danger -> SiriusColors.ErrorContainer
         SiriusButtonKind.Ghost -> Color.Transparent
     }
-    val content = when (kind) {
+    val content = if (onDark) {
+        if (active) SiriusColors.TealDeep else SiriusColors.TealDeep.copy(alpha = 0.55f)
+    } else when (kind) {
         SiriusButtonKind.Primary -> if (active) Color.White else SiriusColors.Ink.copy(alpha = MssMotion.DisabledAlpha)
         SiriusButtonKind.Secondary -> if (active) SiriusColors.Accent else SiriusColors.Ink.copy(alpha = MssMotion.DisabledAlpha)
         SiriusButtonKind.Danger -> SiriusColors.OnErrorContainer
         SiriusButtonKind.Ghost -> SiriusColors.Accent
     }
-    val borderColor = when (kind) {
+    val borderColor = if (onDark) {
+        Color.Transparent
+    } else when (kind) {
         SiriusButtonKind.Primary -> Color.Transparent
         SiriusButtonKind.Secondary -> SiriusColors.OutlineVariant
         SiriusButtonKind.Danger -> SiriusColors.DangerLine.copy(alpha = 0.55f)
         SiriusButtonKind.Ghost -> Color.Transparent
     }
-    val shape = MssShapes.Control
+    val shape = if (onDark) SiriusShape else MssShapes.Control
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1783,15 +1793,26 @@ fun WireCheckbox(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onDark: Boolean = false,
 ) {
-    val shape = MssShapes.Checkbox
+    val shape = if (onDark) SiriusShape else MssShapes.Checkbox
     val fill by animateColorAsState(
-        targetValue = if (checked) SiriusColors.Accent else SiriusColors.Surface,
+        targetValue = when {
+            onDark && checked -> Color.White
+            onDark -> Color.White.copy(alpha = 0.14f)
+            checked -> SiriusColors.Accent
+            else -> SiriusColors.Surface
+        },
         animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
         label = "MssCheckboxFill",
     )
     val stroke by animateColorAsState(
-        targetValue = if (checked) SiriusColors.Accent else SiriusColors.Outline,
+        targetValue = when {
+            onDark && checked -> Color.White
+            onDark -> Color.White.copy(alpha = 0.72f)
+            checked -> SiriusColors.Accent
+            else -> SiriusColors.Outline
+        },
         animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
         label = "MssCheckboxStroke",
     )
@@ -1806,18 +1827,19 @@ fun WireCheckbox(
         contentAlignment = Alignment.Center,
     ) {
         if (checked) {
+            val tickColor = if (onDark) SiriusColors.TealDark else Color.White
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
                 drawLine(
-                    color = Color.White,
+                    color = tickColor,
                     start = Offset(w * 0.24f, h * 0.52f),
                     end = Offset(w * 0.43f, h * 0.71f),
                     strokeWidth = 1.9.dp.toPx(),
                     cap = StrokeCap.Round,
                 )
                 drawLine(
-                    color = Color.White,
+                    color = tickColor,
                     start = Offset(w * 0.43f, h * 0.71f),
                     end = Offset(w * 0.77f, h * 0.30f),
                     strokeWidth = 1.9.dp.toPx(),
@@ -1839,12 +1861,13 @@ fun SiriusTextField(
     isPassword: Boolean = false,
     singleLine: Boolean = true,
     enabled: Boolean = true,
+    onDark: Boolean = false,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         val interactionSource = remember { MutableInteractionSource() }
         val focused by interactionSource.collectIsFocusedAsState()
         val labelColor by animateColorAsState(
-            targetValue = if (focused) SiriusColors.Accent else SiriusColors.Muted,
+            targetValue = if (onDark) Color.White.copy(alpha = 0.92f) else if (focused) SiriusColors.Accent else SiriusColors.Muted,
             animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
             label = "MssInputLabelColor",
         )
@@ -1860,10 +1883,12 @@ fun SiriusTextField(
             )
         }
         var passwordVisible by remember { mutableStateOf(false) }
-        val shape = MssShapes.Input
+        val shape = if (onDark) SiriusShape else MssShapes.Input
         val hidden = isPassword && !passwordVisible
         val containerColor by animateColorAsState(
-            targetValue = when {
+            targetValue = if (onDark) {
+                if (enabled) Color.White else Color.White.copy(alpha = 0.86f)
+            } else when {
                 !enabled -> SiriusColors.SurfaceContainerHigh.copy(alpha = 0.65f)
                 focused -> SiriusColors.Surface
                 else -> SiriusColors.SurfaceContainerHigh
@@ -1872,7 +1897,7 @@ fun SiriusTextField(
             label = "MssInputContainerBg",
         )
         val borderColor by animateColorAsState(
-            targetValue = if (focused) SiriusColors.Accent else Color.Transparent,
+            targetValue = if (onDark) Color.Transparent else if (focused) SiriusColors.Accent else Color.Transparent,
             animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
             label = "MssInputBorderColor",
         )
@@ -1925,7 +1950,7 @@ fun SiriusTextField(
                                 text = placeholder,
                                 size = 16.sp,
                                 lineHeight = 20.sp,
-                                color = SiriusColors.Muted.copy(alpha = 0.7f),
+                                color = if (onDark) SiriusColors.Muted else SiriusColors.Muted.copy(alpha = 0.7f),
                                 letterSpacing = 0.sp,
                                 maxLines = 1,
                                 softWrap = false,
@@ -2073,7 +2098,7 @@ fun AppCard(
         .clip(shape)
         .background(background)
     if (borderColor != Color.Transparent) {
-        base = base.border(1.dp, borderColor, shape)
+        base = base.border(1.5.dp, borderColor, shape)
     }
     if (onClick != null) {
         base = base
@@ -2336,6 +2361,7 @@ fun Tag(
     background: Color = SiriusColors.SecondaryContainer,
     color: Color = SiriusColors.OnSecondaryContainer,
     modifier: Modifier = Modifier,
+    fontSize: TextUnit = 12.sp,
 ) {
     Box(
         modifier = modifier
@@ -2345,11 +2371,11 @@ fun Tag(
     ) {
         WireText(
             text = text,
-            size = 12.sp,
-            lineHeight = 16.sp,
-            weight = FontWeight.Medium,
+            size = fontSize,
+            lineHeight = (fontSize.value * 1.33f).sp,
+            weight = FontWeight.SemiBold,
             color = color,
-            letterSpacing = 0.sp,
+            letterSpacing = 0.2.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2454,101 +2480,100 @@ fun BrandWordmark(
     light: Boolean = false,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    underlined: Boolean = light,
 ) {
-    val size = if (compact) 15.5.sp else 18.sp
+    val size = if (compact) 17.sp else 21.sp
+    val spacing = if (compact) (-0.42).sp else (-0.46).sp
+    val yearColor = if (light) Color.White.copy(alpha = 0.9f) else SiriusColors.Muted
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        WireText(
-            "Сириус",
-            size = size,
-            lineHeight = (size.value * 1.15f).sp,
-            weight = FontWeight.Bold,
-            color = if (light) Color.White else SiriusColors.Ink,
-            letterSpacing = 0.sp,
-            softWrap = false,
-        )
-        WireText(
-            ".",
-            size = size,
-            lineHeight = (size.value * 1.15f).sp,
-            weight = FontWeight.Bold,
-            color = if (light) Color.White.copy(alpha = 0.85f) else SiriusColors.Accent,
-            letterSpacing = 0.sp,
-            softWrap = false,
-        )
-        WireText(
-            "БИОТЕХ",
-            size = size,
-            lineHeight = (size.value * 1.15f).sp,
-            weight = FontWeight.Bold,
-            color = if (light) Color.White else SiriusColors.Ink,
-            letterSpacing = 0.sp,
-            softWrap = false,
-        )
+        WireText("Сириус", size = size, lineHeight = (size.value * 1.1f).sp, weight = FontWeight.Bold, color = if (light) Color.White else SiriusColors.Ink, letterSpacing = spacing, softWrap = false)
+        WireText(".", size = size, lineHeight = (size.value * 1.1f).sp, weight = FontWeight.Bold, color = if (light) Color.White.copy(alpha = 0.85f) else SiriusColors.Teal, letterSpacing = spacing, softWrap = false)
+        WireText("БИОТЕХ", size = size, lineHeight = (size.value * 1.1f).sp, weight = FontWeight.Bold, color = if (light) Color.White else SiriusColors.Ink, letterSpacing = spacing, softWrap = false)
         Spacer(Modifier.width(3.dp))
         WireText(
             "2027",
             size = size,
-            lineHeight = (size.value * 1.15f).sp,
+            lineHeight = (size.value * 1.1f).sp,
             weight = FontWeight.Light,
-            color = if (light) Color.White.copy(alpha = 0.78f) else SiriusColors.Muted,
+            color = yearColor,
             letterSpacing = 0.sp,
             softWrap = false,
+            modifier = if (underlined) {
+                Modifier.yearUnderline(
+                    color = if (light) Color.White.copy(alpha = 0.94f) else SiriusColors.Teal,
+                    lineYFraction = 0.842f,
+                )
+            } else {
+                Modifier
+            },
         )
     }
 }
 
 @Composable
 fun SharedHeader(state: AppState) {
-    Column(modifier = Modifier.fillMaxWidth().background(SiriusColors.Background)) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
-            val compact = maxWidth < 340.dp
+    val foreground = Color.White
+    val headerBase = SiriusColors.HeaderGradientColors.first()
+    Column(modifier = Modifier.fillMaxWidth().background(headerBase)) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .brandGradientMesh(
+                    colors = SiriusColors.HeaderGradientColors,
+                    meshAlpha = 0.065f,
+                    meshVariant = 2,
+                )
+                .statusBarsPadding(),
+        ) {
+            val compact = maxWidth < 300.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(AppSpacing.actionBarSize)
-                    .padding(horizontal = AppSpacing.viewMargin),
+                    .padding(start = 17.dp, end = 17.dp, top = 14.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BrandWordmark(compact = compact)
+                BrandWordmark(compact = compact, light = true, underlined = true)
                 Spacer(Modifier.weight(1f))
                 Box(contentAlignment = Alignment.TopEnd) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(SiriusColors.Surface)
-                            .border(1.dp, SiriusColors.OutlineVariant, CircleShape)
-                            .mssMenuViewPress()
+                            .size(38.dp)
+                            .clip(SiriusShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.4f), SiriusShape)
                             .clickable { state.openNotifications() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = WireIcons.Bell,
                             contentDescription = "Уведомления",
-                            tint = SiriusColors.Ink,
-                            modifier = Modifier.size(19.dp),
+                            tint = foreground,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     val badgeCount = state.unreadNotificationsCount
                     if (badgeCount > 0) {
                         Box(
                             modifier = Modifier
-                                .offset(x = 4.dp, y = (-3).dp)
-                                .heightIn(min = 18.dp)
-                                .widthIn(min = 18.dp)
-                                .clip(CircleShape)
-                                .background(SiriusColors.Danger)
-                                .border(1.5.dp, SiriusColors.Background, CircleShape)
+                                .offset(x = 6.dp, y = (-5).dp)
+                                .heightIn(min = 19.dp)
+                                .widthIn(min = 19.dp)
+                                .clip(SiriusShape)
+                                .background(Color.White)
+                                .border(
+                                    1.5.dp,
+                                    if (SiriusColors.isDark) Color(0xFF0B1A1C) else Color(0xFF007D9D),
+                                    SiriusShape,
+                                )
                                 .padding(horizontal = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             WireText(
                                 text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-                                size = 10.sp,
+                                size = 10.5.sp,
                                 lineHeight = 12.sp,
-                                weight = FontWeight.Medium,
-                                color = Color.White,
-                                letterSpacing = 0.sp,
+                                weight = FontWeight.SemiBold,
+                                color = if (SiriusColors.isDark) Color(0xFF0F6D72) else Color(0xFF005E62),
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -2556,14 +2581,52 @@ fun SharedHeader(state: AppState) {
                     }
                 }
                 Spacer(Modifier.width(10.dp))
-                MssAvatar(
-                    name = state.profile?.name.orEmpty().ifBlank { state.initialsForCurrentUser() },
-                    avatarUrl = state.profile?.avatarUrl,
-                    size = 40.dp,
-                    onClick = { state.openProfile() },
-                )
+                val avatarUrl = state.profile?.avatarUrl.orEmpty()
+                if (avatarUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+                            .padding(2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RemotePhoto(
+                            url = avatarUrl,
+                            size = 40.dp,
+                            modifier = Modifier.clickable { state.openProfile() },
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(SiriusShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.4f), SiriusShape)
+                            .clickable { state.openProfile() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WireText(
+                            text = state.initialsForCurrentUser(),
+                            size = 13.sp,
+                            lineHeight = 15.sp,
+                            weight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            letterSpacing = (-0.2).sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color.White.copy(alpha = 0.16f)),
+        )
         if (state.isOffline) {
             OfflineBanner(lastSyncAt = state.lastSyncAt, onRetry = { state.refreshAll() })
         }
@@ -2576,67 +2639,141 @@ fun DetailTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     applyStatusBarsPadding: Boolean = true,
+    onDark: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    MssTopBar(
-        title = title,
-        onBack = onBack,
-        modifier = modifier,
-        applyStatusBarsPadding = applyStatusBarsPadding,
-        backgroundColor = SiriusColors.Background,
-        actions = trailing,
-    )
+    val foreground = if (onDark) Color.White else SiriusColors.Ink
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
+            .padding(start = 17.dp, end = 17.dp, top = 14.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(SiriusShape)
+                .background(if (onDark) Color.White.copy(alpha = 0.14f) else SiriusColors.Surface)
+                .border(1.5.dp, if (onDark) Color.White.copy(alpha = 0.38f) else SiriusColors.Line, SiriusShape)
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            WireText("←", size = 20.sp, lineHeight = 22.sp, color = foreground, softWrap = false)
+        }
+        Spacer(Modifier.width(10.dp))
+        WireText(
+            text = title,
+            size = 19.sp,
+            lineHeight = 23.sp,
+            weight = FontWeight.Bold,
+            color = foreground,
+            letterSpacing = (-0.38).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        trailing()
+    }
 }
 
 fun tabIcon(tab: MainTab): ImageVector = when (tab) {
     MainTab.Home -> WireIcons.Home
     MainTab.Schedule -> WireIcons.Calendar
-    MainTab.People -> WireIcons.User
-    MainTab.Chats -> WireIcons.Message
+    MainTab.People -> WireIcons.People
+    MainTab.Chats -> WireIcons.Chat
     MainTab.Map -> WireIcons.Map
+}
+
+val TabBarCapsuleHeight = 72.dp
+val TabBarCompactHeight = 68.dp
+val TabBarSideMargin = 18.dp
+val MainTabBarClearance = 92.dp
+
+/**
+ * Space that keeps the last scrollable content above the floating tab bar
+ * (capsule + its glass fade + system navigation inset).
+ */
+@Composable
+fun mainTabBottomClearance(extra: Dp = 0.dp): Dp {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return navBottom + MainTabBarClearance + extra
+}
+
+@Composable
+fun MainTabBottomSpacer(
+    extra: Dp = 12.dp,
+    modifier: Modifier = Modifier,
+) {
+    Spacer(modifier.fillMaxWidth().height(mainTabBottomClearance(extra)))
 }
 
 @Composable
 fun BottomTabBar(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(SiriusColors.NavBarBg)
-            .navigationBarsPadding(),
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val compact = maxWidth < 340.dp
-        Column {
-            MssDivider(color = SiriusColors.NavBarBorder)
+        val barShape = RoundedCornerShape(percent = 50)
+        val glass = SiriusColors.TabBarGlass
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color.Transparent,
+                            0.30f to glass.copy(alpha = 0.42f),
+                            0.62f to glass.copy(alpha = 0.80f),
+                            1f to glass.copy(alpha = 0.96f),
+                        ),
+                    ),
+                )
+                .navigationBarsPadding()
+                .padding(
+                    start = TabBarSideMargin,
+                    end = TabBarSideMargin,
+                    top = 18.dp,
+                    bottom = 8.dp,
+                ),
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) TabBarCompactHeight else TabBarCapsuleHeight)
+                    .shadow(
+                        elevation = 8.dp,
+                        shape = barShape,
+                        clip = false,
+                        ambientColor = Color(0x180F1F21),
+                        spotColor = Color(0x180F1F21),
+                    )
+                    .clip(barShape)
+                    .background(SiriusColors.Surface.copy(alpha = 0.90f))
+                    .border(1.5.dp, SiriusColors.Line.copy(alpha = 0.85f), barShape)
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MainTab.entries.forEach { tab ->
                     val active = tab == selected
-                    val color by animateColorAsState(
-                        targetValue = if (active) SiriusColors.Accent else SiriusColors.Muted,
-                        animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
-                        label = "BottomTabTint",
-                    )
+                    val color = if (active) SiriusColors.Ink else SiriusColors.Muted
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .mssMenuViewPress()
                             .clickable { onSelect(tab) }
-                            .padding(vertical = 5.dp),
+                            .padding(vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(44.dp)
-                                .height(26.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (active) SiriusColors.AvatarPlaceholderBg else Color.Transparent),
+                                .width(if (compact) 42.dp else 46.dp)
+                                .height(if (compact) 26.dp else 28.dp)
+                                .clip(barShape)
+                                .background(if (active) SiriusColors.AccentSoft else Color.Transparent),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -2649,11 +2786,10 @@ fun BottomTabBar(
                         Spacer(Modifier.height(3.dp))
                         WireText(
                             text = if (compact) tab.compactLabel else tab.label,
-                            size = 11.sp,
-                            lineHeight = 14.sp,
-                            weight = FontWeight.Medium,
+                            size = if (compact) 9.sp else 9.4.sp,
+                            lineHeight = 12.sp,
+                            weight = if (active) FontWeight.Bold else FontWeight.Medium,
                             color = color,
-                            letterSpacing = 0.sp,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -2664,57 +2800,77 @@ fun BottomTabBar(
     }
 }
 
-/**
- * Exact MSS Compose `SegmentedControl` (`g1.c` & `f0.java` case 14):
- * - Outer track: `surfaceDim` (`#EDEFF2`), `12dp` corners, `2dp` padding, `4dp` gap.
- * - Segment button: `10dp` corners, `10dp` padding, `14sp/20sp Medium`, `onSurface` selected / `onSurfaceVariant` unselected.
- */
 @Composable
 fun SegmentedTabs(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onDark: Boolean = false,
 ) {
-    val outer = MssShapes.Control
-    val inner = MssShapes.SegmentPill
+    val outer = SiriusShape
+    val inner = SiriusShape
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(outer)
-            .background(SiriusColors.SurfaceDim)
-            .padding(2.dp),
+            .background(
+                if (onDark) {
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.13f),
+                            Color.White.copy(alpha = 0.045f),
+                        ),
+                    )
+                } else {
+                    Brush.verticalGradient(listOf(SiriusColors.SoftBg, SiriusColors.SoftBg))
+                },
+            )
+            .border(
+                1.5.dp,
+                if (onDark) Color.White.copy(alpha = 0.24f) else SiriusColors.Line,
+                outer,
+            )
+            .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
-            val bgColor by animateColorAsState(
-                targetValue = if (selected) SiriusColors.Surface else Color.Transparent,
-                animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
-                label = "MssSegmentBg",
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (selected) SiriusColors.Ink else SiriusColors.Muted,
-                animationSpec = tween(MssMotion.ShortAnimMs, easing = MssMotion.Standard),
-                label = "MssSegmentText",
-            )
+            val segmentBackground = when {
+                selected && onDark -> Modifier.background(Color.White)
+                selected -> Modifier.background(SiriusColors.Surface)
+                else -> Modifier
+            }
+            val segmentBorder = if (selected) {
+                Modifier.border(
+                    1.5.dp,
+                    if (onDark) Color.White else SiriusColors.Line,
+                    inner,
+                )
+            } else {
+                Modifier
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(inner)
-                    .background(bgColor)
-                    .mssMenuViewPress()
+                    .then(segmentBackground)
+                    .then(segmentBorder)
                     .clickable { onSelect(index) }
-                    .padding(10.dp),
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 WireText(
                     text = label,
-                    size = 14.sp,
-                    lineHeight = 20.sp,
-                    weight = FontWeight.Medium,
-                    color = textColor,
-                    letterSpacing = 0.sp,
+                    size = 12.5.sp,
+                    lineHeight = 15.5.sp,
+                    weight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = when {
+                        onDark && selected -> SiriusColors.TealDark
+                        onDark -> Color.White.copy(alpha = 0.9f)
+                        selected -> SiriusColors.Ink
+                        else -> SiriusColors.Muted
+                    },
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -3092,15 +3248,16 @@ fun DashedAddButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onDark: Boolean = false,
 ) {
-    val shape = MssShapes.Control
+    val shape = if (onDark) SiriusShape else MssShapes.Control
     Box(
         modifier = modifier
             .clip(shape)
             .drawBehind {
                 val stroke = 1.dp.toPx()
                 drawRoundRect(
-                    color = SiriusColors.Outline,
+                    color = if (onDark) Color.White.copy(alpha = 0.6f) else SiriusColors.Outline,
                     topLeft = Offset(stroke / 2f, stroke / 2f),
                     size = Size(size.width - stroke, size.height - stroke),
                     cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
@@ -3120,7 +3277,7 @@ fun DashedAddButton(
             size = 13.sp,
             lineHeight = 16.sp,
             weight = FontWeight.Medium,
-            color = SiriusColors.Accent,
+            color = if (onDark) Color.White else SiriusColors.Accent,
             letterSpacing = 0.sp,
             maxLines = 1,
             softWrap = false,

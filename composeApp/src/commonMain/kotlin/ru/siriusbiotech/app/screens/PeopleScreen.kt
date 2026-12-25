@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.Meeting
@@ -129,7 +130,7 @@ fun PeopleScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         // Authentic MSS top bar: ONLY Back (←), title «Участники», and Search.
         // Tapping Search switches cleanly into search_input_view.xml (MssSearchField).
@@ -1924,7 +1925,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background),
+                .siriusBackground(),
         ) {
             MssTopBar(
                 title = if (ru) "Участник" else "Attendee",
@@ -1996,7 +1997,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Exact attendee_view.xml Toolbar: Back (←) + scroll-linked Name title + Favorite star

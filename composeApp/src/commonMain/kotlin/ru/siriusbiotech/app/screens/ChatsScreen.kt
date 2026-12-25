@@ -111,6 +111,7 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.PickedFile
 import ru.siriusbiotech.app.currentMoscowDate
@@ -270,7 +271,7 @@ fun ChatsScreen(state: AppState) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             MssTopBar(
@@ -1350,7 +1351,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {

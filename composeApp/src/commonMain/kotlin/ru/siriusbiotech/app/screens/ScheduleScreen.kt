@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.currentMoscowClock
 import ru.siriusbiotech.app.currentMoscowDate
@@ -300,7 +302,7 @@ fun ScheduleScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         if (searchMode) {
             // Exact MSS `search_schedule_view.xml` / `search_input_view.xml` bar
@@ -2286,7 +2288,7 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         // Exact `session_view.xml` Toolbar + `res/menu/session_details.xml`
         MssTopBar(
@@ -2537,6 +2539,7 @@ private fun SessionInfoTabContent(
     onSelectTagFilter: (String) -> Unit,
 ) {
     var descriptionExpanded by remember(session.id) { mutableStateOf(false) }
+    var expandedSpeaker by rememberSaveable(session.id) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -2611,14 +2614,27 @@ private fun SessionInfoTabContent(
         if (session.speakers.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
             session.speakers.forEach { speakerName ->
+                val cleanName = speakerName.trim()
                 val person = state.people.firstOrNull {
-                    it.name.equals(speakerName.trim(), ignoreCase = true) ||
-                        it.name.contains(speakerName.trim(), ignoreCase = true)
+                    it.name.equals(cleanName, ignoreCase = true) ||
+                        it.name.contains(cleanName, ignoreCase = true)
                 }
+                val otherSessions = state.sessions.filter { other ->
+                    other.id != session.id && other.speakers.any { name ->
+                        val candidate = name.trim()
+                        candidate.equals(cleanName, ignoreCase = true) ||
+                            candidate.equals(person?.name.orEmpty(), ignoreCase = true) ||
+                            (person != null && person.name.contains(candidate, ignoreCase = true))
+                    }
+                }.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
                 MssSessionInfoSpeakerRow(
                     person = person,
                     fallbackName = speakerName,
-                    onClick = { state.openSpeaker(speakerName, person?.id) },
+                    expanded = expandedSpeaker == cleanName,
+                    sessions = otherSessions,
+                    onOpenProfile = { person?.let { state.openPerson(it.id) } },
+                    onToggleExpanded = { expandedSpeaker = if (expandedSpeaker == cleanName) null else cleanName },
+                    onOpenSession = { otherId -> state.openSession(otherId) },
                 )
             }
         }
@@ -2797,14 +2813,17 @@ private fun MssRoundEventIcon(icon: ImageVector) {
 private fun MssSessionInfoSpeakerRow(
     person: Person?,
     fallbackName: String,
-    onClick: () -> Unit,
+    expanded: Boolean,
+    sessions: List<SessionItem>,
+    onOpenProfile: () -> Unit,
+    onToggleExpanded: () -> Unit,
+    onOpenSession: (String) -> Unit,
 ) {
     val displayName = person?.name ?: fallbackName
     val subtitle = person?.let {
         listOf(it.company, it.position).filter { s -> s.isNotBlank() }.joinToString(", ")
     }.orEmpty()
 
-    // Exact `attendee_item.xml`: 56dp avatar, 8dp gap, FIRST (regular) + LAST (bold), 13sp medium subtitle
     val formattedName = remember(displayName) {
         val parts = displayName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         buildAnnotatedString {
@@ -2818,52 +2837,141 @@ private fun MssSessionInfoSpeakerRow(
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .mssMenuViewPress()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MssAvatar(
-            name = displayName,
-            avatarUrl = person?.avatarUrl,
-            size = 56.dp,
-        )
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = formattedName,
-                fontFamily = AppFontFamily,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
-                letterSpacing = 0.sp,
-                color = SiriusColors.Ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotBlank()) {
-                WireText(
-                    text = subtitle,
-                    size = 13.sp,
-                    lineHeight = 17.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.Muted,
-                    letterSpacing = 0.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MssShapes.Control)
+                    .then(
+                        if (person != null) {
+                            Modifier.mssMenuViewPress().clickable(onClick = onOpenProfile)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MssAvatar(
+                    name = displayName,
+                    avatarUrl = person?.avatarUrl,
+                    size = 56.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = formattedName,
+                        fontFamily = AppFontFamily,
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        letterSpacing = 0.sp,
+                        color = SiriusColors.Ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotBlank()) {
+                        WireText(
+                            text = subtitle,
+                            size = 13.sp,
+                            lineHeight = 17.sp,
+                            weight = FontWeight.Medium,
+                            color = SiriusColors.Muted,
+                            letterSpacing = 0.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(MssShapes.Control)
+                    .mssMenuViewPress()
+                    .clickable(onClick = onToggleExpanded),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = WireIcons.ChevronDown,
+                    contentDescription = if (expanded) "Свернуть информацию о спикере" else "Развернуть информацию о спикере",
+                    tint = SiriusColors.TealDark,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .graphicsLayer { rotationZ = if (expanded) 0f else 180f },
                 )
             }
         }
-        Spacer(Modifier.width(8.dp))
-        Icon(
-            imageVector = WireIcons.ChevronRightSmall,
-            contentDescription = null,
-            tint = SiriusColors.Muted,
-            modifier = Modifier.size(16.dp),
-        )
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            ) {
+                MssDivider()
+                Spacer(Modifier.height(10.dp))
+                WireText(
+                    text = person?.bio?.takeIf { it.isNotBlank() }
+                        ?: "Информация о спикере появится позже.",
+                    size = 14.sp,
+                    lineHeight = 20.sp,
+                    color = SiriusColors.Ink,
+                )
+                if (sessions.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    WireText(
+                        text = "Сессии спикера",
+                        size = 14.sp,
+                        lineHeight = 18.sp,
+                        weight = FontWeight.SemiBold,
+                        color = SiriusColors.Ink,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    sessions.take(4).forEach { other ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MssShapes.Control)
+                                .mssMenuViewPress()
+                                .clickable { onOpenSession(other.id) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                WireText(
+                                    text = other.title,
+                                    size = 14.sp,
+                                    lineHeight = 18.sp,
+                                    weight = FontWeight.Medium,
+                                    color = SiriusColors.Ink,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                WireText(
+                                    text = listOf(other.date, other.startTime).joinToString(", "),
+                                    size = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = SiriusColors.Muted,
+                                    modifier = Modifier.padding(top = 1.dp),
+                                )
+                            }
+                            Icon(
+                                imageVector = WireIcons.ChevronRightSmall,
+                                contentDescription = null,
+                                tint = SiriusColors.Muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -42,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +70,10 @@ import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusTheme
+import ru.siriusbiotech.app.design.UI_SCALE_BASE
+import ru.siriusbiotech.app.design.BottomTabBar
+import ru.siriusbiotech.app.design.mainTabBottomClearance
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.mssFadeTransition
@@ -132,6 +139,7 @@ import ru.siriusbiotech.app.screens.SettingsScreen
 import ru.siriusbiotech.app.screens.SpeakerScreen
 import ru.siriusbiotech.app.screens.SplashScreen
 import ru.siriusbiotech.app.screens.SupportScreen
+import ru.siriusbiotech.app.screens.UiScaleScreen
 import ru.siriusbiotech.app.screens.WelcomeScreen
 import ru.siriusbiotech.app.screens.defaultSummitPolls
 
@@ -273,12 +281,29 @@ fun App(repository: AppRepository) {
         else -> RootStage.Main
     }
 
-    val useLightSystemBarIcons = rootStage == RootStage.Splash || state.darkTheme
+    val gradientAuth = rootStage == RootStage.Login && state.authScreen == AuthScreen.Login
+    val gradientAuthFlow = rootStage == RootStage.Login && (
+        state.authScreen == AuthScreen.Login || state.authScreen == AuthScreen.Onboarding
+    )
+    val passwordGradient = rootStage == RootStage.Main && state.currentRoute == Route.PasswordSetup
+    val coloredMainHeader = rootStage == RootStage.Main && state.currentRoute == null && state.tab == MainTab.Home
+    val useLightSystemBarIcons = when (rootStage) {
+        RootStage.Splash, RootStage.Welcome -> true
+        RootStage.Login -> gradientAuthFlow || state.darkTheme
+        RootStage.Main -> coloredMainHeader || passwordGradient || state.darkTheme
+        RootStage.Maintenance -> false
+    }
     PlatformSystemBars(useLightSystemBarIcons)
     PlatformBackHandler(enabled = !state.maintenance && state.canHandleBack()) {
         state.handleBack()
     }
 
+    val baseDensity = LocalDensity.current
+    val scaledDensity = Density(
+        density = baseDensity.density * UI_SCALE_BASE * state.uiScale,
+        fontScale = baseDensity.fontScale,
+    )
+    CompositionLocalProvider(LocalDensity provides scaledDensity) {
     SiriusTheme(darkTheme = state.darkTheme) {
         val rootBg = if (rootStage == RootStage.Splash) {
             SiriusColors.SplashBackground
@@ -289,7 +314,7 @@ fun App(repository: AppRepository) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(rootBg),
+                .then(if (rootStage == RootStage.Splash) Modifier.background(rootBg) else Modifier.siriusBackground()),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 val showArchiveBanner = state.forumClosed &&
@@ -343,7 +368,12 @@ fun App(repository: AppRepository) {
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 14.dp,
+                        bottom = if (rootStage == RootStage.Main && state.currentRoute == null) 104.dp else 14.dp,
+                    ),
             )
         }
 
@@ -407,6 +437,7 @@ fun App(repository: AppRepository) {
                 state.runRealtimeForeground()
             }
         }
+    }
     }
 }
 
@@ -678,14 +709,20 @@ private fun MainShell(state: AppState) {
         }
     }
 
+    val showTabBar = route == null && !showOnboardingOverlay
+    val tabBarBottomInset = if (showTabBar && state.tab != MainTab.Home) {
+        mainTabBottomClearance(extra = 0.dp)
+    } else {
+        0.dp
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         AnimatedContent(
             targetState = effectiveDestination,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(bottom = tabBarBottomInset),
             transitionSpec = { mainNavTransition(initialState, targetState) },
             label = "MssMainNavigation",
         ) { destination ->
@@ -699,6 +736,14 @@ private fun MainShell(state: AppState) {
                 is MainNavDestination.RoutePage -> RouteContent(state, destination.route)
                 is MainNavDestination.OnboardingOverlay -> MicroOnboardingRoute(state)
             }
+        }
+
+        if (showTabBar) {
+            BottomTabBar(
+                selected = state.tab,
+                onSelect = { state.selectTab(it) },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
 
         // Animated top in-app notification banner
@@ -802,6 +847,7 @@ private fun RouteContent(state: AppState, route: Route) {
         Route.Sessions -> SessionsScreen(state)
         Route.DeleteAccount -> DeleteAccountScreen(state)
         Route.PasswordSetup -> PasswordSetupScreen(state)
+        Route.UiScale -> UiScaleScreen(state)
         Route.Notifications -> NotificationsScreen(state)
         Route.MicroOnboarding -> MicroOnboardingRoute(state)
         Route.Polls -> PollsRoute(state)

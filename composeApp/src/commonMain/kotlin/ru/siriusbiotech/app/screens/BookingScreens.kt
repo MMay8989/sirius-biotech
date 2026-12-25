@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.BOOKING_TABLE_COUNT
@@ -1109,7 +1110,7 @@ fun MeetingsScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         MssTopBar(
             title = if (ru) "Встречи" else "Meetings",
@@ -2985,7 +2986,7 @@ fun BookingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background),
+                .siriusBackground(),
         ) {
             MssTopBar(
                 title = if (ru) "Детали встречи" else "Meeting details",
@@ -3073,7 +3074,7 @@ fun BookingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         MssTopBar(
             title = if (ru) "Детали встречи" else "Meeting details",
@@ -3454,7 +3455,7 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background),
+                .siriusBackground(),
         ) {
             MssTopBar(
                 title = if (ru) "Успешно отправлено" else "Sent",
@@ -3481,7 +3482,7 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         MssTopBar(
             title = if (ru) {
@@ -3588,7 +3589,7 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background),
+                .siriusBackground(),
         ) {
             MssTopBar(
                 title = if (ru) "Детали встречи" else "Meeting details",
@@ -3631,7 +3632,7 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         MssTopBar(
             title = if (ru) "Детали встречи" else "Meeting details",
@@ -3965,7 +3966,7 @@ fun CounterOfferScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SiriusColors.Background),
+                .siriusBackground(),
         ) {
             MssTopBar(
                 title = if (ru) "Другое время" else "Offer another time",
@@ -4066,7 +4067,7 @@ fun CounterOfferScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         MssTopBar(
             title = if (ru) "Детали встречи" else "Meeting details",
