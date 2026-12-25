@@ -109,7 +109,7 @@ def sign_qr_token(
 
 def verify_qr_token(token: str, *, now: int | None = None) -> dict:
     """Verify HMAC-SHA256 signature and 5-minute TTL of a compact sbsqr1 token."""
-    if not isinstance(token, str):
+    if not isinstance(token, str) or not token.isascii():
         raise HTTPException(status_code=400, detail="Malformed QR token")
     parts = token.strip().split(".")
     if len(parts) != 3:
@@ -118,7 +118,10 @@ def verify_qr_token(token: str, *, now: int | None = None) -> dict:
     if prefix != QR_TOKEN_PREFIX:
         raise HTTPException(status_code=400, detail="Unsupported QR token version")
 
-    signing_input = f"{prefix}.{payload_b64}".encode("ascii")
+    try:
+        signing_input = f"{prefix}.{payload_b64}".encode("ascii")
+    except UnicodeEncodeError:
+        raise HTTPException(status_code=400, detail="Malformed QR token")
     expected_sig_b64 = _b64url_encode(hmac.new(_qr_signing_key(), signing_input, hashlib.sha256).digest())
     if not hmac.compare_digest(expected_sig_b64, sig_b64):
         raise HTTPException(status_code=403, detail="Invalid QR token signature")
@@ -228,6 +231,33 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     )
 
 
+def _column_exists(conn: sqlite3.Connection, table_name: str, col_name: str) -> bool:
+    return col_name in {r["name"] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _onboarding_gate_enabled() -> bool:
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        fn = getattr(mod, "onboarding_gate_enabled", None) if mod is not None else None
+        if callable(fn):
+            return bool(fn())
+    raw = os.environ.get("SBS_REQUIRE_VERIFIED_ONBOARDING")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() not in ("0", "false", "no", "off")
+    if os.environ.get("SBS_TESTING", "0").strip() == "1":
+        return False
+    return True
+
+
+def _raise_onboarding_required(email_verified: bool, profile_completed: bool) -> None:
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        err_cls = getattr(mod, "OnboardingRequiredError", None) if mod is not None else None
+        if err_cls is not None:
+            raise err_cls(email_verified, profile_completed)
+    raise HTTPException(status_code=403, detail="onboarding_required")
+
+
 def get_current_user(request: Request) -> dict:
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Bearer "):
@@ -235,14 +265,43 @@ def get_current_user(request: Request) -> dict:
     token = auth[7:].strip()
     if not token:
         raise HTTPException(status_code=401, detail="Bearer token required")
+    now = time.time()
+    token_h = _digest(token)
+    idle_expired = False
     with _get_db() as conn:
-        row = conn.execute(
-            "SELECT p.* FROM tokens t JOIN people p ON p.id=t.person_id "
-            "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
-            (_digest(token), time.time()),
-        ).fetchone()
-    if not row or ("deleted" in row.keys() and row["deleted"]):
-        raise HTTPException(status_code=401, detail="Session expired or invalid")
+        has_idle = _column_exists(conn, "tokens", "last_activity_at")
+        if has_idle:
+            row = conn.execute(
+                "SELECT p.*, t.last_activity_at, t.last_seen AS token_last_seen, t.created AS token_created "
+                "FROM tokens t JOIN people p ON p.id=t.person_id "
+                "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
+                (token_h, now),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT p.* FROM tokens t JOIN people p ON p.id=t.person_id "
+                "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
+                (token_h, now),
+            ).fetchone()
+        if not row or ("deleted" in row.keys() and row["deleted"]):
+            raise HTTPException(status_code=401, detail="Session expired or invalid")
+        if has_idle and row["role"] in ("admin", "organizer", "viewer"):
+            idle_sec = float(os.environ.get("SBS_ADMIN_IDLE_SECONDS") or 1800)
+            last_act = row["last_activity_at"]
+            if last_act is None:
+                last_act = row["token_last_seen"] if row["token_last_seen"] is not None else (row["token_created"] or 0.0)
+            if last_act and (now - float(last_act)) > idle_sec:
+                conn.execute("DELETE FROM tokens WHERE hash=?", (token_h,))
+                idle_expired = True
+            else:
+                conn.execute("UPDATE tokens SET last_activity_at=?, last_seen=? WHERE hash=?", (now, now, token_h))
+        if not idle_expired and _onboarding_gate_enabled() and row["role"] not in ("admin", "organizer"):
+            keys = set(row.keys())
+            if "email_verified" in keys and "profile_completed" in keys:
+                if not row["email_verified"] or not row["profile_completed"]:
+                    _raise_onboarding_required(bool(row["email_verified"]), bool(row["profile_completed"]))
+    if idle_expired:
+        raise HTTPException(status_code=401, detail="Session expired due to inactivity")
     return _row_to_profile(row)
 
 
@@ -312,16 +371,21 @@ def scan_qr_badge(
             "avatar_url": target["avatar_url"],
         }
 
-        if data.context == "contact":
-            if scanner_id == target_id:
-                raise HTTPException(status_code=400, detail="Cannot scan your own QR badge for contact exchange")
-            if _table_exists(conn, "blocks"):
-                blocked = conn.execute(
+        def _is_blocked_pair() -> bool:
+            if not _table_exists(conn, "blocks"):
+                return False
+            return bool(
+                conn.execute(
                     "SELECT 1 FROM blocks WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?)",
                     (scanner_id, target_id, target_id, scanner_id),
                 ).fetchone()
-                if blocked:
-                    raise HTTPException(status_code=403, detail="Contact exchange unavailable for blocked user")
+            )
+
+        if data.context == "contact":
+            if scanner_id == target_id:
+                raise HTTPException(status_code=400, detail="Cannot scan your own QR badge for contact exchange")
+            if _is_blocked_pair():
+                raise HTTPException(status_code=403, detail="Contact exchange unavailable for blocked user")
 
             # Mutual contact exchange: record both directions atomically (idempotent on re-scan).
             for a_id, b_id in ((scanner_id, target_id), (target_id, scanner_id)):
@@ -344,6 +408,8 @@ def scan_qr_badge(
         if data.context == "booth":
             if scanner_id == target_id:
                 raise HTTPException(status_code=400, detail="Cannot scan your own QR badge")
+            if _is_blocked_pair():
+                raise HTTPException(status_code=403, detail="Contact exchange unavailable for blocked user")
             booth_id = (data.booth_id or "").strip()
             conn.execute(
                 "INSERT INTO qr_contact_exchanges("
@@ -365,17 +431,29 @@ def scan_qr_badge(
         meeting_id = (data.meeting_id or "").strip()
         if not meeting_id:
             raise HTTPException(status_code=400, detail="meeting_id is required for meeting_checkin")
+        if scanner_id == target_id:
+            raise HTTPException(status_code=400, detail="Cannot check in by scanning your own QR badge")
+        if _is_blocked_pair():
+            raise HTTPException(status_code=403, detail="Meeting check-in unavailable for blocked user")
 
         participants_to_check_in = [(target_id, scanner_id)]
         if _table_exists(conn, "meetings"):
+            # Reconcile stale pending/completed meetings before checking status when main.py schema is present.
+            if _column_exists(conn, "meetings", "created_at"):
+                for mod_name in ("main", "sbs_main"):
+                    mod = sys.modules.get(mod_name)
+                    reconcile_fn = getattr(mod, "reconcile_meeting_statuses", None) if mod is not None else None
+                    if callable(reconcile_fn):
+                        reconcile_fn(conn)
+                        break
             meeting_row = conn.execute(
                 "SELECT * FROM meetings WHERE id=?",
                 (meeting_id,),
             ).fetchone()
             if not meeting_row:
                 raise HTTPException(status_code=404, detail="Meeting not found")
-            if meeting_row["status"] in ("cancelled", "declined"):
-                raise HTTPException(status_code=409, detail="Meeting is closed")
+            if meeting_row["status"] != "accepted":
+                raise HTTPException(status_code=409, detail="Meeting must be accepted for check-in")
             meeting_members = {meeting_row["owner_id"], meeting_row["person_id"]}
             if target_id not in meeting_members:
                 raise HTTPException(status_code=403, detail="Badge holder is not a participant of this meeting")
@@ -429,14 +507,31 @@ def scan_qr_badge(
 def list_qr_contacts(user: dict = Depends(get_current_user)):
     with _get_db() as conn:
         _ensure_tables(conn)
-        rows = conn.execute(
-            "SELECT e.*, p.name, p.company, p.position, p.role, p.avatar_url "
-            "FROM qr_contact_exchanges e "
-            "JOIN people p ON p.id = e.target_id "
-            "WHERE e.scanner_id = ? AND p.active = 1 "
-            "ORDER BY e.updated_at DESC, e.id DESC",
-            (user["id"],),
-        ).fetchall()
+        has_deleted = _column_exists(conn, "people", "deleted")
+        has_blocks = _table_exists(conn, "blocks")
+        del_clause = " AND p.deleted = 0" if has_deleted else ""
+        if has_blocks:
+            rows = conn.execute(
+                "SELECT e.*, p.name, p.company, p.position, p.role, p.avatar_url "
+                "FROM qr_contact_exchanges e "
+                "JOIN people p ON p.id = e.target_id "
+                f"WHERE e.scanner_id = ? AND p.active = 1{del_clause} "
+                "AND NOT EXISTS ("
+                "  SELECT 1 FROM blocks b WHERE (b.blocker_id=? AND b.blocked_id=e.target_id) "
+                "  OR (b.blocker_id=e.target_id AND b.blocked_id=?)"
+                ") "
+                "ORDER BY e.updated_at DESC, e.id DESC",
+                (user["id"], user["id"], user["id"]),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT e.*, p.name, p.company, p.position, p.role, p.avatar_url "
+                "FROM qr_contact_exchanges e "
+                "JOIN people p ON p.id = e.target_id "
+                f"WHERE e.scanner_id = ? AND p.active = 1{del_clause} "
+                "ORDER BY e.updated_at DESC, e.id DESC",
+                (user["id"],),
+            ).fetchall()
     contacts = []
     for r in rows:
         contacts.append(

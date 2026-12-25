@@ -188,6 +188,206 @@ const POI_CATEGORIES = {
   shelter: 'Укрытие'
 };
 
+const TRACK_LABELS = {
+  biotech: 'Биотехнологии',
+  delivery: 'Системы доставки',
+  partners: 'Партнёринг и индустрия',
+  'small-molecules': 'Малые молекулы',
+  plenary: 'Пленарные заседания'
+};
+
+const VIEW_STATE_KEY = 'sbs_admin_view_v1';
+const VIEW_CONTROLS_SECTIONS = new Set(['sessions', 'people', 'posts', 'partners', 'exhibitors', 'polls']);
+
+const GROUP_BY_OPTIONS = {
+  sessions: [
+    ['date', 'По дням'],
+    ['room', 'По залам'],
+    ['track', 'По трекам'],
+    ['status', 'По статусу'],
+    ['none', 'Без группировки']
+  ],
+  people: [
+    ['none', 'Без группировки'],
+    ['role_access', 'По роли и допуску'],
+    ['company', 'По организации'],
+    ['directory', 'По видимости в каталоге']
+  ],
+  posts: [
+    ['chronology', 'Хронология (по дням)'],
+    ['status', 'По статусу'],
+    ['rubric', 'По рубрике'],
+    ['none', 'Без группировки']
+  ],
+  partners: [
+    ['category', 'По категории'],
+    ['booth', 'По стенду'],
+    ['status', 'По статусу'],
+    ['none', 'Без группировки']
+  ],
+  exhibitors: [
+    ['category', 'По категории'],
+    ['tier', 'По уровню'],
+    ['booth', 'По номеру стенда'],
+    ['none', 'Без группировки']
+  ],
+  polls: [
+    ['none', 'Без группировки'],
+    ['status', 'По статусу']
+  ]
+};
+
+const DEFAULT_GROUP_BY = {
+  sessions: 'date',
+  people: 'none',
+  posts: 'chronology',
+  partners: 'category',
+  exhibitors: 'category',
+  polls: 'none'
+};
+
+function createDefaultViewState() {
+  return {
+    viewMode: {sessions: 'list', people: 'list', posts: 'list', partners: 'list', exhibitors: 'list', polls: 'list'},
+    programDay: '',
+    groupBy: {...DEFAULT_GROUP_BY},
+    secondaryFilter: {sessions: '', people: '', posts: '', partners: '', exhibitors: '', polls: ''},
+    collapsedGroups: {}
+  };
+}
+
+function loadViewState() {
+  const base = createDefaultViewState();
+  try {
+    if (typeof localStorage === 'undefined') return base;
+    const raw = localStorage.getItem(VIEW_STATE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return base;
+    if (parsed.viewMode && typeof parsed.viewMode === 'object') {
+      Object.keys(base.viewMode).forEach(sec => {
+        if (parsed.viewMode[sec] === 'grid' || parsed.viewMode[sec] === 'list') {
+          base.viewMode[sec] = parsed.viewMode[sec];
+        }
+      });
+    } else if (parsed.viewMode === 'grid' || parsed.viewMode === 'list') {
+      Object.keys(base.viewMode).forEach(sec => { base.viewMode[sec] = parsed.viewMode; });
+    }
+    if (typeof parsed.programDay === 'string' && ['', '2027-05-20', '2027-05-21', '2027-05-22'].includes(parsed.programDay)) {
+      base.programDay = parsed.programDay;
+    }
+    if (parsed.groupBy && typeof parsed.groupBy === 'object') {
+      Object.keys(base.groupBy).forEach(sec => {
+        const opts = GROUP_BY_OPTIONS[sec] || [];
+        if (opts.some(([val]) => val === parsed.groupBy[sec])) {
+          base.groupBy[sec] = parsed.groupBy[sec];
+        }
+      });
+    }
+    if (parsed.secondaryFilter && typeof parsed.secondaryFilter === 'object') {
+      Object.keys(base.secondaryFilter).forEach(sec => {
+        if (typeof parsed.secondaryFilter[sec] === 'string') {
+          base.secondaryFilter[sec] = parsed.secondaryFilter[sec];
+        }
+      });
+    }
+    if (parsed.collapsedGroups && typeof parsed.collapsedGroups === 'object') {
+      base.collapsedGroups = {...parsed.collapsedGroups};
+    }
+  } catch {}
+  return base;
+}
+
+const viewState = loadViewState();
+
+function saveViewState() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(VIEW_STATE_KEY, JSON.stringify(viewState));
+    }
+  } catch {}
+}
+
+function getViewMode(section = kind) {
+  return viewState.viewMode[section] === 'grid' ? 'grid' : 'list';
+}
+
+function setViewMode(mode, section = kind) {
+  if (!VIEW_CONTROLS_SECTIONS.has(section)) return;
+  viewState.viewMode[section] = mode === 'grid' ? 'grid' : 'list';
+  saveViewState();
+}
+
+function getGroupBy(section = kind) {
+  const opts = GROUP_BY_OPTIONS[section];
+  if (!opts) return 'none';
+  const current = viewState.groupBy[section];
+  return opts.some(([val]) => val === current) ? current : (DEFAULT_GROUP_BY[section] || 'none');
+}
+
+function setGroupBy(value, section = kind) {
+  const opts = GROUP_BY_OPTIONS[section];
+  if (!opts || !opts.some(([val]) => val === value)) return;
+  viewState.groupBy[section] = value;
+  saveViewState();
+}
+
+function getSecondaryFilter(section = kind) {
+  return viewState.secondaryFilter[section] || '';
+}
+
+function setSecondaryFilter(value, section = kind) {
+  viewState.secondaryFilter[section] = String(value || '');
+  saveViewState();
+}
+
+function getProgramDay() {
+  return viewState.programDay || '';
+}
+
+function setProgramDay(day) {
+  viewState.programDay = ['', '2027-05-20', '2027-05-21', '2027-05-22'].includes(day) ? day : '';
+  saveViewState();
+}
+
+function adminAvatarUrl(url) {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/media/avatars/')) {
+    return '/admin/api/avatars/' + trimmed.slice('/media/avatars/'.length);
+  }
+  return trimmed;
+}
+
+function personInitials(name) {
+  const parts = String(name || '').trim().split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+/u, '')).filter(Boolean);
+  return parts.slice(0, 2).map(p => p[0].toUpperCase()).join('') || 'У';
+}
+
+function createAvatarNode(avatarUrl, fullName) {
+  const wrap = el('div', undefined, 'participant-avatar-wrap');
+  const fallback = el('span', personInitials(fullName), 'participant-initials');
+  const resolved = adminAvatarUrl(avatarUrl);
+  if (resolved) {
+    const img = el('img');
+    img.src = resolved;
+    img.alt = 'Фото: ' + (fullName || 'участник');
+    img.className = 'participant-photo';
+    img.loading = 'lazy';
+    img.addEventListener('error', () => {
+      img.remove();
+      if (!fallback.isConnected) wrap.append(fallback);
+    });
+    wrap.append(img);
+  } else {
+    wrap.append(fallback);
+  }
+  return wrap;
+}
+
+let pollPanelOpen = true;
+let pollFormController = null;
+
 const isViewer = () => profile?.role === 'viewer';
 const isAdminRole = () => profile?.role === 'admin';
 const feedback = () => ['questions', 'ratings'].includes(kind);
@@ -345,10 +545,15 @@ function hideSecret() {
 
 function syncPollFormState() {
   const panel = $('poll-create-panel');
-  if (!panel) return;
+  const toggleBtn = $('poll-toggle-create');
+  const closeBtn = $('poll-panel-close');
   const readonly = isViewer();
-  const hidden = kind !== 'polls' || readonly;
+  const isPolls = kind === 'polls';
+  if (toggleBtn) toggleBtn.hidden = !isPolls || readonly;
+  if (!panel) return;
+  const hidden = !isPolls || readonly || !pollPanelOpen;
   panel.hidden = hidden;
+  if (closeBtn) closeBtn.hidden = hidden;
   panel.querySelectorAll('input,textarea,select,button').forEach(control => {
     control.disabled = readonly;
   });
@@ -379,6 +584,8 @@ function signedOut() {
   componentData = null;
   auditItems = [];
   reportItems = [];
+  pollPanelOpen = true;
+  pollFormController?.resetToCreate();
   mapEditor.resetSession();
   csrf = '';
   profile = null;
@@ -388,9 +595,12 @@ function signedOut() {
   records = [];
   sessions = [];
   $('records').replaceChildren();
+  $('records').classList.remove('view-grid');
   $('editor').close();
   $('fields').replaceChildren();
   if ($('poll-create-panel')) $('poll-create-panel').hidden = true;
+  if ($('poll-toggle-create')) $('poll-toggle-create').hidden = true;
+  if ($('view-controls')) $('view-controls').hidden = true;
   if ($('exhibitor-filters')) $('exhibitor-filters').hidden = true;
   if ($('exhibitor-category')) $('exhibitor-category').value = '';
   if ($('audit-filters')) $('audit-filters').hidden = true;
@@ -512,7 +722,7 @@ async function api(path, method = 'GET', body, snapshot = false) {
   }
   if (data === null) throw new Error('Не удалось получить ответ. Попробуйте ещё раз.');
   if (usedCsrf !== csrf) throw new Error('Сессия изменилась.');
-  if (method !== 'GET' && path.startsWith('/admin/api/') && !path.endsWith('/code/view') && !path.endsWith('/participant-avatar')) {
+  if (method !== 'GET' && (path.startsWith('/admin/api/') || path.startsWith('/admin/polls-api')) && !path.endsWith('/code/view') && !path.endsWith('/participant-avatar')) {
     sectionCache.clear();
     latestRevision = null;
     cacheChannel?.postMessage({type: 'changed'});
@@ -729,12 +939,394 @@ function renderApiAuthPrompt(title, note) {
 }
 
 /* ==========================================================================
+   Multi-Axis Grouping, Sorting & View Controls Helpers
+   ========================================================================== */
+
+function formatRuDayHeading(isoDay) {
+  const clean = String(isoDay || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return 'Без даты';
+  const [y, m, d] = clean.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  if (Number.isNaN(dt.getTime())) return clean;
+  try {
+    return new Intl.DateTimeFormat('ru-RU', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      weekday: 'short',
+      timeZone: 'UTC'
+    }).format(dt);
+  } catch {
+    return clean;
+  }
+}
+
+function postTimestampMs(item) {
+  for (const fieldName of ['published_at', 'created_at', 'date']) {
+    const raw = String(item?.[fieldName] || '').trim();
+    if (!raw) continue;
+    const normalized = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw + 'T00:00:00Z' : raw.replace(' ', 'T');
+    const ts = Date.parse(normalized);
+    if (!Number.isNaN(ts)) return ts;
+  }
+  return 0;
+}
+
+function postDayKey(item) {
+  for (const fieldName of ['published_at', 'created_at', 'date']) {
+    const raw = String(item?.[fieldName] || '').trim();
+    const match = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+  }
+  return '';
+}
+
+function comparePostsDesc(a, b) {
+  const diff = postTimestampMs(b) - postTimestampMs(a);
+  if (diff !== 0) return diff;
+  const aRaw = String(a?.published_at || a?.created_at || a?.date || '');
+  const bRaw = String(b?.published_at || b?.created_at || b?.date || '');
+  const rawCmp = bRaw.localeCompare(aRaw);
+  if (rawCmp !== 0) return rawCmp;
+  return String(b?.id || '').localeCompare(String(a?.id || ''));
+}
+
+function compareSessionsAsc(a, b) {
+  const aDate = String(a?.date || '9999-99-99');
+  const bDate = String(b?.date || '9999-99-99');
+  if (aDate !== bDate) return aDate.localeCompare(bDate);
+  const aStart = String(a?.start_time || '99:99');
+  const bStart = String(b?.start_time || '99:99');
+  if (aStart !== bStart) return aStart.localeCompare(bStart);
+  const aEnd = String(a?.end_time || '99:99');
+  const bEnd = String(b?.end_time || '99:99');
+  if (aEnd !== bEnd) return aEnd.localeCompare(bEnd);
+  return String(a?.title || '').localeCompare(String(b?.title || ''), 'ru');
+}
+
+function sessionTrackLabel(item) {
+  const explicit = String(item?.track || item?.track_title || '').trim();
+  if (explicit) return explicit;
+  const tid = String(item?.track_id || '').trim().toLowerCase();
+  if (tid && TRACK_LABELS[tid]) return TRACK_LABELS[tid];
+  if (tid) return tid;
+  if (item?.kind === 'plenary') return TRACK_LABELS.plenary;
+  if (['registration', 'break', 'coffee', 'lunch', 'social', 'closing'].includes(item?.kind)) return 'Организационные слоты';
+  return 'Общая программа';
+}
+
+function postRubricLabel(item) {
+  const explicit = String(item?.rubric || item?.category || item?.tag || item?.room || '').trim();
+  if (explicit) return explicit;
+  if (item?.label === 'ARCHIVE2026') return 'Архив 2026';
+  const hay = [item?.title, item?.description].filter(Boolean).join(' ');
+  if (/программ|сесси|доклад|спикер|пленар/i.test(hay)) return 'Программа и спикеры';
+  if (/регистр|вход|площадк|карт|навигац|стенд/i.test(hay)) return 'Площадка и организация';
+  return 'Новости саммита';
+}
+
+function partnerCategoryLabel(item) {
+  const explicit = String(item?.category || '').trim();
+  if (explicit) return EXHIBITOR_CATEGORIES[explicit] || explicit;
+  if (item?.label === 'ARCHIVE2026' && item?.description && item.description.length <= 64 && !item.description.includes('\n')) {
+    return item.description.trim();
+  }
+  return 'Партнёры саммита';
+}
+
+function partnerBoothLabel(item) {
+  const rawBooth = item?.booth_number ?? item?.booth;
+  if (rawBooth !== undefined && rawBooth !== null && String(rawBooth).trim() !== '') {
+    return 'Стенд № ' + String(rawBooth).trim();
+  }
+  const room = String(item?.room || '').trim();
+  if (room) return room;
+  const hay = [item?.title, item?.description].filter(Boolean).join(' ');
+  const m = hay.match(/стенд\s*№?\s*(\d+[А-Яа-яA-Za-z-]*)/i);
+  if (m) return 'Стенд № ' + m[1];
+  return 'Без стенда';
+}
+
+function isSpeakerPerson(item) {
+  if (!item) return false;
+  if (item.role === 'speaker' || item.is_speaker) return true;
+  const hay = [item.position, item.bio, item.category].filter(Boolean).join(' ');
+  return /спикер|докладчик|модератор|лектор|speaker|keynote/i.test(hay);
+}
+
+function getSecondaryFilterConfig(section, sourceItems = []) {
+  if (section === 'sessions') {
+    const rooms = [...new Set(sourceItems.map(item => String(item?.room || '').trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'ru'));
+    const hasEmptyRoom = sourceItems.some(item => !String(item?.room || '').trim());
+    const options = [['', 'Все залы'], ...rooms.map(r => [r, r])];
+    if (hasEmptyRoom && rooms.length > 0) options.push(['__none__', 'Без зала']);
+    return {label: 'Зал', options};
+  }
+  if (section === 'people') {
+    return {
+      label: 'Фильтр',
+      options: [
+        ['', 'Все'],
+        ['in_directory', 'В каталоге'],
+        ['hidden_directory', 'Скрыты до входа'],
+        ['active', 'Доступ открыт'],
+        ['inactive', 'Доступ закрыт'],
+        ['speakers', 'Спикеры'],
+        ['organizers', 'Организаторы']
+      ]
+    };
+  }
+  if (section === 'posts') {
+    return {
+      label: 'Статус',
+      options: [
+        ['', 'Все статусы'],
+        ['PUBLISHED', 'Опубликовано'],
+        ['DRAFT', 'Черновик'],
+        ['ARCHIVE2026', 'Архив 2026']
+      ]
+    };
+  }
+  if (section === 'partners') {
+    return {
+      label: 'Статус',
+      options: [
+        ['', 'Все статусы'],
+        ['PUBLISHED', 'Опубликовано'],
+        ['DRAFT', 'Черновик']
+      ]
+    };
+  }
+  if (section === 'exhibitors') {
+    return {
+      label: 'Уровень',
+      options: [
+        ['', 'Все уровни'],
+        ['platinum', 'Platinum'],
+        ['gold', 'Gold'],
+        ['silver', 'Silver'],
+        ['standard', 'Standard'],
+        ['media', 'Media']
+      ]
+    };
+  }
+  if (section === 'polls') {
+    return {
+      label: 'Статус',
+      options: [
+        ['', 'Все статусы'],
+        ['active', 'Активные'],
+        ['closed', 'Закрытые']
+      ]
+    };
+  }
+  return null;
+}
+
+function syncViewControls(sourceItems = null) {
+  const bar = $('view-controls');
+  const recordsEl = $('records');
+  const active = VIEW_CONTROLS_SECTIONS.has(kind);
+  if (bar) bar.hidden = !active;
+  if (!active) {
+    if (recordsEl) recordsEl.classList.remove('view-grid');
+    return;
+  }
+
+  const dayTabs = $('program-day-tabs');
+  if (dayTabs) {
+    dayTabs.hidden = kind !== 'sessions';
+    const currentDay = getProgramDay();
+    dayTabs.querySelectorAll('[data-day]').forEach(btn => {
+      const sel = (btn.dataset.day || '') === currentDay;
+      btn.classList.toggle('selected', sel);
+      btn.setAttribute('aria-selected', String(sel));
+    });
+  }
+
+  const groupSelect = $('group-by-select');
+  if (groupSelect) {
+    const opts = GROUP_BY_OPTIONS[kind] || [['none', 'Без группировки']];
+    const currentGroup = getGroupBy(kind);
+    const sig = opts.map(([v, t]) => v + ':' + t).join('|');
+    if (groupSelect.dataset.optionsSig !== sig) {
+      groupSelect.replaceChildren(...opts.map(([val, text]) => new Option(text, val)));
+      groupSelect.dataset.optionsSig = sig;
+    }
+    groupSelect.value = currentGroup;
+  }
+
+  const secWrap = $('secondary-filter-wrap');
+  const secLabel = $('secondary-filter-label');
+  const secSelect = $('secondary-filter-select');
+  if (secWrap && secSelect) {
+    const items = Array.isArray(sourceItems)
+      ? sourceItems
+      : kind === 'exhibitors'
+        ? exhibitorItems
+        : kind === 'polls'
+          ? pollItems
+          : records;
+    const cfg = getSecondaryFilterConfig(kind, items);
+    if (!cfg) {
+      secWrap.hidden = true;
+    } else {
+      secWrap.hidden = false;
+      if (secLabel) secLabel.textContent = cfg.label;
+      let currentSec = getSecondaryFilter(kind);
+      const opts = [...cfg.options];
+      if (currentSec && !opts.some(([v]) => v === currentSec)) {
+        if (kind === 'sessions' && items.length === 0) {
+          opts.push([currentSec, currentSec === '__none__' ? 'Без зала' : currentSec]);
+        } else {
+          currentSec = '';
+          setSecondaryFilter('', kind);
+        }
+      }
+      const sig = kind + '|' + opts.map(([v, t]) => v + ':' + t).join('|');
+      if (secSelect.dataset.optionsSig !== sig) {
+        secSelect.replaceChildren(...opts.map(([val, text]) => new Option(text, val)));
+        secSelect.dataset.optionsSig = sig;
+      }
+      secSelect.value = currentSec;
+    }
+  }
+
+  const viewMode = getViewMode(kind);
+  const toggleWrap = $('view-mode-toggle');
+  if (toggleWrap) {
+    toggleWrap.querySelectorAll('[data-view-mode]').forEach(btn => {
+      const sel = btn.dataset.viewMode === viewMode;
+      btn.classList.toggle('selected', sel);
+      btn.setAttribute('aria-pressed', String(sel));
+    });
+  }
+  if (recordsEl) {
+    recordsEl.classList.toggle('view-grid', viewMode === 'grid');
+  }
+}
+
+function createRecordGroup(section, groupKey, title, count, itemNodes) {
+  const collapseKey = section + ':' + getGroupBy(section) + ':' + groupKey;
+  const collapsed = Boolean(viewState.collapsedGroups[collapseKey]);
+  const group = el('section', undefined, 'record-group' + (collapsed ? ' is-collapsed' : ''));
+  const header = el('button', undefined, 'record-group-header');
+  header.type = 'button';
+  header.setAttribute('aria-expanded', String(!collapsed));
+  const chevron = el('span', '▾', 'record-group-chevron');
+  chevron.setAttribute('aria-hidden', 'true');
+  header.append(
+    chevron,
+    el('span', title, 'record-group-title'),
+    el('span', String(count), 'record-group-count')
+  );
+  header.addEventListener('click', () => {
+    const nextCollapsed = !group.classList.contains('is-collapsed');
+    group.classList.toggle('is-collapsed', nextCollapsed);
+    header.setAttribute('aria-expanded', String(!nextCollapsed));
+    if (nextCollapsed) viewState.collapsedGroups[collapseKey] = true;
+    else delete viewState.collapsedGroups[collapseKey];
+    saveViewState();
+  });
+  const itemsWrap = el('div', undefined, 'record-group-items');
+  itemsWrap.append(...itemNodes);
+  group.append(header, itemsWrap);
+  return group;
+}
+
+function buildGroups(items, classifyFn, compareGroupsFn) {
+  const map = new Map();
+  items.forEach(item => {
+    const info = classifyFn(item);
+    const key = String(info.key);
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = {key, title: info.title, order: info.order ?? 0, items: []};
+      map.set(key, bucket);
+    }
+    bucket.items.push(item);
+  });
+  const list = [...map.values()];
+  if (compareGroupsFn) {
+    list.sort(compareGroupsFn);
+  } else {
+    list.sort((a, b) => (a.order - b.order) || a.title.localeCompare(b.title, 'ru'));
+  }
+  return list;
+}
+
+/* ==========================================================================
    Polls, Exhibitors, Components, Reports & Audit Log Renderers
    ========================================================================== */
 
+function buildPollCard(poll) {
+  const card = el('article', undefined, 'record poll-card');
+  const body = el('div', undefined, 'record-body');
+  const header = el('div', undefined, 'poll-header');
+  const titleWrap = el('div');
+  titleWrap.append(el('h2', poll.question));
+  const metaParts = [dateText(poll.created_at), poll.session_id ? 'Сессия: ' + poll.session_id : ''].filter(Boolean);
+  if (metaParts.length) titleWrap.append(el('p', metaParts.join(' · '), 'meta'));
+  const badges = el('div', undefined, 'poll-badges');
+  const votes = Number(poll.total_votes) || 0;
+  badges.append(
+    el('span', labels[poll.status] || poll.status, 'badge ' + (poll.status === 'active' ? 'published' : '')),
+    el('span', votes + ' ' + pluralRu(votes, 'голос', 'голоса', 'голосов'), 'badge')
+  );
+  header.append(titleWrap, badges);
+  body.append(header);
+  if (poll.description) body.append(el('p', poll.description, 'poll-desc'));
+  const list = el('ul', undefined, 'poll-options');
+  (poll.options || []).forEach(opt => {
+    const li = el('li', undefined, 'poll-option-item');
+    const meta = el('div', undefined, 'poll-option-meta');
+    const optVotes = Number(opt.votes) || 0;
+    const pct = Number(opt.percentage) || 0;
+    meta.append(
+      el('span', opt.text, 'poll-option-label'),
+      el('span', optVotes + ' ' + pluralRu(optVotes, 'голос', 'голоса', 'голосов') + ' · ' + pct.toFixed(1) + '%', 'poll-option-stat')
+    );
+    const bar = el('progress', undefined, 'poll-bar');
+    bar.max = 100;
+    bar.value = Math.max(0, Math.min(100, pct));
+    bar.setAttribute('aria-label', opt.text + ': ' + pct.toFixed(1) + '%');
+    li.append(meta, bar);
+    list.append(li);
+  });
+  body.append(list);
+  card.append(body);
+
+  if (!isViewer()) {
+    const cardActions = el('div', undefined, 'poll-card-actions');
+    cardActions.append(
+      button('Изменить', async () => {
+        pollFormController?.startEdit(poll);
+      }, 'quiet'),
+      button(poll.status === 'active' ? 'Закрыть опрос' : 'Открыть снова', async () => {
+        const closing = poll.status === 'active';
+        await api('/admin/polls-api/' + pathId(poll.id) + (closing ? '/close' : '/reopen'), 'POST', {});
+        await load();
+        status(closing ? 'Опрос закрыт.' : 'Опрос снова открыт.');
+      }, 'quiet'),
+      button('Удалить', async () => {
+        if (!confirm('Удалить опрос «' + poll.question + '»? Действие нельзя отменить.')) return;
+        await api('/admin/polls-api/' + pathId(poll.id), 'DELETE');
+        if ($('poll-edit-id')?.value === poll.id) pollFormController?.resetToCreate();
+        await load();
+        status('Опрос удалён.');
+      }, 'quiet danger')
+    );
+    card.append(cardActions);
+  }
+  return card;
+}
+
 function renderPolls() {
   syncPollFormState();
+  syncViewControls(pollItems);
   const query = $('search').value.trim().toLocaleLowerCase('ru');
+  const statusFilter = getSecondaryFilter('polls');
   const totalVotesAll = pollItems.reduce((sum, p) => sum + (Number(p.total_votes) || 0), 0);
   const activeCount = pollItems.filter(p => p.status === 'active').length;
   renderSummaryChips([
@@ -743,6 +1335,7 @@ function renderPolls() {
     ['Всего голосов', totalVotesAll]
   ]);
   const visible = pollItems.filter(poll => {
+    if (statusFilter && poll.status !== statusFilter) return false;
     if (!query) return true;
     const hay = [
       poll.question,
@@ -756,48 +1349,26 @@ function renderPolls() {
   });
   const container = $('records');
   if (!visible.length) {
-    container.replaceChildren(empty(query ? 'Попробуйте другой запрос или очистите поиск.' : isViewer() ? 'Активных опросов пока нет.' : 'Создайте первый опрос с помощью формы выше.'));
+    container.replaceChildren(empty(
+      query || statusFilter
+        ? 'Попробуйте другой запрос или очистите фильтры.'
+        : isViewer()
+          ? 'Активных опросов пока нет.'
+          : 'Создайте первый опрос с помощью формы выше.'
+    ));
     return;
   }
-  const nodes = visible.map(poll => {
-    const card = el('article', undefined, 'record poll-card');
-    const body = el('div', undefined, 'record-body');
-    const header = el('div', undefined, 'poll-header');
-    const titleWrap = el('div');
-    titleWrap.append(el('h2', poll.question));
-    const metaParts = [dateText(poll.created_at), poll.session_id ? 'Сессия: ' + poll.session_id : ''].filter(Boolean);
-    if (metaParts.length) titleWrap.append(el('p', metaParts.join(' · '), 'meta'));
-    const badges = el('div', undefined, 'poll-badges');
-    const votes = Number(poll.total_votes) || 0;
-    badges.append(
-      el('span', labels[poll.status] || poll.status, 'badge ' + (poll.status === 'active' ? 'published' : '')),
-      el('span', votes + ' ' + pluralRu(votes, 'голос', 'голоса', 'голосов'), 'badge')
-    );
-    header.append(titleWrap, badges);
-    body.append(header);
-    if (poll.description) body.append(el('p', poll.description, 'poll-desc'));
-    const list = el('ul', undefined, 'poll-options');
-    (poll.options || []).forEach(opt => {
-      const li = el('li', undefined, 'poll-option-item');
-      const meta = el('div', undefined, 'poll-option-meta');
-      const optVotes = Number(opt.votes) || 0;
-      const pct = Number(opt.percentage) || 0;
-      meta.append(
-        el('span', opt.text, 'poll-option-label'),
-        el('span', optVotes + ' ' + pluralRu(optVotes, 'голос', 'голоса', 'голосов') + ' · ' + pct.toFixed(1) + '%', 'poll-option-stat')
-      );
-      const bar = el('progress', undefined, 'poll-bar');
-      bar.max = 100;
-      bar.value = Math.max(0, Math.min(100, pct));
-      bar.setAttribute('aria-label', opt.text + ': ' + pct.toFixed(1) + '%');
-      li.append(meta, bar);
-      list.append(li);
-    });
-    body.append(list);
-    card.append(body);
-    return card;
-  });
-  container.replaceChildren(...nodes);
+  const groupBy = getGroupBy('polls');
+  if (groupBy === 'status') {
+    const groups = buildGroups(visible, poll => ({
+      key: poll.status || 'other',
+      title: poll.status === 'active' ? 'Активные опросы' : poll.status === 'closed' ? 'Закрытые опросы' : (labels[poll.status] || poll.status || 'Прочие'),
+      order: poll.status === 'active' ? 0 : poll.status === 'closed' ? 1 : 2
+    }));
+    container.replaceChildren(...groups.map(g => createRecordGroup('polls', g.key, g.title, g.items.length, g.items.map(buildPollCard))));
+    return;
+  }
+  container.replaceChildren(...visible.map(buildPollCard));
 }
 
 function exhibitorBookingCount(item) {
@@ -808,45 +1379,40 @@ function exhibitorBookingCount(item) {
   return Object.values(loads).reduce((sum, n) => sum + (Number(n) || 0), 0);
 }
 
-function renderExhibitors() {
-  const query = $('search').value.trim().toLocaleLowerCase('ru');
-  const categoryFilter = $('exhibitor-category')?.value || '';
-  const visible = exhibitorItems.filter(item => {
-    if (categoryFilter && item.category !== categoryFilter) return false;
-    if (!query) return true;
-    const catLabel = EXHIBITOR_CATEGORIES[item.category] || item.category;
-    const hay = [
-      String(item.booth_number),
-      'стенд ' + item.booth_number,
-      '№ ' + item.booth_number,
-      item.floor2_place_id,
-      item.name,
-      item.category,
-      catLabel,
-      item.tier,
-      item.description,
-      ...(item.modalities || []),
-      ...(item.offering_tags || []),
-      ...(item.seeking_tags || []),
-      ...(item.reps || []).flatMap(r => [r.name, r.title, r.specialty])
-    ].filter(Boolean).join(' ').toLocaleLowerCase('ru');
-    return hay.includes(query);
+function buildExhibitorRepsBlock(item, openPartners) {
+  const wrap = el('div');
+  const reps = Array.isArray(item.reps) ? item.reps : [];
+  const countsBySpec = {};
+  reps.forEach(rep => {
+    const spec = rep.specialty || 'Другое';
+    countsBySpec[spec] = (countsBySpec[spec] || 0) + 1;
   });
-  const totalReps = visible.reduce((sum, item) => sum + ((item.reps || []).length), 0);
-  const totalBookings = visible.reduce((sum, item) => sum + (exhibitorBookingCount(item) || 0), 0);
-  const totalBookmarks = visible.reduce((sum, item) => sum + (Number(item.bookmark_count) || 0), 0);
-  renderSummaryChips([
-    ['Экспонентов', visible.length + ' / ' + exhibitorItems.length],
-    ['Представителей', totalReps],
-    ['Подтверждённых броней', totalBookings],
-    ['В избранном', totalBookmarks]
-  ]);
-  const container = $('records');
-  const openPartners = new Set([...container.querySelectorAll('details.reps-disclosure[open]')].map(node => node.dataset.partnerId));
-  if (!visible.length) {
-    container.replaceChildren(empty(query || categoryFilter ? 'По заданному фильтру стенды не найдены.' : 'Список партнёров пуст.'));
-    return;
+  wrap.append(el('div', reps.length + ' ' + pluralRu(reps.length, 'представитель', 'представителя', 'представителей')));
+  const chips = el('div', undefined, 'specialty-chips');
+  Object.entries(countsBySpec).forEach(([spec, count]) => chips.append(el('span', spec + ': ' + count, 'specialty-chip')));
+  if (chips.childElementCount) wrap.append(chips);
+  if (reps.length) {
+    const details = el('details', undefined, 'reps-disclosure');
+    details.dataset.partnerId = item.id;
+    if (openPartners.has(item.id)) details.open = true;
+    details.append(el('summary', 'Показать состав'));
+    const repList = el('ul', undefined, 'reps-list');
+    const loads = exhibitorLoads.get(item.id) || {};
+    reps.forEach(rep => {
+      const li = el('li');
+      const repLoad = Number(loads[rep.id]) || 0;
+      li.append(document.createTextNode(rep.name + ' (' + (rep.specialty || '—') + ')'));
+      const metaText = [rep.title, repLoad ? repLoad + ' ' + pluralRu(repLoad, 'бронь', 'брони', 'броней') : ''].filter(Boolean).join(' · ');
+      if (metaText) li.append(el('span', metaText, 'rep-meta'));
+      repList.append(li);
+    });
+    details.append(repList);
+    wrap.append(details);
   }
+  return wrap;
+}
+
+function buildExhibitorsTable(items, openPartners) {
   const wrap = el('div', undefined, 'table-wrap');
   const table = el('table', undefined, 'admin-table exhibitors-table');
   const thead = el('thead');
@@ -854,7 +1420,7 @@ function renderExhibitors() {
   ['Стенд', 'Партнёр', 'Категория', 'Представители', 'Бронирования'].forEach(col => headRow.append(el('th', col)));
   thead.append(headRow);
   const tbody = el('tbody');
-  visible.forEach(item => {
+  items.forEach(item => {
     const tr = el('tr');
     const boothTd = el('td', undefined, 'booth-cell');
     boothTd.append(el('span', '№ ' + item.booth_number, 'booth-pill'));
@@ -878,34 +1444,7 @@ function renderExhibitors() {
     catTd.append(el('span', EXHIBITOR_CATEGORIES[item.category] || item.category, 'badge'));
 
     const repsTd = el('td');
-    const reps = Array.isArray(item.reps) ? item.reps : [];
-    const countsBySpec = {};
-    reps.forEach(rep => {
-      const spec = rep.specialty || 'Другое';
-      countsBySpec[spec] = (countsBySpec[spec] || 0) + 1;
-    });
-    repsTd.append(el('div', reps.length + ' ' + pluralRu(reps.length, 'представитель', 'представителя', 'представителей')));
-    const chips = el('div', undefined, 'specialty-chips');
-    Object.entries(countsBySpec).forEach(([spec, count]) => chips.append(el('span', spec + ': ' + count, 'specialty-chip')));
-    if (chips.childElementCount) repsTd.append(chips);
-    if (reps.length) {
-      const details = el('details', undefined, 'reps-disclosure');
-      details.dataset.partnerId = item.id;
-      if (openPartners.has(item.id)) details.open = true;
-      details.append(el('summary', 'Показать состав'));
-      const repList = el('ul', undefined, 'reps-list');
-      const loads = exhibitorLoads.get(item.id) || {};
-      reps.forEach(rep => {
-        const li = el('li');
-        const repLoad = Number(loads[rep.id]) || 0;
-        li.append(document.createTextNode(rep.name + ' (' + (rep.specialty || '—') + ')'));
-        const metaText = [rep.title, repLoad ? repLoad + ' ' + pluralRu(repLoad, 'бронь', 'брони', 'броней') : ''].filter(Boolean).join(' · ');
-        if (metaText) li.append(el('span', metaText, 'rep-meta'));
-        repList.append(li);
-      });
-      details.append(repList);
-      repsTd.append(details);
-    }
+    repsTd.append(buildExhibitorRepsBlock(item, openPartners));
 
     const bookTd = el('td', undefined, 'booking-count-cell');
     const count = exhibitorBookingCount(item);
@@ -920,7 +1459,125 @@ function renderExhibitors() {
   });
   table.append(thead, tbody);
   wrap.append(table);
-  container.replaceChildren(wrap);
+  return wrap;
+}
+
+function buildExhibitorCard(item, openPartners) {
+  const card = el('article', undefined, 'record exhibitor-card');
+  const body = el('div', undefined, 'record-body');
+  const top = el('div', undefined, 'partner-name-row');
+  top.append(el('span', '№ ' + item.booth_number, 'booth-pill'));
+  if (item.tier) top.append(el('span', EXHIBITOR_TIERS[item.tier] || item.tier, 'badge tier-' + item.tier));
+  top.append(el('span', EXHIBITOR_CATEGORIES[item.category] || item.category, 'badge'));
+  body.append(top);
+  body.append(el('h2', item.name));
+  if (item.floor2_place_id) body.append(el('span', item.floor2_place_id, 'booth-place-id'));
+  if (item.description) body.append(el('p', item.description, 'partner-desc'));
+  if (item.website && /^https?:\/\//i.test(item.website)) {
+    const link = el('a', item.website.replace(/^https?:\/\//i, ''), 'partner-link');
+    link.href = item.website;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    body.append(link);
+  }
+  body.append(buildExhibitorRepsBlock(item, openPartners));
+
+  const footer = el('div', undefined, 'actions');
+  const count = exhibitorBookingCount(item);
+  const bookingText = count === null ? 'Брони: …' : count + ' ' + pluralRu(count, 'бронь', 'брони', 'броней');
+  footer.append(
+    el('span', bookingText, 'badge status-info'),
+    el('span', 'В избранном: ' + (Number(item.bookmark_count) || 0), 'badge')
+  );
+  card.append(body, footer);
+  return card;
+}
+
+function classifyExhibitorGroup(item, groupBy) {
+  if (groupBy === 'category') {
+    const key = String(item.category || 'other');
+    return {key, title: EXHIBITOR_CATEGORIES[key] || key || 'Другое', order: 0};
+  }
+  if (groupBy === 'tier') {
+    const tierOrder = {platinum: 0, gold: 1, silver: 2, standard: 3, media: 4};
+    const key = String(item.tier || 'standard').toLowerCase();
+    return {key, title: EXHIBITOR_TIERS[key] || item.tier || 'Standard', order: tierOrder[key] ?? 9};
+  }
+  if (groupBy === 'booth') {
+    const num = Number(item.booth_number);
+    if (Number.isFinite(num) && num <= 15) return {key: '09-15', title: 'Стенды 9–15', order: 0};
+    if (Number.isFinite(num) && num <= 23) return {key: '16-23', title: 'Стенды 16–23', order: 1};
+    if (Number.isFinite(num)) return {key: '24-31', title: 'Стенды 24–31', order: 2};
+    return {key: 'other', title: 'Прочие стенды', order: 9};
+  }
+  return {key: 'all', title: 'Все экспоненты', order: 0};
+}
+
+function renderExhibitors() {
+  syncViewControls(exhibitorItems);
+  const query = $('search').value.trim().toLocaleLowerCase('ru');
+  const categoryFilter = $('exhibitor-category')?.value || '';
+  const tierFilter = getSecondaryFilter('exhibitors');
+  const visible = exhibitorItems.filter(item => {
+    if (categoryFilter && item.category !== categoryFilter) return false;
+    if (tierFilter && String(item.tier || '').toLowerCase() !== tierFilter) return false;
+    if (!query) return true;
+    const catLabel = EXHIBITOR_CATEGORIES[item.category] || item.category;
+    const hay = [
+      String(item.booth_number),
+      'стенд ' + item.booth_number,
+      '№ ' + item.booth_number,
+      item.floor2_place_id,
+      item.name,
+      item.category,
+      catLabel,
+      item.tier,
+      item.description,
+      ...(item.modalities || []),
+      ...(item.offering_tags || []),
+      ...(item.seeking_tags || []),
+      ...(item.reps || []).flatMap(r => [r.name, r.title, r.specialty])
+    ].filter(Boolean).join(' ').toLocaleLowerCase('ru');
+    return hay.includes(query);
+  }).sort((a, b) => (Number(a.booth_number) || 999) - (Number(b.booth_number) || 999));
+
+  const totalReps = visible.reduce((sum, item) => sum + ((item.reps || []).length), 0);
+  const totalBookings = visible.reduce((sum, item) => sum + (exhibitorBookingCount(item) || 0), 0);
+  const totalBookmarks = visible.reduce((sum, item) => sum + (Number(item.bookmark_count) || 0), 0);
+  renderSummaryChips([
+    ['Экспонентов', visible.length + ' / ' + exhibitorItems.length],
+    ['Представителей', totalReps],
+    ['Подтверждённых броней', totalBookings],
+    ['В избранном', totalBookmarks]
+  ]);
+  const container = $('records');
+  const openPartners = new Set([...container.querySelectorAll('details.reps-disclosure[open]')].map(node => node.dataset.partnerId));
+  if (!visible.length) {
+    container.replaceChildren(empty(query || categoryFilter || tierFilter ? 'По заданному фильтру стенды не найдены.' : 'Список партнёров пуст.'));
+    return;
+  }
+
+  const groupBy = getGroupBy('exhibitors');
+  const viewMode = getViewMode('exhibitors');
+  if (groupBy !== 'none') {
+    const groups = buildGroups(visible, item => classifyExhibitorGroup(item, groupBy));
+    if (viewMode === 'grid') {
+      container.replaceChildren(...groups.map(g =>
+        createRecordGroup('exhibitors', g.key, g.title, g.items.length, g.items.map(it => buildExhibitorCard(it, openPartners)))
+      ));
+    } else {
+      container.replaceChildren(...groups.map(g =>
+        createRecordGroup('exhibitors', g.key, g.title, g.items.length, [buildExhibitorsTable(g.items, openPartners)])
+      ));
+    }
+    return;
+  }
+
+  if (viewMode === 'grid') {
+    container.replaceChildren(...visible.map(it => buildExhibitorCard(it, openPartners)));
+    return;
+  }
+  container.replaceChildren(buildExhibitorsTable(visible, openPartners));
 }
 
 async function hydrateExhibitorBookings(ticket, owner) {
@@ -1394,9 +2051,11 @@ async function fetchAuditLog() {
 
 /* ==========================================================================
    Flexible Interactive Floor-2 Map Editor
-   Exact calibrated coordinate projection for biotech-floor2-fused.png
-   (3200x2240, +17.6 deg CW display frame, <0.3px center precision) with
-   automatic fallback to raw meta.json grid (x0, y1, res, cx, cy).
+   Primary renderer: 1:1 mv/navigator Vector Canvas2D directly from floor2.bin
+   in exact north-up metric local coordinates (lx, ly) — matching Android
+   MapGLView.kt & iOS IosFloor2Navigator.kt 100%.
+   Graceful fallback: calibrated biotech-floor2-fused.png / meta.json grid
+   ONLY if /api/v1/map/binary/floor2.bin cannot be fetched.
    ========================================================================== */
 
 const mapEditor = (() => {
@@ -1408,8 +2067,29 @@ const mapEditor = (() => {
   const FUSED_ROT_DEG = 17.60;
   const FUSED_BUILD_BOX = {x0: 1020, y0: 255, x1: 2960, y1: 1965};
 
+  const FLAGSHIP_LABELS = new Set([
+    'Зал пленарных заседаний',
+    'Зал «Атом»',
+    'Библиотека',
+    'Вход № 1',
+    'Вход № 2',
+    '5. Зал «Вектор»',
+    '2. Зал «Зима»',
+    'Укрытие'
+  ]);
+
+  const DRAWER_TITLES = {
+    closures: 'Перекрытия',
+    pois: 'Точки и стенды',
+    zones: 'Скрытые зоны'
+  };
+
   let initialized = false;
   let state = null;
+  let vectorGeom = null;
+  let vectorReady = false;
+  let vectorLoading = false;
+  let vectorFailed = false;
   let image = null;
   let imageReady = false;
   let imageError = false;
@@ -1419,12 +2099,12 @@ const mapEditor = (() => {
   let resizeObs = null;
   let rafId = 0;
 
-  let mode = 'closures'; // 'closures' | 'pois' | 'zones'
+  let mode = 'view'; // 'view' | 'closures' | 'pois' | 'zones'
   let layers = {closures: true, pois: true, zones: true};
   let searchQuery = '';
   let poiCategoryFilter = '';
 
-  const cam = {tx: 0, ty: 0, zoom: 0.4, fitted: false};
+  const cam = {tx: 0, ty: 0, zoom: 2.0, fitted: false, userMoved: false};
   let viewW = 800;
   let viewH = 560;
 
@@ -1460,13 +2140,17 @@ const mapEditor = (() => {
   let zoneDraftPoly = []; // [[lx, ly], ...]
   let zonePolyClosed = false;
 
+  function isFiniteNum(v) {
+    return v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
+  }
+
   function round2(v) {
     return Math.round(Number(v) * 100) / 100;
   }
 
   function getMetaCenter() {
     const c = state?.meta?.center || state?.event_map?.coordinateFrame?.center;
-    if (Array.isArray(c) && c.length >= 2 && Number.isFinite(Number(c[0])) && Number.isFinite(Number(c[1]))) {
+    if (Array.isArray(c) && c.length >= 2 && isFiniteNum(c[0]) && isFiniteNum(c[1])) {
       return [Number(c[0]), Number(c[1])];
     }
     return [200, 110];
@@ -1475,11 +2159,11 @@ const mapEditor = (() => {
   function getMetaGrid() {
     const g = state?.meta?.grid || state?.event_map?.coordinateFrame?.grid;
     return {
-      x0: Number.isFinite(Number(g?.x0)) ? Number(g.x0) : -150,
-      y1: Number.isFinite(Number(g?.y1)) ? Number(g.y1) : 480,
-      res: Number.isFinite(Number(g?.res)) && Number(g.res) > 0 ? Number(g.res) : 0.3,
-      cols: Number.isFinite(Number(g?.cols)) ? Number(g.cols) : 2334,
-      rows: Number.isFinite(Number(g?.rows)) ? Number(g.rows) : 2467
+      x0: isFiniteNum(g?.x0) ? Number(g.x0) : -150,
+      y1: isFiniteNum(g?.y1) ? Number(g.y1) : 480,
+      res: isFiniteNum(g?.res) && Number(g.res) > 0 ? Number(g.res) : 0.3,
+      cols: isFiniteNum(g?.cols) ? Number(g.cols) : 2334,
+      rows: isFiniteNum(g?.rows) ? Number(g.rows) : 2467
     };
   }
 
@@ -1493,18 +2177,18 @@ const mapEditor = (() => {
   function isFusedProjection() {
     const {w, h} = getImageDims();
     const g = getMetaGrid();
-    const rotDegRaw = state?.event_map?.coordinateFrame?.pdfDisplayRotationDeg;
-    if (imageReady && w === g.cols && h === g.rows && !Number.isFinite(Number(rotDegRaw))) {
+    if (imageReady && w === g.cols && h === g.rows) {
       return false;
     }
     const aspect = w / h;
     if (Math.abs(aspect - FUSED_REF_W / FUSED_REF_H) < 0.08) return true;
-    return Number.isFinite(Number(rotDegRaw));
+    const rotDegRaw = state?.event_map?.coordinateFrame?.pdfDisplayRotationDeg;
+    return isFiniteNum(rotDegRaw);
   }
 
   function getDisplayRotRad() {
     const rotDegRaw = state?.event_map?.coordinateFrame?.pdfDisplayRotationDeg;
-    const cwDeg = Number.isFinite(Number(rotDegRaw)) ? -Number(rotDegRaw) : FUSED_ROT_DEG;
+    const cwDeg = isFiniteNum(rotDegRaw) ? -Number(rotDegRaw) : FUSED_ROT_DEG;
     return (cwDeg * Math.PI) / 180;
   }
 
@@ -1559,6 +2243,186 @@ const mapEditor = (() => {
     return (metres / g.res) * (w / g.cols);
   }
 
+  function useVector() {
+    return Boolean(vectorReady && vectorGeom);
+  }
+
+  function parseFloorBin(buf) {
+    if (!(buf instanceof ArrayBuffer) || buf.byteLength < 8) {
+      throw new Error('Invalid floor2.bin buffer');
+    }
+    const view = new DataView(buf);
+    const hlen = view.getUint32(0, true);
+    if (!hlen || 4 + hlen > buf.byteLength) {
+      throw new Error('Invalid floor2.bin header length');
+    }
+    const hdrBytes = new Uint8Array(buf, 4, hlen);
+    const hdrText = typeof TextDecoder === 'function'
+      ? new TextDecoder('utf-8').decode(hdrBytes)
+      : String.fromCharCode(...hdrBytes);
+    const hdr = JSON.parse(hdrText);
+    if (!Array.isArray(hdr)) {
+      throw new Error('Invalid floor2.bin header JSON');
+    }
+    // Payload starts at 4-byte aligned boundary after [u32 hlen][UTF-8 JSON header] (matches write_floor_bin)
+    const base = (4 + hlen + 3) & ~3;
+    const rawLayers = {};
+    for (const entry of hdr) {
+      if (!entry || typeof entry.k !== 'string') continue;
+      const off = base + Number(entry.off || 0);
+      const len = Number(entry.len || 0);
+      if (off < 0 || len < 0 || off + len > buf.byteLength) {
+        throw new Error('floor2.bin layer out of bounds: ' + entry.k);
+      }
+      if (entry.dtype === 'float32') {
+        const count = Math.floor(len / 4);
+        rawLayers[entry.k] = (off % 4 === 0)
+          ? new Float32Array(buf, off, count)
+          : new Float32Array(buf.slice(off, off + count * 4));
+      } else if (entry.dtype === 'uint32') {
+        const count = Math.floor(len / 4);
+        rawLayers[entry.k] = (off % 4 === 0)
+          ? new Uint32Array(buf, off, count)
+          : new Uint32Array(buf.slice(off, off + count * 4));
+      } else if (entry.dtype === 'uint8') {
+        rawLayers[entry.k] = new Uint8Array(buf, off, len);
+      } else if (entry.dtype === 'uint16') {
+        const count = Math.floor(len / 2);
+        rawLayers[entry.k] = (off % 2 === 0)
+          ? new Uint16Array(buf, off, count)
+          : new Uint16Array(buf.slice(off, off + count * 2));
+      }
+    }
+
+    const roomXY = rawLayers.room_xy || new Float32Array(0);
+    const roomIdx = rawLayers.room_idx || new Uint32Array(0);
+    const roomRGB = rawLayers.room_rgb || new Uint8Array(0);
+    const wallXY = rawLayers.wall_xy || new Float32Array(0);
+    const wallIdx = rawLayers.wall_idx || new Uint32Array(0);
+    const doorXY = rawLayers.door_xy || new Float32Array(0);
+    const stairXY = rawLayers.stair_xy || new Float32Array(0);
+    const furnXY = rawLayers.furn_xy || new Float32Array(0);
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const expandBbox = arr => {
+      for (let i = 0; i + 1 < arr.length; i += 2) {
+        const x = arr[i];
+        const y = arr[i + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    };
+    expandBbox(roomXY);
+    expandBbox(wallXY);
+    if (!Number.isFinite(minX)) {
+      minX = -147.5;
+      minY = -80.3;
+      maxX = 162.4;
+      maxY = 204.4;
+    }
+
+    const hasPath2D = typeof Path2D === 'function';
+    const roomRuns = [];
+    for (let i = 0; i + 2 < roomIdx.length; i += 3) {
+      const i0 = roomIdx[i];
+      const i1 = roomIdx[i + 1];
+      const i2 = roomIdx[i + 2];
+      if (i0 * 2 + 1 >= roomXY.length || i1 * 2 + 1 >= roomXY.length || i2 * 2 + 1 >= roomXY.length) continue;
+      const cOff = i0 * 3;
+      const r = cOff + 2 < roomRGB.length ? roomRGB[cOff] : 218;
+      const g = cOff + 2 < roomRGB.length ? roomRGB[cOff + 1] : 238;
+      const b = cOff + 2 < roomRGB.length ? roomRGB[cOff + 2] : 236;
+      const color = `rgb(${r},${g},${b})`;
+      let run = roomRuns[roomRuns.length - 1];
+      if (!run || run.color !== color) {
+        run = {color, path: hasPath2D ? new Path2D() : null, tris: []};
+        roomRuns.push(run);
+      }
+      const x0 = roomXY[i0 * 2];
+      const y0 = roomXY[i0 * 2 + 1];
+      const x1 = roomXY[i1 * 2];
+      const y1 = roomXY[i1 * 2 + 1];
+      const x2 = roomXY[i2 * 2];
+      const y2 = roomXY[i2 * 2 + 1];
+      if (run.path) {
+        run.path.moveTo(x0, -y0);
+        run.path.lineTo(x1, -y1);
+        run.path.lineTo(x2, -y2);
+        run.path.closePath();
+      } else {
+        run.tris.push(x0, y0, x1, y1, x2, y2);
+      }
+    }
+
+    let wallPath = null;
+    if (hasPath2D && wallIdx.length >= 3) {
+      wallPath = new Path2D();
+      for (let i = 0; i + 2 < wallIdx.length; i += 3) {
+        const i0 = wallIdx[i];
+        const i1 = wallIdx[i + 1];
+        const i2 = wallIdx[i + 2];
+        if (i0 * 2 + 1 >= wallXY.length || i1 * 2 + 1 >= wallXY.length || i2 * 2 + 1 >= wallXY.length) continue;
+        wallPath.moveTo(wallXY[i0 * 2], -wallXY[i0 * 2 + 1]);
+        wallPath.lineTo(wallXY[i1 * 2], -wallXY[i1 * 2 + 1]);
+        wallPath.lineTo(wallXY[i2 * 2], -wallXY[i2 * 2 + 1]);
+        wallPath.closePath();
+      }
+    }
+
+    const buildLinePath = segs => {
+      if (!hasPath2D || segs.length < 4) return null;
+      const p = new Path2D();
+      for (let i = 0; i + 3 < segs.length; i += 4) {
+        p.moveTo(segs[i], -segs[i + 1]);
+        p.lineTo(segs[i + 2], -segs[i + 3]);
+      }
+      return p;
+    };
+
+    return {
+      roomXY,
+      roomIdx,
+      roomRGB,
+      wallXY,
+      wallIdx,
+      doorXY,
+      stairXY,
+      furnXY,
+      bbox: [minX, minY, maxX, maxY],
+      roomRuns,
+      wallPath,
+      furnPath: buildLinePath(furnXY),
+      stairPath: buildLinePath(stairXY),
+      doorPath: buildLinePath(doorXY)
+    };
+  }
+
+  function getVectorBbox() {
+    const metaBox = state?.meta?.floors?.[0]?.bbox;
+    const vb = vectorGeom?.bbox;
+    if (Array.isArray(vb) && vb.length === 4 && Array.isArray(metaBox) && metaBox.length === 4) {
+      return [
+        Math.min(Number(vb[0]), Number(metaBox[0])),
+        Math.min(Number(vb[1]), Number(metaBox[1])),
+        Math.max(Number(vb[2]), Number(metaBox[2])),
+        Math.max(Number(vb[3]), Number(metaBox[3]))
+      ];
+    }
+    if (Array.isArray(vb) && vb.length === 4) return vb;
+    if (Array.isArray(metaBox) && metaBox.length === 4) return metaBox.map(Number);
+    return [-147.5, -80.3, 162.4, 204.4];
+  }
+
+  function metresToCanvasPx(metres) {
+    if (useVector()) return metres * cam.zoom;
+    return metresToImgPx(metres) * cam.zoom;
+  }
+
   function imgToCanvas(px, py) {
     return [px * cam.zoom + cam.tx, py * cam.zoom + cam.ty];
   }
@@ -1568,23 +2432,29 @@ const mapEditor = (() => {
   }
 
   function localToCanvas(lx, ly) {
+    if (useVector()) {
+      return [cam.tx + lx * cam.zoom, cam.ty - ly * cam.zoom];
+    }
     const [px, py] = localToImg(lx, ly);
     return imgToCanvas(px, py);
   }
 
   function canvasToLocal(sx, sy) {
+    if (useVector()) {
+      return [(sx - cam.tx) / cam.zoom, (cam.ty - sy) / cam.zoom];
+    }
     const [px, py] = canvasToImg(sx, sy);
     return imgToLocal(px, py);
   }
 
   function poiLocalXY(poi) {
-    if (Number.isFinite(Number(poi?.x)) && Number.isFinite(Number(poi?.y))) {
+    if (isFiniteNum(poi?.x) && isFiniteNum(poi?.y)) {
       return [Number(poi.x), Number(poi.y)];
     }
-    if (Array.isArray(poi?.local) && poi.local.length >= 2) {
+    if (Array.isArray(poi?.local) && poi.local.length >= 2 && isFiniteNum(poi.local[0]) && isFiniteNum(poi.local[1])) {
       return [Number(poi.local[0]), Number(poi.local[1])];
     }
-    if (Array.isArray(poi?.abs) && poi.abs.length >= 2) {
+    if (Array.isArray(poi?.abs) && poi.abs.length >= 2 && isFiniteNum(poi.abs[0]) && isFiniteNum(poi.abs[1])) {
       const [cx, cy] = getMetaCenter();
       return [Number(poi.abs[0]) - cx, Number(poi.abs[1]) - cy];
     }
@@ -1628,20 +2498,39 @@ const mapEditor = (() => {
     if (!canvas || !viewportEl) return;
     const rect = viewportEl.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    const prevW = viewW;
+    const prevH = viewH;
     viewW = rect.width;
     viewH = rect.height;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     canvas.width = Math.round(viewW * dpr);
     canvas.height = Math.round(viewH * dpr);
-    if (!cam.fitted) {
+    if (!cam.fitted || !cam.userMoved) {
       fitView();
     } else {
+      cam.tx += (viewW - prevW) * 0.5;
+      cam.ty += (viewH - prevH) * 0.5;
       scheduleDraw();
     }
   }
 
   function fitView() {
     if (!viewW || !viewH) return;
+    if (useVector()) {
+      const [minX, minY, maxX, maxY] = getVectorBbox();
+      const pad = 26;
+      const bw = Math.max(1, maxX - minX);
+      const bh = Math.max(1, maxY - minY);
+      const midX = (minX + maxX) * 0.5;
+      const midY = (minY + maxY) * 0.5;
+      cam.zoom = Math.max(0.6, Math.min(45.0, Math.min((viewW - pad * 2) / bw, (viewH - pad * 2) / bh)));
+      cam.tx = viewW * 0.5 - midX * cam.zoom;
+      cam.ty = viewH * 0.5 + midY * cam.zoom;
+      cam.fitted = true;
+      cam.userMoved = false;
+      scheduleDraw();
+      return;
+    }
     const {w, h} = getImageDims();
     let x0 = 0;
     let y0 = 0;
@@ -1662,29 +2551,79 @@ const mapEditor = (() => {
     cam.tx = viewW * 0.5 - (x0 + bw * 0.5) * cam.zoom;
     cam.ty = viewH * 0.5 - (y0 + bh * 0.5) * cam.zoom;
     cam.fitted = true;
+    cam.userMoved = false;
     scheduleDraw();
   }
 
   function zoomAt(factor, cx = viewW * 0.5, cy = viewH * 0.5) {
     const prev = cam.zoom;
-    const next = Math.max(0.12, Math.min(6.0, prev * factor));
+    const minZ = useVector() ? 0.6 : 0.12;
+    const maxZ = useVector() ? 45.0 : 6.0;
+    const next = Math.max(minZ, Math.min(maxZ, prev * factor));
     const ratio = next / prev;
     cam.tx = cx - (cx - cam.tx) * ratio;
     cam.ty = cy - (cy - cam.ty) * ratio;
     cam.zoom = next;
+    cam.userMoved = true;
     scheduleDraw();
   }
 
   function focusLocal(lx, ly, minZoom = 0.65) {
+    if (useVector()) {
+      const targetZoom = Math.min(45.0, Math.max(cam.zoom, Math.max(5.5, minZoom * FUSED_SCALE)));
+      cam.zoom = targetZoom;
+      cam.tx = viewW * 0.5 - lx * cam.zoom;
+      cam.ty = viewH * 0.5 + ly * cam.zoom;
+      cam.fitted = true;
+      cam.userMoved = true;
+      scheduleDraw();
+      return;
+    }
     const [px, py] = localToImg(lx, ly);
     if (cam.zoom < minZoom) cam.zoom = minZoom;
     cam.tx = viewW * 0.5 - px * cam.zoom;
     cam.ty = viewH * 0.5 - py * cam.zoom;
     cam.fitted = true;
+    cam.userMoved = true;
     scheduleDraw();
   }
 
+  function ensureVectorLoaded() {
+    if (vectorReady || vectorLoading) return;
+    if (vectorFailed) {
+      ensureImageLoaded();
+      return;
+    }
+    vectorLoading = true;
+    const overlay = $('map-loading-overlay');
+    if (overlay) overlay.hidden = false;
+    fetch('/api/v1/map/binary/floor2.bin', {credentials: 'same-origin'})
+      .then(res => {
+        if (!res || !res.ok || typeof res.arrayBuffer !== 'function') {
+          throw new Error('floor2.bin unavailable');
+        }
+        return res.arrayBuffer();
+      })
+      .then(buf => {
+        vectorGeom = parseFloorBin(buf);
+        vectorReady = true;
+        vectorLoading = false;
+        vectorFailed = false;
+        if (overlay) overlay.hidden = true;
+        cam.fitted = false;
+        fitView();
+      })
+      .catch(() => {
+        vectorGeom = null;
+        vectorReady = false;
+        vectorLoading = false;
+        vectorFailed = true;
+        ensureImageLoaded();
+      });
+  }
+
   function ensureImageLoaded() {
+    if (useVector()) return;
     if (image && (imageReady || !imageError)) return;
     imageReady = false;
     imageError = false;
@@ -1696,8 +2635,10 @@ const mapEditor = (() => {
       imageReady = true;
       imageError = false;
       if (overlay) overlay.hidden = true;
-      cam.fitted = false;
-      fitView();
+      if (!useVector()) {
+        cam.fitted = false;
+        fitView();
+      }
     };
     img.onerror = () => {
       imageReady = false;
@@ -1716,30 +2657,334 @@ const mapEditor = (() => {
       case 'shelter': return '#7C3AED';
       case 'wc': return '#64748B';
       case 'entrance':
-      case 'escalator':
-      case 'registration': return '#252650';
+      case 'escalator': return '#0284C7';
+      case 'registration': return '#0F9D8A';
       default: return '#0F94F3';
     }
   }
 
-  function poiPinText(poi) {
-    if (poi.category === 'booth') {
-      const n = poi.boothNumber ?? poi.hallNumber ?? poi.hall_num;
-      if (n !== null && n !== undefined && n !== '') return String(n);
-      const m = String(poi.name || '').match(/\d+/);
-      return m ? m[0] : 'С';
+  function poiBoothNumber(poi) {
+    const n = poi.hall_num ?? poi.hallNumber ?? poi.boothNumber;
+    if (n !== null && n !== undefined && n !== '') return String(n);
+    const m = String(poi.name || '').match(/\d+/);
+    return m ? m[0] : '';
+  }
+
+  function drawVectorGeometry() {
+    if (!vectorGeom) return;
+    const sc = Math.max(0.1, cam.zoom);
+    const useTransform = typeof ctx.scale === 'function' && Boolean(vectorGeom.wallPath || (vectorGeom.roomRuns[0]?.path));
+
+    if (useTransform) {
+      ctx.save();
+      ctx.translate(cam.tx, cam.ty);
+      ctx.scale(sc, sc);
+
+      // Layer 2: Filled room_xy triangles colored by per-vertex room_rgb (exact painter's order)
+      for (const run of vectorGeom.roomRuns) {
+        if (!run.path) continue;
+        ctx.fillStyle = run.color;
+        ctx.fill(run.path);
+      }
+
+      // Layer 3: Filled wall_xy triangles in crisp architectural dark slate #334155
+      if (vectorGeom.wallPath) {
+        ctx.fillStyle = '#334155';
+        ctx.fill(vectorGeom.wallPath);
+      }
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Layer 4: furn_xy segments (Atom 12 amphitheater tiers!) in crisp #0B7A6B / rgba(15,23,42,0.28)
+      if (vectorGeom.furnPath) {
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+        ctx.lineWidth = (sc > 10 ? 1.5 : 1.0) / sc;
+        ctx.stroke(vectorGeom.furnPath);
+      }
+
+      // Layer 5: stair_xy segments (3 escalators!) in crisp #0284C7
+      if (vectorGeom.stairPath) {
+        ctx.strokeStyle = '#0284C7';
+        ctx.lineWidth = (sc > 10 ? 2.2 : 1.45) / sc;
+        ctx.stroke(vectorGeom.stairPath);
+      }
+
+      // Layer 6: door_xy segments (cleaned public/evacuation doors!) in crisp #0F9D8A
+      if (vectorGeom.doorPath) {
+        ctx.strokeStyle = '#0F9D8A';
+        ctx.lineWidth = (sc > 10 ? 2.1 : 1.35) / sc;
+        ctx.stroke(vectorGeom.doorPath);
+      }
+
+      ctx.restore();
+      return;
     }
-    if (poi.category === 'hall') {
-      const n = poi.hallNumber ?? poi.hall_num;
-      if (n !== null && n !== undefined && n !== '') return String(n);
-      return 'З';
+
+    // Fallback software path for environments without Path2D/ctx.scale
+    for (const run of vectorGeom.roomRuns) {
+      ctx.beginPath();
+      for (let i = 0; i + 5 < run.tris.length; i += 6) {
+        ctx.moveTo(cam.tx + run.tris[i] * sc, cam.ty - run.tris[i + 1] * sc);
+        ctx.lineTo(cam.tx + run.tris[i + 2] * sc, cam.ty - run.tris[i + 3] * sc);
+        ctx.lineTo(cam.tx + run.tris[i + 4] * sc, cam.ty - run.tris[i + 5] * sc);
+        ctx.closePath();
+      }
+      ctx.fillStyle = run.color;
+      ctx.fill();
     }
-    if (poi.category === 'wc') return 'WC';
-    if (poi.category === 'shelter') return 'У';
-    if (poi.category === 'info') return 'i';
-    if (poi.category === 'entrance' || poi.category === 'escalator') return '⇅';
-    if (poi.category === 'registration') return 'Р';
-    return '•';
+    const {wallXY, wallIdx, furnXY, stairXY, doorXY} = vectorGeom;
+    if (wallIdx.length >= 3) {
+      ctx.beginPath();
+      for (let i = 0; i + 2 < wallIdx.length; i += 3) {
+        const i0 = wallIdx[i] * 2;
+        const i1 = wallIdx[i + 1] * 2;
+        const i2 = wallIdx[i + 2] * 2;
+        ctx.moveTo(cam.tx + wallXY[i0] * sc, cam.ty - wallXY[i0 + 1] * sc);
+        ctx.lineTo(cam.tx + wallXY[i1] * sc, cam.ty - wallXY[i1 + 1] * sc);
+        ctx.lineTo(cam.tx + wallXY[i2] * sc, cam.ty - wallXY[i2 + 1] * sc);
+        ctx.closePath();
+      }
+      ctx.fillStyle = '#334155';
+      ctx.fill();
+    }
+    const drawSegs = (segs, color, widthPx) => {
+      if (!segs || segs.length < 4) return;
+      ctx.beginPath();
+      for (let i = 0; i + 3 < segs.length; i += 4) {
+        ctx.moveTo(cam.tx + segs[i] * sc, cam.ty - segs[i + 1] * sc);
+        ctx.lineTo(cam.tx + segs[i + 2] * sc, cam.ty - segs[i + 3] * sc);
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = widthPx;
+      ctx.stroke();
+    };
+    drawSegs(furnXY, 'rgba(15, 23, 42, 0.28)', sc > 10 ? 1.5 : 1.0);
+    drawSegs(stairXY, '#0284C7', sc > 10 ? 2.2 : 1.45);
+    drawSegs(doorXY, '#0F9D8A', sc > 10 ? 2.1 : 1.35);
+  }
+
+  function isPointInActiveZones(lx, ly, zones) {
+    if (!layers.zones || !Array.isArray(zones) || !zones.length) return false;
+    for (const z of zones) {
+      if (z.active && Array.isArray(z.polygon) && z.polygon.length >= 3 && pointInPolygon(lx, ly, z.polygon)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function buildSyncedFloorLabels() {
+    const rawLabels = state?.meta?.floors?.[0]?.labels;
+    const basePlaces = state?.base_places || [];
+    const overrides = state?.pois_override || [];
+    const mergedPlaces = state?.merged_places || [];
+    const ovByPoiId = new Map();
+    overrides.forEach(ov => {
+      if (ov && ov.poi_id) ovByPoiId.set(ov.poi_id, ov);
+    });
+
+    const consumedOverrideIds = new Set();
+    const out = [];
+
+    if (Array.isArray(rawLabels)) {
+      for (const item of rawLabels) {
+        if (!Array.isArray(item) || item.length < 3) continue;
+        let lx = Number(item[0]);
+        let ly = Number(item[1]);
+        let text = String(item[2] || '').trim();
+        let sub = String(item[3] || '').trim();
+        const prio = Number(item[4] || 1);
+        if (!Number.isFinite(lx) || !Number.isFinite(ly) || !text) continue;
+
+        const isBooth = /^Стенд\s+\d+/i.test(text);
+        let hidden = false;
+
+        // Reflect live Admin POI overrides on matching base label
+        for (const bp of basePlaces) {
+          const ov = ovByPoiId.get(bp.id);
+          if (!ov) continue;
+          const [blx, bly] = poiLocalXY(bp);
+          if (Math.hypot(blx - lx, bly - ly) < 0.8) {
+            consumedOverrideIds.add(ov.poi_id);
+            if (ov.hidden) {
+              hidden = true;
+            } else {
+              lx = Number(ov.x);
+              ly = Number(ov.y);
+              if (isBooth) {
+                if (ov.hall_num !== null && ov.hall_num !== undefined) text = 'Стенд ' + ov.hall_num;
+                sub = ov.short_name || ov.name || sub;
+              } else {
+                text = ov.short_name || ov.name || text;
+              }
+            }
+            break;
+          }
+        }
+        if (hidden) continue;
+
+        const flagship = prio >= 2 && FLAGSHIP_LABELS.has(text) ? 1 : 0;
+        out.push({lx, ly, text, sub, prio, isBooth, flagship});
+      }
+    }
+
+    // Include custom (non-base) non-hidden POIs created by admins
+    for (const poi of mergedPlaces) {
+      if (!poi || poi.hidden) continue;
+      if (!poi.custom && !consumedOverrideIds.has(poi.id)) continue;
+      if (consumedOverrideIds.has(poi.id)) continue;
+      const [lx, ly] = poiLocalXY(poi);
+      const isBooth = poi.category === 'booth';
+      const labelTxt = poi.shortName || poi.short_name || poi.name || '';
+      if (!labelTxt) continue;
+      out.push({
+        lx,
+        ly,
+        text: isBooth ? ('Стенд ' + (poiBoothNumber(poi) || '')) : labelTxt,
+        sub: isBooth ? labelTxt : '',
+        prio: poi.category === 'hall' ? 2 : 1,
+        isBooth,
+        flagship: 0
+      });
+    }
+
+    out.sort((a, b) => (b.prio - a.prio) || (b.flagship - a.flagship));
+    return out;
+  }
+
+  function drawVectorLabels(zones) {
+    const sc = cam.zoom;
+    const labels = buildSyncedFloorLabels();
+    if (!labels.length) return;
+
+    const placed = [];
+    const overlaps = rect => {
+      for (const r of placed) {
+        if (rect.x0 < r.x1 && rect.x1 > r.x0 && rect.y0 < r.y1 && rect.y1 > r.y0) return true;
+      }
+      return false;
+    };
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+
+    const majorFontSize = sc < 2.5 ? 11 : sc < 5.0 ? 11.5 : 12.5;
+    const minorFontSize = sc < 4.5 ? 10 : 11;
+
+    for (const lbl of labels) {
+      const isMajor = lbl.prio >= 2;
+      if (isMajor && sc < 1.0) continue;
+      if (!isMajor && !lbl.isBooth && sc < 2.1) continue;
+      if (lbl.isBooth) {
+        // When POI pills are visible, booths already show clean numbered pills at sc>=3.8;
+        // render crisp exhibitor company names cleanly when zoomed in (sc>=7.5).
+        if (layers.pois && sc < 7.5) continue;
+        if (!layers.pois && sc < 4.2) continue;
+      }
+      if (isPointInActiveZones(lbl.lx, lbl.ly, zones)) continue;
+
+      const [sx, sy] = localToCanvas(lbl.lx, lbl.ly);
+      if (sx < -100 || sy < -30 || sx > viewW + 100 || sy > viewH + 30) continue;
+
+      let displayText = lbl.text;
+      if (lbl.isBooth) {
+        if (layers.pois) {
+          displayText = lbl.sub || lbl.text;
+        } else if (sc >= 9.0 && lbl.sub) {
+          displayText = `${lbl.text} · ${lbl.sub}`;
+        }
+      }
+
+      const fontSize = isMajor ? majorFontSize : minorFontSize;
+      ctx.font = `${isMajor ? 600 : 500} ${fontSize}px -apple-system, BlinkMacSystemFont, Roboto, "Segoe UI", Arial, sans-serif`;
+      const tw = ctx.measureText(displayText).width;
+      const th = fontSize + 3;
+      // Offset cleanly below subtle POI anchor pin when POI layer is visible so pin NEVER obscures text!
+      const yOff = layers.pois ? (lbl.isBooth ? 15 : isMajor ? 13 : 11) : 0;
+      const lyScreen = sy + yOff;
+      const padX = 5;
+      const padY = 2;
+      const rect = {
+        x0: sx - tw * 0.5 - padX,
+        y0: lyScreen - th * 0.5 - padY,
+        x1: sx + tw * 0.5 + padX,
+        y1: lyScreen + th * 0.5 + padY
+      };
+      if (overlaps(rect)) continue;
+      placed.push(rect);
+
+      if (typeof ctx.strokeText === 'function') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+        ctx.lineWidth = isMajor ? 3.8 : 3.2;
+        ctx.strokeText(displayText, sx, lyScreen);
+      }
+      ctx.fillStyle = isMajor ? '#1E293B' : '#334155';
+      ctx.fillText(displayText, sx, lyScreen);
+    }
+    ctx.restore();
+  }
+
+  function drawVectorHud() {
+    if (!useVector() || viewW < 220 || viewH < 180) return;
+    const sc = cam.zoom;
+    ctx.save();
+
+    // Top-right north-up indicator matching mobile mv/navigator orientation
+    const drawerOpen = Boolean($('map-inspector-drawer') && !$('map-inspector-drawer').hidden);
+    const nx = drawerOpen ? Math.max(40, viewW - 384) : viewW - 26;
+    const ny = 24;
+    ctx.beginPath();
+    ctx.arc(nx, ny, 14, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#0F9D8A';
+    ctx.font = '700 10px -apple-system, Roboto, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N↑', nx, ny + 0.5);
+
+    // Bottom-left metric scale bar positioned cleanly above #map-coords-readout
+    const steps = [1, 2, 5, 10, 20, 25, 50, 100];
+    let niceM = 50;
+    for (const m of steps) {
+      if (m * sc >= 46 && m * sc <= 130) {
+        niceM = m;
+        break;
+      }
+      if (m * sc < 46) niceM = m;
+    }
+    const barPx = Math.max(24, Math.min(140, niceM * sc));
+    const bx = 20;
+    const by = viewH - 52;
+    ctx.beginPath();
+    ctx.roundRect(bx - 6, by - 17, barPx + 12, 23, 6);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 4);
+    ctx.lineTo(bx, by);
+    ctx.lineTo(bx + barPx, by);
+    ctx.lineTo(bx + barPx, by - 4);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = '#334155';
+    ctx.font = '600 10px -apple-system, Roboto, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(`${niceM} м`, bx + barPx * 0.5, by - 3);
+    ctx.restore();
   }
 
   function drawHatchOverlay(drawPathFn, color, angle = -Math.PI / 4, step = 11) {
@@ -1806,12 +3051,13 @@ const mapEditor = (() => {
     const dpr = canvas.width / Math.max(1, viewW);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Background canvas
-    ctx.fillStyle = '#F7F9FC';
+    const vectorMode = useVector();
+
+    // Layer 1: Clean #F4F7F8 mv/navigator background (or fallback #F7F9FC grid when offline)
+    ctx.fillStyle = vectorMode ? '#F4F7F8' : '#F7F9FC';
     ctx.fillRect(0, 0, viewW, viewH);
 
-    // Subtle metric dot grid when zoomed out or image missing
-    if (!imageReady) {
+    if (!vectorMode && !imageReady) {
       ctx.fillStyle = '#DCE3EE';
       const step = 28;
       for (let gx = (cam.tx % step + step) % step; gx < viewW; gx += step) {
@@ -1821,22 +3067,24 @@ const mapEditor = (() => {
       }
     }
 
-    // 1. Floor-2 Map Image
-    if (imageReady && image) {
+    // Layers 2–6: Vector floor2.bin (exact 1:1 mv/navigator) OR graceful fallback PNG
+    if (vectorMode) {
+      drawVectorGeometry();
+    } else if (imageReady && image) {
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(image, cam.tx, cam.ty, image.naturalWidth * cam.zoom, image.naturalHeight * cam.zoom);
       ctx.restore();
-    } else if (imageError) {
-      drawPillLabel(viewW * 0.5, viewH * 0.5, 'Изображение схемы недоступно — работают метрические координаты', '#FFFFFF', '#4E5B6B', '#E6E9F0');
+    } else if (imageError && vectorFailed) {
+      drawPillLabel(viewW * 0.5, viewH * 0.5, 'Схема недоступна — работают метрические координаты', '#FFFFFF', '#4E5B6B', '#E6E9F0');
     }
 
     const closures = state?.closures || [];
     const pois = state?.merged_places || [];
     const zones = state?.masked_zones || [];
 
-    // 2. Masked Zones (#daeeec with dashed outline in Admin)
+    // Dynamic Admin Masked Zones (#DAEEEC fill + subtle dashed #0F9D8A border in Admin)
     if (layers.zones) {
       zones.forEach(z => {
         const poly = Array.isArray(z.polygon) ? z.polygon : [];
@@ -1845,7 +3093,7 @@ const mapEditor = (() => {
         const isHov = mode === 'zones' && z.id === hoverZoneId;
         ctx.save();
         drawPolygonCanvas(poly);
-        ctx.fillStyle = z.active ? 'rgba(218, 238, 236, 0.88)' : 'rgba(143, 157, 173, 0.24)';
+        ctx.fillStyle = z.active ? 'rgba(218, 238, 236, 0.92)' : 'rgba(143, 157, 173, 0.24)';
         ctx.fill();
         ctx.setLineDash([7, 5]);
         ctx.lineWidth = isSel ? 2.6 : isHov ? 2.2 : 1.7;
@@ -1872,7 +3120,12 @@ const mapEditor = (() => {
       });
     }
 
-    // 3. Closures (Active = translucent red #EF4444 + striped border; Inactive = muted gray)
+    // Layer 7: Crisp non-overlapping text labels directly from meta.floors[0].labels (vector mode)
+    if (vectorMode) {
+      drawVectorLabels(zones);
+    }
+
+    // Dynamic Admin Closures (translucent #EF4444 circle/polygon + crisp dashed border + label)
     if (layers.closures) {
       closures.forEach(c => {
         const isSel = mode === 'closures' && c.id === selectedClosureId;
@@ -1882,9 +3135,14 @@ const mapEditor = (() => {
         const fillCol = active ? 'rgba(239, 68, 68, 0.22)' : 'rgba(143, 157, 173, 0.22)';
         const hatchCol = active ? 'rgba(239, 68, 68, 0.24)' : 'rgba(143, 157, 173, 0.18)';
 
-        if (c.kind === 'circle' && Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.y))) {
-          const [sx, sy] = localToCanvas(c.x, c.y);
-          const rPx = Math.max(10, metresToImgPx(c.radius_m || 4) * cam.zoom);
+        const isLiveCircleEdit = isSel && closureKind === 'circle' && !isViewer() && Array.isArray(closureDraftCenter);
+        const effX = isLiveCircleEdit ? closureDraftCenter[0] : c.x;
+        const effY = isLiveCircleEdit ? closureDraftCenter[1] : c.y;
+        const effR = isLiveCircleEdit && isFiniteNum(closureDraftRadius) ? Number(closureDraftRadius) : (Number(c.radius_m) || 4);
+
+        if (c.kind === 'circle' && isFiniteNum(effX) && isFiniteNum(effY)) {
+          const [sx, sy] = localToCanvas(effX, effY);
+          const rPx = Math.max(10, metresToCanvasPx(effR));
           const pathFn = () => {
             ctx.beginPath();
             ctx.arc(sx, sy, rPx, 0, Math.PI * 2);
@@ -1926,7 +3184,7 @@ const mapEditor = (() => {
           ctx.fillRect(sx - 4.5, sy - 1.4, 9, 2.8);
           ctx.restore();
 
-          const tag = c.title + ' · ' + Number(c.radius_m || 4).toFixed(1) + ' м';
+          const tag = c.title + ' · ' + effR.toFixed(1) + ' м';
           drawPillLabel(sx, sy - rPx - 14, tag, active ? 'rgba(255,255,255,0.96)' : 'rgba(244,245,247,0.94)', active ? '#B91C1C' : '#64748B', active ? '#FCA5A5' : '#D4DAE5');
         } else if (c.kind === 'polygon' && Array.isArray(c.polygon) && c.polygon.length >= 3) {
           const pathFn = () => drawPolygonCanvas(c.polygon);
@@ -1969,11 +3227,13 @@ const mapEditor = (() => {
       });
     }
 
-    // 4. POIs & Booths
+    // Dynamic Admin POIs & Booths — clean subtle pins / compact booth pills that NEVER hide room names!
     if (layers.pois) {
       const q = searchQuery.trim().toLocaleLowerCase('ru');
+      const showBoothPills = vectorMode ? cam.zoom >= 3.8 : cam.zoom >= 0.55;
       let hoveredPoiObj = null;
       let selectedPoiObj = null;
+      const searchMatches = [];
 
       pois.forEach(poi => {
         const isDragged = draggingPoi && draggingPoi.poi.id === poi.id;
@@ -1982,70 +3242,138 @@ const mapEditor = (() => {
         if (sx < -40 || sy < -40 || sx > viewW + 40 || sy > viewH + 40) return;
 
         const isSel = mode === 'pois' && poi.id === selectedPoiId;
-        const isHov = mode === 'pois' && poi.id === hoverPoiId;
+        const isHov = (mode === 'pois' || mode === 'view') && poi.id === hoverPoiId;
         const matchesSearch = !q || [poi.name, poi.shortName, poi.short_name, poi.id, POI_CATEGORIES[poi.category]].filter(Boolean).join(' ').toLocaleLowerCase('ru').includes(q);
         const hiddenPoi = Boolean(poi.hidden);
         const color = poiPinColor(poi.category);
-        const radius = isSel || isDragged ? 13 : isHov ? 11.5 : poi.category === 'booth' ? 8.5 : 10;
+        const isActive = isSel || isDragged;
 
         ctx.save();
-        ctx.globalAlpha = hiddenPoi ? 0.42 : matchesSearch ? 1.0 : 0.25;
+        ctx.globalAlpha = hiddenPoi ? 0.42 : matchesSearch ? 1.0 : 0.22;
 
-        if (isSel || isDragged) {
+        if (isActive || (q && matchesSearch)) {
           ctx.beginPath();
-          ctx.arc(sx, sy, radius + 5, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(53, 106, 255, 0.22)';
+          ctx.arc(sx, sy, isActive ? 13 : 10, 0, Math.PI * 2);
+          ctx.fillStyle = isActive ? 'rgba(53, 106, 255, 0.24)' : 'rgba(15, 157, 138, 0.20)';
           ctx.fill();
         }
 
-        ctx.beginPath();
-        ctx.arc(sx, sy, radius, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-
-        if (hiddenPoi) {
-          ctx.setLineDash([3, 2]);
-          ctx.strokeStyle = '#2A333D';
-          ctx.lineWidth = 1.6;
-        } else {
-          ctx.strokeStyle = isSel ? '#252650' : '#FFFFFF';
-          ctx.lineWidth = isSel ? 2.6 : 1.8;
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Pin inner badge glyph/number
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = '700 ' + (radius >= 11 ? '10px' : '8.5px') + ' Roboto, Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(poiPinText(poi), sx, sy + 0.5);
-
-        // Overridden/custom indicator dot
-        if (poi.overridden || poi.custom) {
+        if (poi.category === 'booth' && (showBoothPills || isActive || isHov)) {
+          // Crisp compact numbered booth pill (9..31) — never hides neighboring text
+          const numTxt = poiBoothNumber(poi) || 'С';
+          const pillW = Math.max(16, numTxt.length * 7 + 7);
+          const pillH = isActive ? 17 : 14;
           ctx.beginPath();
-          ctx.arc(sx + radius * 0.72, sy - radius * 0.72, 3.6, 0, Math.PI * 2);
-          ctx.fillStyle = '#FFD900';
+          ctx.roundRect(sx - pillW * 0.5, sy - pillH * 0.5, pillW, pillH, 4);
+          ctx.fillStyle = isActive ? '#356AFF' : '#FFFFFF';
           ctx.fill();
-          ctx.strokeStyle = '#252650';
-          ctx.lineWidth = 1.1;
+          if (hiddenPoi) {
+            ctx.setLineDash([2.5, 2]);
+            ctx.strokeStyle = '#64748B';
+            ctx.lineWidth = 1.4;
+          } else {
+            ctx.strokeStyle = isActive ? '#252650' : isHov ? '#356AFF' : '#0F9D8A';
+            ctx.lineWidth = isActive ? 2.0 : 1.4;
+          }
           ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = isActive ? '#FFFFFF' : '#1E293B';
+          ctx.font = `700 ${isActive ? 10 : 9}px -apple-system, Roboto, Arial, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(numTxt, sx, sy + 0.5);
+
+          if (poi.overridden || poi.custom) {
+            ctx.beginPath();
+            ctx.arc(sx + pillW * 0.5, sy - pillH * 0.5, 3.0, 0, Math.PI * 2);
+            ctx.fillStyle = '#F59E0B';
+            ctx.fill();
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+          }
+        } else if ((poi.category === 'entrance' || poi.category === 'escalator') && !isActive) {
+          // Compact mv/navigator escalator/entrance rounded square badge
+          const hs = isHov ? 8 : 7;
+          ctx.beginPath();
+          ctx.roundRect(sx - hs, sy - hs, hs * 2, hs * 2, 4);
+          ctx.fillStyle = '#0284C7';
+          ctx.fill();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = '700 9.5px -apple-system, Roboto, Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('⇅', sx, sy + 0.5);
+
+          if (poi.overridden || poi.custom) {
+            ctx.beginPath();
+            ctx.arc(sx + hs, sy - hs, 3.0, 0, Math.PI * 2);
+            ctx.fillStyle = '#F59E0B';
+            ctx.fill();
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+          }
+        } else {
+          // Clean subtle anchor dot (NO giant "З" circle covering room titles!)
+          const radius = isActive ? 7.5 : isHov ? 6.0 : poi.category === 'booth' ? 3.5 : poi.category === 'hall' ? 4.5 : 4.0;
+          ctx.beginPath();
+          ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+          ctx.fillStyle = isActive ? '#356AFF' : color;
+          ctx.fill();
+
+          if (hiddenPoi) {
+            ctx.setLineDash([2.5, 2]);
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 1.5;
+          } else {
+            ctx.strokeStyle = isActive ? '#252650' : '#FFFFFF';
+            ctx.lineWidth = isActive ? 2.4 : 1.7;
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          if (isActive) {
+            ctx.beginPath();
+            ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fill();
+          }
+
+          if (poi.overridden || poi.custom) {
+            ctx.beginPath();
+            ctx.arc(sx + radius * 0.85, sy - radius * 0.85, 2.8, 0, Math.PI * 2);
+            ctx.fillStyle = '#F59E0B';
+            ctx.fill();
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+          }
         }
         ctx.restore();
 
         if (isHov) hoveredPoiObj = {poi, sx, sy, lx, ly};
-        if (isSel || isDragged) selectedPoiObj = {poi, sx, sy, lx, ly, isDragged};
+        if (isActive) selectedPoiObj = {poi, sx, sy, lx, ly, isDragged};
+        if (q && matchesSearch && !isActive && !isHov && searchMatches.length < 6) {
+          searchMatches.push({poi, sx, sy});
+        }
       });
 
+      searchMatches.forEach(item => {
+        drawPillLabel(item.sx, item.sy - 20, item.poi.shortName || item.poi.name, 'rgba(37, 38, 80, 0.90)', '#FFFFFF');
+      });
       if (hoveredPoiObj && (!selectedPoiObj || selectedPoiObj.poi.id !== hoveredPoiObj.poi.id)) {
         const lbl = hoveredPoiObj.poi.shortName || hoveredPoiObj.poi.name;
-        drawPillLabel(hoveredPoiObj.sx, hoveredPoiObj.sy - 24, lbl, '#252650', '#FFFFFF');
+        drawPillLabel(hoveredPoiObj.sx, hoveredPoiObj.sy - 22, lbl, '#252650', '#FFFFFF');
       }
       if (selectedPoiObj) {
         const lbl = selectedPoiObj.isDragged
           ? `${selectedPoiObj.poi.shortName || selectedPoiObj.poi.name} (${selectedPoiObj.lx.toFixed(1)}, ${selectedPoiObj.ly.toFixed(1)} м)`
           : (selectedPoiObj.poi.name + (selectedPoiObj.poi.hidden ? ' · скрыта' : ''));
-        drawPillLabel(selectedPoiObj.sx, selectedPoiObj.sy - 26, lbl, '#252650', '#FFFFFF');
+        drawPillLabel(selectedPoiObj.sx, selectedPoiObj.sy - 24, lbl, '#252650', '#FFFFFF');
       }
     }
 
@@ -2057,7 +3385,7 @@ const mapEditor = (() => {
         if (target) {
           const isPlaced = Boolean(closureDraftCenter);
           const [sx, sy] = localToCanvas(target[0], target[1]);
-          const rPx = Math.max(10, metresToImgPx(closureDraftRadius) * cam.zoom);
+          const rPx = Math.max(10, metresToCanvasPx(closureDraftRadius));
           ctx.save();
           ctx.beginPath();
           ctx.arc(sx, sy, rPx, 0, Math.PI * 2);
@@ -2113,6 +3441,11 @@ const mapEditor = (() => {
       if (mode === 'zones' && zoneDraftPoly.length > 0) {
         drawDraftPolygon(zoneDraftPoly, zonePolyClosed, '#0F9D8A', 'rgba(218, 238, 236, 0.85)');
       }
+    }
+
+    // Subtle North-up compass & metric scale bar in vector mode
+    if (vectorMode) {
+      drawVectorHud();
     }
   }
 
@@ -2190,9 +3523,9 @@ const mapEditor = (() => {
     const closures = state?.closures || [];
     for (let i = closures.length - 1; i >= 0; i--) {
       const c = closures[i];
-      if (c.kind === 'circle' && Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.y))) {
+      if (c.kind === 'circle' && isFiniteNum(c.x) && isFiniteNum(c.y)) {
         const [cx, cy] = localToCanvas(c.x, c.y);
-        const rPx = Math.max(14, metresToImgPx(c.radius_m || 4) * cam.zoom);
+        const rPx = Math.max(14, metresToCanvasPx(c.radius_m || 4));
         if (Math.hypot(sx - cx, sy - cy) <= rPx + 4) return c;
       } else if (c.kind === 'polygon' && Array.isArray(c.polygon) && c.polygon.length >= 3) {
         if (pointInPolygon(lx, ly, c.polygon)) return c;
@@ -2219,7 +3552,7 @@ const mapEditor = (() => {
   function syncCanvasHint() {
     const hint = $('map-canvas-hint');
     if (!hint) return;
-    if (isViewer()) {
+    if (isViewer() || mode === 'view') {
       hint.hidden = true;
       return;
     }
@@ -2258,7 +3591,7 @@ const mapEditor = (() => {
       canvas.classList.add('is-grabbing');
       return;
     }
-    if (mode === 'pois' && hoverPoiId && !addingPoi) {
+    if ((mode === 'pois' || mode === 'view') && hoverPoiId && !addingPoi) {
       canvas.classList.add('is-pointer');
       return;
     }
@@ -2270,7 +3603,7 @@ const mapEditor = (() => {
       canvas.classList.add('is-pointer');
       return;
     }
-    if (!isViewer()) {
+    if (!isViewer() && mode !== 'view') {
       if ((mode === 'closures' && (!selectedClosureId || closureKind === 'polygon')) ||
           (mode === 'pois' && addingPoi) ||
           (mode === 'zones' && !selectedZoneId)) {
@@ -2281,8 +3614,16 @@ const mapEditor = (() => {
 
   /* ---- Mode & Form Controllers ---- */
 
+  function setLayersPopoverOpen(open) {
+    const btn = $('map-layers-btn');
+    const pop = $('map-layers-popover');
+    if (!btn || !pop) return;
+    pop.hidden = !open;
+    btn.setAttribute('aria-expanded', String(Boolean(open)));
+  }
+
   function setMode(nextMode) {
-    mode = nextMode;
+    mode = ['view', 'closures', 'pois', 'zones'].includes(nextMode) ? nextMode : 'view';
     addingPoi = false;
     draftNewPoiPos = null;
     document.querySelectorAll('[data-map-mode]').forEach(btn => {
@@ -2290,6 +3631,10 @@ const mapEditor = (() => {
       btn.classList.toggle('selected', active);
       btn.setAttribute('aria-selected', String(active));
     });
+    const drawer = $('map-inspector-drawer');
+    const drawerTitle = $('map-drawer-title');
+    if (drawer) drawer.hidden = mode === 'view';
+    if (drawerTitle && DRAWER_TITLES[mode]) drawerTitle.textContent = DRAWER_TITLES[mode];
     if ($('map-panel-closures')) $('map-panel-closures').hidden = mode !== 'closures';
     if ($('map-panel-pois')) $('map-panel-pois').hidden = mode !== 'pois';
     if ($('map-panel-zones')) $('map-panel-zones').hidden = mode !== 'zones';
@@ -2341,6 +3686,7 @@ const mapEditor = (() => {
   }
 
   function editClosure(c) {
+    if (mode !== 'closures') setMode('closures');
     selectedClosureId = c.id;
     setClosureKind(c.kind === 'polygon' ? 'polygon' : 'circle');
     if ($('closure-form-heading')) $('closure-form-heading').textContent = isViewer() ? 'Просмотр перекрытия' : 'Редактирование перекрытия';
@@ -2349,9 +3695,9 @@ const mapEditor = (() => {
     if ($('closure-active')) $('closure-active').checked = Boolean(c.active);
     if ($('closure-form-error')) $('closure-form-error').textContent = '';
     if (c.kind === 'circle') {
-      closureDraftCenter = Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.y)) ? [Number(c.x), Number(c.y)] : null;
-      closureDraftRadius = Number(c.radius_m) || 4.0;
-      if ($('closure-radius')) $('closure-radius').value = String(Math.max(1.5, Math.min(15, closureDraftRadius)));
+      closureDraftCenter = isFiniteNum(c.x) && isFiniteNum(c.y) ? [Number(c.x), Number(c.y)] : null;
+      closureDraftRadius = isFiniteNum(c.radius_m) ? Number(c.radius_m) : 4.0;
+      if ($('closure-radius')) $('closure-radius').value = String(Math.max(0.5, Math.min(60, closureDraftRadius)));
       if ($('closure-radius-val')) $('closure-radius-val').textContent = closureDraftRadius.toFixed(1) + ' м';
       if ($('closure-x')) $('closure-x').value = closureDraftCenter ? String(round2(closureDraftCenter[0])) : '';
       if ($('closure-y')) $('closure-y').value = closureDraftCenter ? String(round2(closureDraftCenter[1])) : '';
@@ -2395,6 +3741,7 @@ const mapEditor = (() => {
   }
 
   function selectPoi(poi) {
+    if (poi && mode !== 'pois') setMode('pois');
     addingPoi = false;
     draftNewPoiPos = null;
     syncPoiAddButton();
@@ -2477,6 +3824,7 @@ const mapEditor = (() => {
   }
 
   function editZone(z) {
+    if (mode !== 'zones') setMode('zones');
     selectedZoneId = z.id;
     zoneDraftPoly = Array.isArray(z.polygon) ? z.polygon.map(p => [Number(p[0]), Number(p[1])]) : [];
     zonePolyClosed = zoneDraftPoly.length >= 3;
@@ -2538,7 +3886,7 @@ const mapEditor = (() => {
       mainBtn.append(dot, copy);
       mainBtn.onclick = () => {
         editClosure(c);
-        if (c.kind === 'circle' && Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.y))) {
+        if (c.kind === 'circle' && isFiniteNum(c.x) && isFiniteNum(c.y)) {
           focusLocal(c.x, c.y, 0.72);
         } else if (Array.isArray(c.polygon) && c.polygon.length) {
           const [cx, cy] = polygonCentroid(c.polygon);
@@ -2552,7 +3900,7 @@ const mapEditor = (() => {
         const toggleBtn = el('button', c.active ? 'Выкл.' : 'Вкл.', 'quiet');
         toggleBtn.type = 'button';
         toggleBtn.onclick = () => action(toggleBtn, async () => {
-          await v1Api('/api/v1/admin/map/closures/' + pathId(c.id), 'PATCH', {active: !c.active});
+          await api('/admin/api/map/closures/' + pathId(c.id), 'PATCH', {active: !c.active});
           await reloadState();
           status('Перекрытие «' + c.title + '» ' + (!c.active ? 'активировано.' : 'отключено.'));
         });
@@ -2562,7 +3910,7 @@ const mapEditor = (() => {
         delBtn.setAttribute('aria-label', 'Удалить перекрытие ' + c.title);
         delBtn.onclick = () => action(delBtn, async () => {
           if (!confirm('Удалить перекрытие «' + c.title + '»?')) return;
-          await v1Api('/api/v1/admin/map/closures/' + pathId(c.id), 'DELETE');
+          await api('/admin/api/map/closures/' + pathId(c.id), 'DELETE');
           if (selectedClosureId === c.id) resetClosureForm();
           await reloadState();
           status('Перекрытие удалено.');
@@ -2661,7 +4009,7 @@ const mapEditor = (() => {
         const toggleBtn = el('button', z.active ? 'Выкл.' : 'Вкл.', 'quiet');
         toggleBtn.type = 'button';
         toggleBtn.onclick = () => action(toggleBtn, async () => {
-          await v1Api('/api/v1/admin/map/zones/' + pathId(z.id), 'PATCH', {active: !z.active});
+          await api('/admin/api/map/zones/' + pathId(z.id), 'PATCH', {active: !z.active});
           await reloadState();
           status('Скрытая зона «' + z.label + '» ' + (!z.active ? 'включена.' : 'отключена.'));
         });
@@ -2671,7 +4019,7 @@ const mapEditor = (() => {
         delBtn.setAttribute('aria-label', 'Удалить скрытую зону ' + z.label);
         delBtn.onclick = () => action(delBtn, async () => {
           if (!confirm('Удалить скрытую зону «' + z.label + '»?')) return;
-          await v1Api('/api/v1/admin/map/zones/' + pathId(z.id), 'DELETE');
+          await api('/admin/api/map/zones/' + pathId(z.id), 'DELETE');
           if (selectedZoneId === z.id) resetZoneForm();
           await reloadState();
           status('Скрытая зона удалена.');
@@ -2721,6 +4069,11 @@ const mapEditor = (() => {
     ['closure-new-btn', 'zone-new-btn'].forEach(id => {
       if ($(id)) $(id).hidden = readonly;
     });
+    if (readonly) {
+      ['closure-delete', 'zone-delete', 'poi-revert'].forEach(id => {
+        if ($(id)) $(id).hidden = true;
+      });
+    }
     document.querySelectorAll('[data-closure-kind]').forEach(b => { b.disabled = readonly; });
     syncPoiAddButton();
     syncClosurePolyUI();
@@ -2739,6 +4092,15 @@ const mapEditor = (() => {
     const [lxRaw, lyRaw] = canvasToLocal(sx, sy);
     const lx = round2(lxRaw);
     const ly = round2(lyRaw);
+
+    if (mode === 'view') {
+      const hitPoi = hitTestPoi(sx, sy);
+      if (hitPoi) {
+        setMode('pois');
+        selectPoi(hitPoi);
+      }
+      return;
+    }
 
     if (mode === 'closures') {
       if (closureKind === 'polygon' && !isViewer()) {
@@ -2876,7 +4238,7 @@ const mapEditor = (() => {
     const x = round2(nextX);
     const y = round2(nextY);
     try {
-      await v1Api('/api/v1/admin/map/pois/' + pathId(poi.id), 'PATCH', {x, y});
+      await api('/admin/api/map/pois/' + pathId(poi.id), 'PATCH', {x, y});
       await reloadState();
       const updated = (state?.merged_places || []).find(p => p.id === poi.id);
       if (updated) selectPoi(updated);
@@ -2947,6 +4309,7 @@ const mapEditor = (() => {
         const midY = (pts[0].y + pts[1].y) * 0.5;
         cam.tx += midX - pinchState.midX;
         cam.ty += midY - pinchState.midY;
+        cam.userMoved = true;
         zoomAt(dist / pinchState.dist, midX, midY);
         pinchState = {dist, midX, midY};
         return;
@@ -2962,6 +4325,7 @@ const mapEditor = (() => {
           if (pointerAction.type === 'pan') {
             cam.tx = pointerAction.origTx + dx;
             cam.ty = pointerAction.origTy + dy;
+            cam.userMoved = true;
             scheduleDraw();
           } else if (pointerAction.type === 'drag-poi') {
             draggingPoi = {poi: pointerAction.poi, x: round2(hoverLocal[0]), y: round2(hoverLocal[1])};
@@ -2980,7 +4344,7 @@ const mapEditor = (() => {
       const prevPoi = hoverPoiId;
       const prevCls = hoverClosureId;
       const prevZone = hoverZoneId;
-      hoverPoiId = mode === 'pois' ? (hitTestPoi(sx, sy)?.id || null) : null;
+      hoverPoiId = (mode === 'pois' || mode === 'view') ? (hitTestPoi(sx, sy)?.id || null) : null;
       hoverClosureId = mode === 'closures' ? (hitTestClosure(sx, sy)?.id || null) : null;
       hoverZoneId = mode === 'zones' ? (hitTestZone(sx, sy)?.id || null) : null;
       syncCursor();
@@ -3040,7 +4404,28 @@ const mapEditor = (() => {
 
   function bindUiControls() {
     document.querySelectorAll('[data-map-mode]').forEach(btn => {
-      btn.addEventListener('click', () => setMode(btn.dataset.mapMode));
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.mapMode || 'view';
+        if (target !== 'view' && mode === target) {
+          setMode('view');
+        } else {
+          setMode(target);
+        }
+      });
+    });
+    $('map-drawer-close')?.addEventListener('click', () => setMode('view'));
+    $('map-layers-btn')?.addEventListener('click', event => {
+      event.stopPropagation();
+      const pop = $('map-layers-popover');
+      if (!pop) return;
+      setLayersPopoverOpen(pop.hidden);
+    });
+    document.addEventListener('pointerdown', event => {
+      const pop = $('map-layers-popover');
+      const btn = $('map-layers-btn');
+      if (!pop || pop.hidden) return;
+      if (pop.contains(event.target) || btn?.contains(event.target)) return;
+      setLayersPopoverOpen(false);
     });
     document.querySelectorAll('[data-closure-kind]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -3068,7 +4453,10 @@ const mapEditor = (() => {
     $('map-zoom-in')?.addEventListener('click', () => zoomAt(1.25));
     $('map-zoom-out')?.addEventListener('click', () => zoomAt(0.8));
     $('map-zoom-reset')?.addEventListener('click', () => fitView());
-    $('map-refresh')?.addEventListener('click', () => action($('map-refresh'), () => reloadState(true)));
+    $('map-refresh')?.addEventListener('click', () => {
+      setLayersPopoverOpen(false);
+      action($('map-refresh'), () => reloadState(true));
+    });
 
     $('map-layer-closures')?.addEventListener('change', e => { layers.closures = e.target.checked; scheduleDraw(); });
     $('map-layer-pois')?.addEventListener('change', e => { layers.pois = e.target.checked; scheduleDraw(); });
@@ -3153,7 +4541,7 @@ const mapEditor = (() => {
           kind: 'circle',
           x: round2(xv),
           y: round2(yv),
-          radius_m: Number($('closure-radius').value) || 4.0,
+          radius_m: isFiniteNum(closureDraftRadius) ? Number(closureDraftRadius) : (Number($('closure-radius').value) || 4.0),
           active
         };
       } else {
@@ -3173,10 +4561,10 @@ const mapEditor = (() => {
       saveBtn.disabled = true;
       try {
         if (selectedClosureId) {
-          await v1Api('/api/v1/admin/map/closures/' + pathId(selectedClosureId), 'PATCH', payload);
+          await api('/admin/api/map/closures/' + pathId(selectedClosureId), 'PATCH', payload);
           status('Перекрытие «' + title + '» обновлено.');
         } else {
-          await v1Api('/api/v1/admin/map/closures', 'POST', payload);
+          await api('/admin/api/map/closures', 'POST', payload);
           status('Перекрытие «' + title + '» добавлено на карту.');
         }
         resetClosureForm();
@@ -3191,7 +4579,7 @@ const mapEditor = (() => {
     $('closure-delete')?.addEventListener('click', () => action($('closure-delete'), async () => {
       if (!selectedClosureId || isViewer()) return;
       if (!confirm('Удалить выбранное перекрытие?')) return;
-      await v1Api('/api/v1/admin/map/closures/' + pathId(selectedClosureId), 'DELETE');
+      await api('/admin/api/map/closures/' + pathId(selectedClosureId), 'DELETE');
       resetClosureForm();
       await reloadState();
       status('Перекрытие удалено.');
@@ -3258,10 +4646,10 @@ const mapEditor = (() => {
       try {
         let saved;
         if (selectedPoiId) {
-          saved = await v1Api('/api/v1/admin/map/pois/' + pathId(selectedPoiId), 'PATCH', payload);
+          saved = await api('/admin/api/map/pois/' + pathId(selectedPoiId), 'PATCH', payload);
           status('Точка «' + name + '» сохранена.');
         } else {
-          saved = await v1Api('/api/v1/admin/map/pois', 'POST', payload);
+          saved = await api('/admin/api/map/pois', 'POST', payload);
           addingPoi = false;
           draftNewPoiPos = null;
           syncPoiAddButton();
@@ -3286,7 +4674,7 @@ const mapEditor = (() => {
         ? `Удалить пользовательскую точку «${currentPoi.name}»?`
         : `Сбросить правки точки «${currentPoi.name}» к базовой схеме?`;
       if (!confirm(msg)) return;
-      await v1Api('/api/v1/admin/map/pois/' + pathId(currentPoi.override_id || currentPoi.id), 'DELETE');
+      await api('/admin/api/map/pois/' + pathId(currentPoi.override_id || currentPoi.id), 'DELETE');
       await reloadState();
       const restored = (state?.merged_places || []).find(p => p.id === currentPoi.id);
       selectPoi(restored || null);
@@ -3345,10 +4733,10 @@ const mapEditor = (() => {
       saveBtn.disabled = true;
       try {
         if (selectedZoneId) {
-          await v1Api('/api/v1/admin/map/zones/' + pathId(selectedZoneId), 'PATCH', payload);
+          await api('/admin/api/map/zones/' + pathId(selectedZoneId), 'PATCH', payload);
           status('Скрытая зона «' + label + '» обновлена.');
         } else {
-          await v1Api('/api/v1/admin/map/zones', 'POST', payload);
+          await api('/admin/api/map/zones', 'POST', payload);
           status('Скрытая зона «' + label + '» добавлена.');
         }
         resetZoneForm();
@@ -3363,24 +4751,27 @@ const mapEditor = (() => {
     $('zone-delete')?.addEventListener('click', () => action($('zone-delete'), async () => {
       if (!selectedZoneId || isViewer()) return;
       if (!confirm('Удалить выбранную скрытую зону?')) return;
-      await v1Api('/api/v1/admin/map/zones/' + pathId(selectedZoneId), 'DELETE');
+      await api('/admin/api/map/zones/' + pathId(selectedZoneId), 'DELETE');
       resetZoneForm();
       await reloadState();
       status('Скрытая зона удалена.');
     }));
 
     // Admin-only full blueprint reset
-    $('map-reset-blueprint')?.addEventListener('click', () => action($('map-reset-blueprint'), async () => {
-      if (!isAdminRole()) return;
-      if (!confirm('Сбросить карту к базовой схеме? Все перекрытия, правки точек и скрытые зоны будут удалены безвозвратно.')) return;
-      const res = await v1Api('/api/v1/admin/map/reset', 'POST');
-      resetClosureForm();
-      selectPoi(null);
-      resetZoneForm();
-      await reloadState();
-      const clr = res?.cleared || {};
-      status(`Карта сброшена к базовой схеме (удалено перекрытий: ${clr.closures || 0}, правок точек: ${clr.pois_override || 0}, скрытых зон: ${clr.masked_zones || 0}).`);
-    }));
+    $('map-reset-blueprint')?.addEventListener('click', () => {
+      setLayersPopoverOpen(false);
+      action($('map-reset-blueprint'), async () => {
+        if (!isAdminRole()) return;
+        if (!confirm('Сбросить карту к базовой схеме? Все перекрытия, правки точек и скрытые зоны будут удалены безвозвратно.')) return;
+        const res = await api('/admin/api/map/reset', 'POST');
+        resetClosureForm();
+        selectPoi(null);
+        resetZoneForm();
+        await reloadState();
+        const clr = res?.cleared || {};
+        status(`Карта сброшена к базовой схеме (удалено перекрытий: ${clr.closures || 0}, правок точек: ${clr.pois_override || 0}, скрытых зон: ${clr.masked_zones || 0}).`);
+      });
+    });
 
     // Keyboard shortcuts while Map tab is active
     document.addEventListener('keydown', event => {
@@ -3394,6 +4785,12 @@ const mapEditor = (() => {
         return;
       }
       if (event.key === 'Escape') {
+        const pop = $('map-layers-popover');
+        if (pop && !pop.hidden) {
+          setLayersPopoverOpen(false);
+          $('map-layers-btn')?.focus();
+          return;
+        }
         if (addingPoi) {
           addingPoi = false;
           draftNewPoiPos = null;
@@ -3468,25 +4865,11 @@ const mapEditor = (() => {
   }
 
   async function fetchMapState() {
-    if (isViewer()) {
-      const pub = await v1Api('/api/v1/map/base', 'GET', undefined, {auth: false});
-      return {
-        revision: pub.revision || '',
-        floor: pub.floor || 2,
-        meta: pub.meta || null,
-        event_map: pub.event_map || null,
-        base_places: pub.pois || [],
-        merged_places: pub.pois || [],
-        pois_override: pub.pois_override || [],
-        closures: pub.closures || [],
-        masked_zones: pub.masked_zones || [],
-        has_image: true
-      };
-    }
-    return await v1Api('/api/v1/admin/map/state');
+    return await api('/admin/api/map/state');
   }
 
   async function reloadState(announce = false) {
+    if (vectorFailed) vectorFailed = false;
     const data = await fetchMapState();
     applyState(data);
     if (announce) status('Данные карты обновлены.');
@@ -3498,7 +4881,8 @@ const mapEditor = (() => {
     init();
     if ($('map-workspace')) $('map-workspace').hidden = false;
     if ($('records')) $('records').hidden = true;
-    ensureImageLoaded();
+    setMode(mode);
+    ensureVectorLoaded();
     syncPermissions();
     renderSummary();
     renderClosureList();
@@ -3510,18 +4894,22 @@ const mapEditor = (() => {
 
   function resetSession() {
     state = null;
-    selectedClosureId = null;
-    selectedPoiId = null;
-    selectedZoneId = null;
-    closureDraftCenter = null;
-    closureDraftPoly = [];
-    closurePolyClosed = false;
-    zoneDraftPoly = [];
-    zonePolyClosed = false;
+    searchQuery = '';
+    poiCategoryFilter = '';
+    if ($('map-poi-search')) $('map-poi-search').value = '';
+    resetClosureForm();
+    selectPoi(null);
+    resetZoneForm();
+    setLayersPopoverOpen(false);
+    setMode('view');
+    ['closure-delete', 'zone-delete', 'poi-revert', 'poi-form'].forEach(id => {
+      if ($(id)) $(id).hidden = true;
+    });
     addingPoi = false;
     draftNewPoiPos = null;
     draggingPoi = null;
     cam.fitted = false;
+    cam.userMoved = false;
   }
 
   return {init, fetchMapState, applyState, syncPermissions, resetSession, fitView};
@@ -3531,39 +4919,326 @@ const mapEditor = (() => {
    Core Section Renderers & Loaders (Preserved 100%)
    ========================================================================== */
 
+function classifyCoreGroup(section, item, groupBy) {
+  if (section === 'sessions') {
+    if (groupBy === 'date') {
+      const day = String(item?.date || '').trim();
+      return {key: day || '__none__', title: day ? formatRuDayHeading(day) : 'Без даты', order: day ? 0 : 1};
+    }
+    if (groupBy === 'room') {
+      const room = String(item?.room || '').trim();
+      return {key: room || '__none__', title: room || 'Зал не указан', order: room ? 0 : 1};
+    }
+    if (groupBy === 'track') {
+      const track = sessionTrackLabel(item);
+      return {key: track, title: track, order: track === 'Общая программа' ? 2 : track === 'Организационные слоты' ? 1 : 0};
+    }
+    if (groupBy === 'status') {
+      const statusOrder = {PUBLISHED: 0, ADAPTED2027: 1, DRAFT: 2, ARCHIVE2026: 3};
+      const key = String(item?.label || 'DRAFT');
+      return {key, title: labels[key] || 'Не опубликовано', order: statusOrder[key] ?? 5};
+    }
+  }
+  if (section === 'people') {
+    if (groupBy === 'role_access') {
+      if (item.role === 'organizer' || item.role === 'admin') {
+        return {key: 'organizers', title: 'Организаторы', order: 0};
+      }
+      if (item.active) {
+        return {key: 'attendee_active', title: 'Участники · Доступ открыт', order: 1};
+      }
+      return {key: 'attendee_inactive', title: 'Участники · Доступ закрыт', order: 2};
+    }
+    if (groupBy === 'company') {
+      const company = String(item?.company || '').trim();
+      return {key: company || '__none__', title: company || 'Без организации', order: company ? 0 : 1};
+    }
+    if (groupBy === 'directory') {
+      if (item.in_directory) return {key: 'visible', title: 'В каталоге участников', order: 0};
+      if (item.active) return {key: 'hidden', title: 'Скрыты до входа', order: 1};
+      return {key: 'inactive', title: 'Доступ закрыт', order: 2};
+    }
+  }
+  if (section === 'posts') {
+    if (groupBy === 'chronology') {
+      const day = postDayKey(item);
+      return {key: day || '__none__', title: day ? formatRuDayHeading(day) : 'Без даты', order: day ? 0 : 1};
+    }
+    if (groupBy === 'status') {
+      const statusOrder = {PUBLISHED: 0, DRAFT: 1, ARCHIVE2026: 2};
+      const key = String(item?.label || 'DRAFT');
+      return {key, title: labels[key] || 'Не опубликовано', order: statusOrder[key] ?? 5};
+    }
+    if (groupBy === 'rubric') {
+      const rubric = postRubricLabel(item);
+      return {key: rubric, title: rubric, order: rubric === 'Архив 2026' ? 2 : 0};
+    }
+  }
+  if (section === 'partners') {
+    if (groupBy === 'category') {
+      const cat = partnerCategoryLabel(item);
+      return {key: cat, title: cat, order: cat === 'Партнёры саммита' ? 1 : 0};
+    }
+    if (groupBy === 'booth') {
+      const booth = partnerBoothLabel(item);
+      return {key: booth, title: booth, order: booth === 'Без стенда' ? 1 : 0};
+    }
+    if (groupBy === 'status') {
+      const statusOrder = {PUBLISHED: 0, DRAFT: 1, ARCHIVE2026: 2};
+      const key = String(item?.label || 'DRAFT');
+      return {key, title: labels[key] || 'Не опубликовано', order: statusOrder[key] ?? 5};
+    }
+  }
+  return {key: 'all', title: 'Все записи', order: 0};
+}
+
+function buildCoreRecordCard(item) {
+  const row = el('article', undefined, 'record');
+  const text = el('div', undefined, 'record-body');
+  const actions = el('div', undefined, 'actions');
+
+  if (kind === 'recovery') {
+    text.append(
+      el('h2', item.surname || 'Заявка участника'),
+      el('p', item.contact, 'contact'),
+      el('p', dateText(item.created_at), 'meta'),
+      el('span', item.status === 'pending' ? 'Ожидает помощи' : 'Заявка получена', 'badge')
+    );
+  } else if (feedback()) {
+    text.append(el('h2', kind === 'questions' ? item.text : 'Оценка: ' + item.value + ' из 5'));
+    text.append(el('p', [sessions.find(s => s.id === item.session_id)?.title || '', item.person_name, dateText(item.created_at || item.updated_at)].filter(Boolean).join(' · '), 'meta'));
+    if (kind === 'questions') {
+      text.append(el('span', labels[item.status] || 'Вопрос получен', 'badge'));
+      text.append(questionForm(item));
+    } else if (!isViewer()) {
+      actions.append(button('Удалить оценку', async () => {
+        if (!confirm('Удалить оценку? Участник сможет отправить новую.')) return;
+        await api('/admin/api/ratings/' + pathId(item.session_id) + '/' + pathId(item.person_id), 'DELETE');
+        await load();
+      }, 'quiet danger'));
+    }
+  } else if (kind === 'people') {
+    const head = el('div', undefined, 'participant-head');
+    const headCopy = el('div', undefined, 'participant-head-copy');
+    headCopy.append(el('h2', item.name || item.title || 'Участник'));
+    const orgLine = [item.company, item.position].filter(Boolean).join(' · ');
+    if (orgLine) headCopy.append(el('p', orgLine, 'meta'));
+    head.append(createAvatarNode(item.avatar_url, item.name), headCopy);
+    text.append(head);
+
+    const badgeRow = el('div', undefined, 'badge-row');
+    badgeRow.append(el('span', [labels[item.role] || 'Участник', item.active ? 'Доступ открыт' : 'Доступ закрыт'].join(' · '), 'badge ' + (item.active ? 'published' : '')));
+    if (item.in_directory) {
+      badgeRow.append(el('span', 'В каталоге', 'badge catalog-visible'));
+    } else if (item.active) {
+      const hiddenBadge = el('span', 'Скрыт до входа', 'badge catalog-hidden');
+      hiddenBadge.title = 'Появится у участников после подтверждения email и профиля или ручной публикации';
+      badgeRow.append(hiddenBadge);
+    }
+    text.append(badgeRow);
+
+    if (item.recovery_email) text.append(el('p', item.recovery_email, 'contact'));
+    const mailStates = {queued: 'Письмо в очереди', sending: 'Отправляется', sent: 'Принято почтовым сервером', failed: 'Ошибка отправки', unknown: 'Результат отправки неизвестен', cancelled: 'Отправка отменена'};
+    if (item.mail_status) {
+      text.append(el('p', (mailStates[item.mail_status.status] || item.mail_status.status) + (item.mail_status.last_error ? ' · ' + item.mail_status.last_error : ''), 'meta'));
+    }
+    const manageable = item.id !== 'admin' && (item.role !== 'organizer' || profile?.role === 'admin');
+    if (isViewer()) {
+      actions.append(button('Просмотреть', () => openEditor(item)));
+    } else if (manageable) {
+      actions.append(button('Изменить', () => openEditor(item)));
+      const more = el('details', undefined, 'participant-actions');
+      const summary = el('summary', 'Действия ⋮');
+      const menu = el('div', undefined, 'participant-actions-menu');
+      more.append(summary, menu);
+      actions.append(more);
+      menu.addEventListener('click', event => { if (typeof event.target.closest === 'function' && event.target.closest('button')) more.open = false; });
+      more.addEventListener('toggle', () => {
+        const rec = typeof more.closest === 'function' ? more.closest('.record') : null;
+        if (more.open) {
+          document.querySelectorAll('.participant-actions[open]').forEach(other => {
+            if (other !== more) other.open = false;
+          });
+          document.querySelectorAll('.record.is-menu-open').forEach(otherRec => {
+            if (otherRec !== rec) otherRec.classList.remove('is-menu-open');
+          });
+          if (rec) rec.classList.toggle('is-menu-open', more.open);
+        } else {
+          if (rec) rec.classList.toggle('is-menu-open', more.open);
+          document.querySelectorAll('.record.is-menu-open').forEach(otherRec => {
+            if (!otherRec.querySelector('.participant-actions[open]')) {
+              otherRec.classList.remove('is-menu-open');
+            }
+          });
+        }
+      });
+      if (item.active) {
+        const nextPublish = !item.in_directory;
+        menu.append(button(nextPublish ? 'Показать в каталоге' : 'Скрыть из каталога', async () => {
+          await api(endpoint('people') + '/' + pathId(item.id), 'PATCH', {publish_in_directory: nextPublish});
+          await load();
+          status(nextPublish ? 'Участник опубликован в каталоге.' : 'Участник скрыт из каталога.');
+        }));
+      }
+      if (item.code_available) {
+        menu.append(button('Показать код', async () => {
+          const ticket = generation;
+          const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code/view', 'POST', {});
+          if (ticket === generation && csrf) oneTime(result.code);
+        }));
+      }
+      if (item.recovery_email && item.active) {
+        menu.append(button('Отправить код по email', async () => {
+          if (!item.code_available) {
+            if (!confirm('Старый код восстановить нельзя. Создать новый и отправить участнику? Прежний код и сеансы перестанут работать.')) return;
+            const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code', 'POST', {});
+            oneTime(result.code);
+          } else if (!confirm((item.mail_status?.status === 'unknown' ? 'Результат предыдущей отправки неизвестен. Сначала проверьте получение письма. ' : '') + 'Отправить письмо с действующим кодом на ' + item.recovery_email + '?')) {
+            return;
+          }
+          await api(endpoint('people') + '/' + pathId(item.id) + '/invitation', 'POST', {});
+          await load();
+          status('Письмо добавлено в очередь отправки.');
+        }));
+      }
+      menu.append(button('Новый код', async () => {
+        if (!confirm('Создать новый код? Предыдущий код и все сеансы участника перестанут работать.')) return;
+        const ticket = generation;
+        const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code', 'POST', {});
+        if (ticket === generation && kind === 'people' && csrf) oneTime(result.code);
+      }));
+      menu.append(button(item.active ? 'Закрыть доступ' : 'Открыть доступ', async () => {
+        if (!confirm(item.active ? 'Закрыть участнику доступ и завершить его сеансы?' : 'Открыть участнику доступ к событию?')) return;
+        await api(endpoint('people') + '/' + pathId(item.id), 'PATCH', {active: !item.active});
+        await load();
+      }, item.active ? 'quiet danger' : 'quiet'));
+      menu.append(button('Удалить', async () => {
+        if (!confirm('Удалить участника «' + item.name + '» из списка? Код и доступ перестанут действовать.')) return;
+        await api(endpoint('people') + '/' + pathId(item.id), 'DELETE');
+        await load();
+        status('Участник удалён.');
+      }, 'quiet danger'));
+    }
+  } else {
+    text.append(el('h2', item.title || item.name));
+    const metaParts = kind === 'posts'
+      ? [item.published_at ? dateText(item.published_at) : (item.date || dateText(item.created_at)), item.room].filter(Boolean)
+      : [item.date, [item.start_time, item.end_time].filter(Boolean).join('–'), item.room].filter(Boolean);
+    if (metaParts.length) text.append(el('p', metaParts.join(' · '), 'meta'));
+    const badgeRow = el('div', undefined, 'badge-row');
+    badgeRow.append(el('span', labels[item.label] || 'Не опубликовано', 'badge ' + (item.label === 'PUBLISHED' ? 'published' : '')));
+    if (kind === 'sessions' && (item.track || item.track_id || item.kind === 'plenary')) {
+      badgeRow.append(el('span', sessionTrackLabel(item), 'badge status-info'));
+    }
+    text.append(badgeRow);
+    if (item.description) text.append(el('p', item.description, 'excerpt'));
+    if (isViewer()) {
+      actions.append(button('Просмотреть', () => openEditor(item)));
+    } else {
+      if (item.label !== 'ARCHIVE2026') actions.append(button('Изменить', () => openEditor(item)));
+      else actions.append(button('Создать копию', () => openEditor({...item, id: null, label: 'DRAFT'})));
+      const section = kind;
+      actions.append(button('Удалить', async () => {
+        if (!confirm('Удалить «' + item.title + '»? Действие нельзя отменить.')) return;
+        await api(endpoint(section) + '/' + pathId(item.id), 'DELETE');
+        await load();
+      }, 'quiet danger'));
+    }
+  }
+
+  row.append(text);
+  if (actions.childElementCount) row.append(actions);
+  return row;
+}
+
 function render() {
   if (kind === 'polls') { renderPolls(); return; }
   if (kind === 'exhibitors') { renderExhibitors(); return; }
-  if (kind === 'components') { renderComponents(); return; }
-  if (kind === 'audit') { renderAuditLog(); return; }
-  if (kind === 'reports') { renderReports(); return; }
-  if (kind === 'map') { return; }
+  if (kind === 'components') { syncViewControls(); renderComponents(); return; }
+  if (kind === 'audit') { syncViewControls(); renderAuditLog(); return; }
+  if (kind === 'reports') { syncViewControls(); renderReports(); return; }
+  if (kind === 'map') { syncViewControls(); return; }
+
+  syncViewControls(records);
 
   const query = $('search').value.trim().toLocaleLowerCase('ru');
-  const visible = records.filter(item => [
-    item.title,
-    item.name,
-    item.company,
-    item.position,
-    item.text,
-    item.person_name,
-    item.surname,
-    item.contact,
-    item.recovery_email,
-    item.last_name,
-    item.first_name,
-    item.patronymic,
-    sessions.find(s => s.id === item.session_id)?.title
-  ].filter(Boolean).join(' ').toLocaleLowerCase('ru').includes(query));
+  const dayFilter = kind === 'sessions' ? getProgramDay() : '';
+  const secFilter = VIEW_CONTROLS_SECTIONS.has(kind) ? getSecondaryFilter(kind) : '';
+
+  const visible = records.filter(item => {
+    if (kind === 'sessions') {
+      if (dayFilter && String(item.date || '').trim() !== dayFilter) return false;
+      if (secFilter === '__none__' && String(item.room || '').trim() !== '') return false;
+      else if (secFilter && secFilter !== '__none__' && String(item.room || '').trim() !== secFilter) return false;
+    } else if (kind === 'people' && secFilter) {
+      if (secFilter === 'in_directory' && !item.in_directory) return false;
+      if (secFilter === 'hidden_directory' && !(item.active && !item.in_directory)) return false;
+      if (secFilter === 'active' && !item.active) return false;
+      if (secFilter === 'inactive' && item.active) return false;
+      if (secFilter === 'speakers' && !isSpeakerPerson(item)) return false;
+      if (secFilter === 'organizers' && !(item.role === 'organizer' || item.role === 'admin')) return false;
+    } else if ((kind === 'posts' || kind === 'partners') && secFilter) {
+      if (item.label !== secFilter) return false;
+    }
+    if (!query) return true;
+    return [
+      item.title,
+      item.name,
+      item.company,
+      item.position,
+      item.text,
+      item.person_name,
+      item.surname,
+      item.contact,
+      item.recovery_email,
+      item.last_name,
+      item.first_name,
+      item.patronymic,
+      item.room,
+      item.date,
+      kind === 'sessions' ? sessionTrackLabel(item) : '',
+      kind === 'partners' ? partnerCategoryLabel(item) : '',
+      sessions.find(s => s.id === item.session_id)?.title
+    ].filter(Boolean).join(' ').toLocaleLowerCase('ru').includes(query);
+  });
+
+  if (kind === 'posts') visible.sort(comparePostsDesc);
+  else if (kind === 'sessions') visible.sort(compareSessionsAsc);
+
+  if (kind === 'people') {
+    const inDir = records.filter(p => p.in_directory).length;
+    const hiddenDir = records.filter(p => p.active && !p.in_directory).length;
+    renderSummaryChips([
+      ['Участников', visible.length + ' / ' + records.length],
+      ['В каталоге', inDir],
+      ['Скрыты до входа', hiddenDir]
+    ]);
+  } else if (kind === 'sessions') {
+    const hallsCount = new Set(records.map(s => String(s.room || '').trim()).filter(Boolean)).size;
+    renderSummaryChips([
+      ['Сессий', visible.length + ' / ' + records.length],
+      ['Залов', hallsCount]
+    ]);
+  } else if (kind === 'posts') {
+    renderSummaryChips([
+      ['Новостей', visible.length + ' / ' + records.length],
+      ['Опубликовано', records.filter(p => p.label === 'PUBLISHED').length]
+    ]);
+  } else if (kind === 'partners') {
+    renderSummaryChips([
+      ['Партнёров', visible.length + ' / ' + records.length]
+    ]);
+  } else {
+    renderSummaryChips([]);
+  }
 
   const container = $('records');
-  const existing = new Map([...container.children].filter(row => row.dataset.recordKey).map(row => [row.dataset.recordKey, row]));
-  let index = 0;
+  const hasActiveFilter = Boolean(query || dayFilter || secFilter);
 
   if (!visible.length) {
     container.replaceChildren(empty(
-      query
-        ? 'Попробуйте другое слово или очистите поиск.'
+      hasActiveFilter
+        ? 'По заданным фильтрам записи не найдены. Попробуйте изменить условия поиска.'
         : kind === 'recovery'
           ? 'Новые заявки на помощь со входом появятся здесь.'
           : feedback()
@@ -3575,6 +5250,25 @@ function render() {
     return;
   }
 
+  const groupBy = VIEW_CONTROLS_SECTIONS.has(kind) ? getGroupBy(kind) : 'none';
+  if (groupBy !== 'none') {
+    const compareGroups = (a, b) => {
+      if (a.order !== b.order) return a.order - b.order;
+      if (kind === 'posts' && groupBy === 'chronology') return b.key.localeCompare(a.key);
+      if (kind === 'sessions' && groupBy === 'date') return a.key.localeCompare(b.key);
+      return a.title.localeCompare(b.title, 'ru');
+    };
+    const groups = buildGroups(visible, item => classifyCoreGroup(kind, item, groupBy), compareGroups);
+    container.replaceChildren(...groups.map(g =>
+      createRecordGroup(kind, g.key, g.title, g.items.length, g.items.map(buildCoreRecordCard))
+    ));
+    if (loadingSections || !$('freshness').hidden) lockRecords(true);
+    return;
+  }
+
+  const existing = new Map([...container.children].filter(row => row.dataset.recordKey).map(row => [row.dataset.recordKey, row]));
+  let index = 0;
+
   visible.forEach(item => {
     const key = kind + ':' + (item.id || [item.session_id, item.person_id].join(':'));
     const fingerprint = JSON.stringify([item, sessions.find(s => s.id === item.session_id)?.title, profile?.role]);
@@ -3584,128 +5278,9 @@ function render() {
       index++;
       return;
     }
-
-    const row = el('article', undefined, 'record');
-    const text = el('div', undefined, 'record-body');
-    const actions = el('div', undefined, 'actions');
-
-    if (kind === 'recovery') {
-      text.append(
-        el('h2', item.surname || 'Заявка участника'),
-        el('p', item.contact, 'contact'),
-        el('p', dateText(item.created_at), 'meta'),
-        el('span', item.status === 'pending' ? 'Ожидает помощи' : 'Заявка получена', 'badge')
-      );
-    } else if (feedback()) {
-      text.append(el('h2', kind === 'questions' ? item.text : 'Оценка: ' + item.value + ' из 5'));
-      text.append(el('p', [sessions.find(s => s.id === item.session_id)?.title || '', item.person_name, dateText(item.created_at || item.updated_at)].filter(Boolean).join(' · '), 'meta'));
-      if (kind === 'questions') {
-        text.append(el('span', labels[item.status] || 'Вопрос получен', 'badge'));
-        text.append(questionForm(item));
-      } else if (!isViewer()) {
-        actions.append(button('Удалить оценку', async () => {
-          if (!confirm('Удалить оценку? Участник сможет отправить новую.')) return;
-          await api('/admin/api/ratings/' + pathId(item.session_id) + '/' + pathId(item.person_id), 'DELETE');
-          await load();
-        }, 'quiet danger'));
-      }
-    } else {
-      text.append(el('h2', item.title || item.name));
-      if (kind === 'people') {
-        text.append(el('p', [item.company, item.position].filter(Boolean).join(' · '), 'meta'));
-        text.append(el('span', [labels[item.role] || 'Участник', item.active ? 'Доступ открыт' : 'Доступ закрыт'].join(' · '), 'badge ' + (item.active ? 'published' : '')));
-        if (item.recovery_email) text.append(el('p', item.recovery_email, 'contact'));
-        if (item.avatar_url) {
-          const image = el('img');
-          image.src = item.avatar_url;
-          image.alt = 'Фото участника';
-          image.className = 'participant-photo';
-          text.prepend(image);
-        }
-        const mailStates = {queued: 'Письмо в очереди', sending: 'Отправляется', sent: 'Принято почтовым сервером', failed: 'Ошибка отправки', unknown: 'Результат отправки неизвестен', cancelled: 'Отправка отменена'};
-        if (item.mail_status) {
-          text.append(el('p', (mailStates[item.mail_status.status] || item.mail_status.status) + (item.mail_status.last_error ? ' · ' + item.mail_status.last_error : ''), 'meta'));
-        }
-        const manageable = item.id !== 'admin' && (item.role !== 'organizer' || profile?.role === 'admin');
-        if (isViewer()) {
-          actions.append(button('Просмотреть', () => openEditor(item)));
-        } else if (manageable) {
-          actions.append(button('Изменить', () => openEditor(item)));
-          const more = el('details', undefined, 'participant-actions');
-          const summary = el('summary', 'Действия ⋮');
-          const menu = el('div', undefined, 'participant-actions-menu');
-          more.append(summary, menu);
-          actions.append(more);
-          menu.addEventListener('click', event => { if (event.target.closest('button')) more.open = false; });
-          more.addEventListener('toggle', () => {
-            if (more.open) {
-              document.querySelectorAll('.participant-actions[open]').forEach(other => {
-                if (other !== more) other.open = false;
-              });
-            }
-          });
-          if (item.code_available) {
-            menu.append(button('Показать код', async () => {
-              const ticket = generation;
-              const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code/view', 'POST', {});
-              if (ticket === generation && csrf) oneTime(result.code);
-            }));
-          }
-          if (item.recovery_email && item.active) {
-            menu.append(button('Отправить код по email', async () => {
-              if (!item.code_available) {
-                if (!confirm('Старый код восстановить нельзя. Создать новый и отправить участнику? Прежний код и сеансы перестанут работать.')) return;
-                const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code', 'POST', {});
-                oneTime(result.code);
-              } else if (!confirm((item.mail_status?.status === 'unknown' ? 'Результат предыдущей отправки неизвестен. Сначала проверьте получение письма. ' : '') + 'Отправить письмо с действующим кодом на ' + item.recovery_email + '?')) {
-                return;
-              }
-              await api(endpoint('people') + '/' + pathId(item.id) + '/invitation', 'POST', {});
-              await load();
-              status('Письмо добавлено в очередь отправки.');
-            }));
-          }
-          menu.append(button('Новый код', async () => {
-            if (!confirm('Создать новый код? Предыдущий код и все сеансы участника перестанут работать.')) return;
-            const ticket = generation;
-            const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code', 'POST', {});
-            if (ticket === generation && kind === 'people' && csrf) oneTime(result.code);
-          }));
-          menu.append(button(item.active ? 'Закрыть доступ' : 'Открыть доступ', async () => {
-            if (!confirm(item.active ? 'Закрыть участнику доступ и завершить его сеансы?' : 'Открыть участнику доступ к событию?')) return;
-            await api(endpoint('people') + '/' + pathId(item.id), 'PATCH', {active: !item.active});
-            await load();
-          }, item.active ? 'quiet danger' : 'quiet'));
-          menu.append(button('Удалить', async () => {
-            if (!confirm('Удалить участника «' + item.name + '» из списка? Код и доступ перестанут действовать.')) return;
-            await api(endpoint('people') + '/' + pathId(item.id), 'DELETE');
-            await load();
-            status('Участник удалён.');
-          }, 'quiet danger'));
-        }
-      } else {
-        text.append(el('p', [item.date, [item.start_time, item.end_time].filter(Boolean).join('–'), item.room].filter(Boolean).join(' · '), 'meta'));
-        text.append(el('span', labels[item.label] || 'Не опубликовано', 'badge ' + (item.label === 'PUBLISHED' ? 'published' : '')));
-        if (item.description) text.append(el('p', item.description, 'excerpt'));
-        if (isViewer()) {
-          actions.append(button('Просмотреть', () => openEditor(item)));
-        } else {
-          if (item.label !== 'ARCHIVE2026') actions.append(button('Изменить', () => openEditor(item)));
-          else actions.append(button('Создать копию', () => openEditor({...item, id: null, label: 'DRAFT'})));
-          const section = kind;
-          actions.append(button('Удалить', async () => {
-            if (!confirm('Удалить «' + item.title + '»? Действие нельзя отменить.')) return;
-            await api(endpoint(section) + '/' + pathId(item.id), 'DELETE');
-            await load();
-          }, 'quiet danger'));
-        }
-      }
-    }
-
+    const row = buildCoreRecordCard(item);
     row.dataset.recordKey = key;
     recordFingerprints.set(row, fingerprint);
-    row.append(text);
-    if (actions.childElementCount) row.append(actions);
     if (previous) previous.remove();
     container.insertBefore(row, container.children[index] || null);
     index++;
@@ -3811,6 +5386,7 @@ async function loadExtended(section, {background = false} = {}) {
   if ($('exhibitor-filters')) $('exhibitor-filters').hidden = section !== 'exhibitors';
   if ($('audit-filters')) $('audit-filters').hidden = section !== 'audit';
   syncPollFormState();
+  syncViewControls();
 
   $('search').placeholder = section === 'polls'
     ? 'Поиск по вопросу или вариантам ответа'
@@ -3830,7 +5406,7 @@ async function loadExtended(section, {background = false} = {}) {
 
   try {
     if (section === 'polls') {
-      const data = await v1Api('/api/v1/polls');
+      const data = await api('/admin/polls-api');
       if (ticket !== generation || owner !== csrf) return;
       pollItems = Array.isArray(data?.polls) ? data.polls : [];
       renderPolls();
@@ -3934,6 +5510,8 @@ async function load({background = false} = {}) {
   if ($('exhibitor-filters')) $('exhibitor-filters').hidden = true;
   if ($('audit-filters')) $('audit-filters').hidden = true;
   if ($('poll-create-panel')) $('poll-create-panel').hidden = true;
+  if ($('poll-toggle-create')) $('poll-toggle-create').hidden = true;
+  syncViewControls(records);
   renderSummaryChips([]);
   $('search').placeholder = section === 'people'
     ? 'Имя, организация или email'
@@ -4097,7 +5675,10 @@ if (cacheChannel) {
 
 document.addEventListener('pointerdown', event => {
   document.querySelectorAll('.participant-actions[open]').forEach(menu => {
-    if (!menu.contains(event.target)) menu.open = false;
+    if (!menu.contains(event.target)) {
+      menu.open = false;
+      menu.closest?.('.record')?.classList.remove('is-menu-open');
+    }
   });
 });
 
@@ -4105,6 +5686,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     document.querySelectorAll('.participant-actions[open]').forEach(menu => {
       menu.open = false;
+      menu.closest?.('.record')?.classList.remove('is-menu-open');
       menu.querySelector('summary')?.focus();
     });
   }
@@ -4162,15 +5744,53 @@ $('next').onclick = () => {
   load();
 };
 
+function initViewControls() {
+  const dayTabs = $('program-day-tabs');
+  if (dayTabs) {
+    dayTabs.querySelectorAll('[data-day]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        setProgramDay(btn.dataset.day || '');
+        render();
+      });
+    });
+  }
+  $('group-by-select')?.addEventListener('change', event => {
+    setGroupBy(event.target.value, kind);
+    render();
+  });
+  $('secondary-filter-select')?.addEventListener('change', event => {
+    setSecondaryFilter(event.target.value, kind);
+    render();
+  });
+  const toggleWrap = $('view-mode-toggle');
+  if (toggleWrap) {
+    toggleWrap.querySelectorAll('[data-view-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        setViewMode(btn.dataset.viewMode || 'list', kind);
+        render();
+      });
+    });
+  }
+}
+
 /* ==========================================================================
-   Poll Create Form & Record Editor Dialog (Preserved 100%)
+   Poll Create / Edit Form & Record Editor Dialog
    ========================================================================== */
 
 function initPollCreateForm() {
   const list = $('poll-options-list');
   const addBtn = $('poll-add-option');
   const form = $('poll-create-form');
+  const panel = $('poll-create-panel');
+  const editIdInput = $('poll-edit-id');
+  const titleEl = $('poll-create-title');
+  const submitBtn = $('poll-submit');
+  const cancelBtn = $('poll-cancel-edit');
+  const toggleBtn = $('poll-toggle-create');
+  const closeBtn = $('poll-panel-close');
   if (!list || !addBtn || !form) return;
+  let editingSessionId = '';
+
   const syncOptionRows = () => {
     const rows = [...list.querySelectorAll('.poll-option-row')];
     rows.forEach((row, idx) => {
@@ -4202,20 +5822,71 @@ function initPollCreateForm() {
     list.append(row);
     syncOptionRows();
   };
-  const resetForm = () => {
+  const resetToCreate = () => {
     form.reset();
+    editingSessionId = '';
+    if (editIdInput) editIdInput.value = '';
+    if (panel) panel.classList.remove('is-editing');
+    if (titleEl) titleEl.textContent = 'Создать новый опрос';
+    if (submitBtn) submitBtn.textContent = 'Опубликовать опрос';
+    if (cancelBtn) cancelBtn.hidden = true;
     $('poll-form-error').textContent = '';
     list.replaceChildren();
     addOptionRow('');
     addOptionRow('');
+    syncPollFormState();
   };
+  const startEdit = poll => {
+    if (!poll || isViewer()) return;
+    pollPanelOpen = true;
+    editingSessionId = poll.session_id || '';
+    if (editIdInput) editIdInput.value = poll.id || '';
+    if ($('poll-question')) $('poll-question').value = poll.question || '';
+    if ($('poll-description')) $('poll-description').value = poll.description || '';
+    if ($('poll-status')) $('poll-status').value = poll.status === 'closed' ? 'closed' : 'active';
+    list.replaceChildren();
+    const opts = Array.isArray(poll.options) ? poll.options.map(o => o.text || '').filter(Boolean) : [];
+    if (opts.length >= 2) {
+      opts.slice(0, 12).forEach(optText => addOptionRow(optText));
+    } else {
+      opts.forEach(optText => addOptionRow(optText));
+      while (list.querySelectorAll('.poll-option-row').length < 2) addOptionRow('');
+    }
+    if (panel) panel.classList.add('is-editing');
+    if (titleEl) titleEl.textContent = 'Редактировать опрос';
+    if (submitBtn) submitBtn.textContent = 'Сохранить изменения';
+    if (cancelBtn) cancelBtn.hidden = false;
+    $('poll-form-error').textContent = '';
+    syncPollFormState();
+    panel?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+    $('poll-question')?.focus();
+  };
+  const openCreate = () => {
+    if (isViewer()) return;
+    pollPanelOpen = true;
+    resetToCreate();
+    panel?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+    $('poll-question')?.focus();
+  };
+  const closePanel = () => {
+    pollPanelOpen = false;
+    resetToCreate();
+  };
+
+  pollFormController = {resetToCreate, startEdit, openCreate, closePanel};
+
+  toggleBtn?.addEventListener('click', openCreate);
+  closeBtn?.addEventListener('click', closePanel);
+  cancelBtn?.addEventListener('click', resetToCreate);
   addBtn.addEventListener('click', () => { if (!isViewer()) addOptionRow(''); });
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (isViewer()) return;
     const err = $('poll-form-error');
     const submit = $('poll-submit');
     err.textContent = '';
+    const editId = (editIdInput?.value || '').trim();
     const question = ($('poll-question').value || '').trim();
     const description = ($('poll-description').value || '').trim();
     const pollStatus = $('poll-status').value === 'closed' ? 'closed' : 'active';
@@ -4242,19 +5913,33 @@ function initPollCreateForm() {
       err.textContent = 'Допускается не более 12 вариантов ответа.';
       return;
     }
+    const payload = {
+      question,
+      description,
+      session_id: editId ? editingSessionId : '',
+      status: pollStatus,
+      options
+    };
     submit.disabled = true;
     try {
-      await v1Api('/api/v1/admin/polls', 'POST', {question, description, session_id: '', status: pollStatus, options});
-      resetForm();
-      await load();
-      status('Опрос опубликован.');
+      if (editId) {
+        await api('/admin/polls-api/' + pathId(editId), 'PUT', payload);
+        resetToCreate();
+        await load();
+        status('Опрос обновлён.');
+      } else {
+        await api('/admin/polls-api', 'POST', payload);
+        resetToCreate();
+        await load();
+        status('Опрос опубликован.');
+      }
     } catch (error) {
       if (!error?.sessionExpired) err.textContent = error.message;
     } finally {
       submit.disabled = isViewer();
     }
   });
-  resetForm();
+  resetToCreate();
 }
 
 function field(key, title, type, max, item, required = false) {
@@ -4305,7 +5990,8 @@ function openEditor(item = null) {
     preview.className = 'participant-photo';
     preview.alt = 'Фото участника';
     preview.hidden = !item?.avatar_url;
-    if (item?.avatar_url) preview.src = item.avatar_url;
+    preview.addEventListener('error', () => { preview.hidden = true; });
+    if (item?.avatar_url) preview.src = adminAvatarUrl(item.avatar_url);
     photoLabel.append(el('span', 'Фото участника'), choose, photo, photoStatus, preview);
     $('fields').append(photoLabel);
     choose.hidden = readonly;
@@ -4330,7 +6016,7 @@ function openEditor(item = null) {
         body.append('file', cropped, 'avatar.jpg');
         const result = await api('/admin/api/participant-avatar', 'POST', body);
         avatar.value = result.avatar_url;
-        preview.src = result.avatar_url;
+        preview.src = adminAvatarUrl(result.avatar_url);
         preview.hidden = false;
         choose.textContent = 'Заменить фото';
         photoStatus.textContent = 'Фото загружено';
@@ -4352,6 +6038,15 @@ function openEditor(item = null) {
       check.name = 'send_email';
       label.append(check, document.createTextNode('Отправить письмо с кодом входа'));
       $('fields').append(label);
+    }
+    if (!readonly) {
+      const pubLabel = el('label', undefined, 'checkbox-field');
+      const pubCheck = el('input');
+      pubCheck.type = 'checkbox';
+      pubCheck.name = 'publish_in_directory';
+      pubCheck.checked = Boolean(editing && item?.in_directory);
+      pubLabel.append(pubCheck, document.createTextNode('Показать в каталоге участников сразу (согласие получено)'));
+      $('fields').append(pubLabel);
     }
     if (['admin', 'viewer'].includes(profile?.role)) {
       const label = el('label', 'Доступ');
@@ -4411,7 +6106,19 @@ $('edit-form').onsubmit = async event => {
     $('edit-error').textContent = 'Время окончания должно быть позже времени начала.';
     return;
   }
-  if (section === 'people' && !editing) data.send_email = data.send_email === 'on';
+  if (section === 'people') {
+    const pubInput = event.target.querySelector('input[name="publish_in_directory"]');
+    delete data.publish_in_directory;
+    if (!editing) {
+      data.send_email = data.send_email === 'on';
+      if (pubInput?.checked) data.publish_in_directory = true;
+    } else if (pubInput) {
+      const wantPublish = Boolean(pubInput.checked);
+      if (wantPublish !== Boolean(editing.in_directory)) {
+        data.publish_in_directory = wantPublish;
+      }
+    }
+  }
   if (data.send_email && !data.recovery_email) {
     $('edit-error').textContent = 'Укажите email для отправки письма.';
     return;
@@ -4435,6 +6142,7 @@ $('edit-form').onsubmit = async event => {
 };
 
 initMssChrome();
+initViewControls();
 initPollCreateForm();
 
 (async () => {

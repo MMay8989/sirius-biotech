@@ -624,6 +624,19 @@ CANONICAL_BOOTHS: tuple[dict[str, Any], ...] = (
 # Text Normalization, Layout Recovery, Zero-PII & Hobby Scrubbing
 # ---------------------------------------------------------------------------
 
+_EN_COMMON_WORDS_RE = re.compile(
+    r"\b(?:the|and|for|with|from|that|this|are|our|have|has|was|were|into|about|"
+    r"working|developing|research|researching|screening|studies|disease|therapies|"
+    r"therapy|vaccines|delivery|small|molecules|inhibitors|pathways|constructs|"
+    r"contact|completed|biotech|founder|scientist|clinical|preclinical|oncology|"
+    r"immunology|genomics|diagnostics|protein|antibodies|medicine|medical|patient|"
+    r"patients|platform|discovery|development|drug|drugs|cell|cells|gene)\b",
+    re.IGNORECASE,
+)
+_EN_CONTRACTION_RE = re.compile(r"[A-Za-z]'[A-Za-z]{1,2}\b")
+_EN_ABBREV_RE = re.compile(r"\b(?:e\.g\.|i\.e\.|ph\.d\.|m\.d\.|dr\.|st\.|mr\.|mrs\.|vs\.|etc\.)", re.IGNORECASE)
+
+
 def _maybe_fix_qwerty_line(line: str) -> str:
     """Recover Russian text typed on US QWERTY layout (e.g. `k.,k. ghjuhfvv...`)."""
     stripped = line.strip()
@@ -631,10 +644,20 @@ def _maybe_fix_qwerty_line(line: str) -> str:
         return ""
     latin_letters = sum(1 for ch in stripped if "a" <= ch.lower() <= "z")
     cyrillic_letters = sum(1 for ch in stripped if "а" <= ch.lower() <= "я" or ch.lower() == "ё")
-    # Heuristic: suspiciously high density of punctuation inside words like `k.,k.`
-    punct_in_word = len(re.findall(r"[A-Za-z][.,;'\[\]][A-Za-z]|[.,;'\[\]][A-Za-z]{2,}", stripped))
-    consonant_clusters = len(re.findall(r"[bcdfghjklmnpqrstvwxz]{4,}", stripped.lower()))
-    if cyrillic_letters == 0 and latin_letters >= 10 and (punct_in_word >= 1 or consonant_clusters >= 2):
+    if cyrillic_letters > 0 or latin_letters < 10:
+        return stripped
+    # Guard against corrupting genuine English biotech prose:
+    # Russian-on-QWERTY has very low Latin vowel ratio (~10%) and few/no English words.
+    en_vowels = sum(1 for ch in stripped.lower() if ch in "aeiouy")
+    en_vowel_ratio = en_vowels / max(1, latin_letters)
+    en_word_hits = len(_EN_COMMON_WORDS_RE.findall(stripped))
+    if en_vowel_ratio >= 0.24 or en_word_hits >= 2:
+        return stripped
+    # Exclude normal English contractions (We're, Alzheimer's) and abbreviations (e.g., Ph.D.)
+    punct_probe = _EN_ABBREV_RE.sub(" ", _EN_CONTRACTION_RE.sub(" ", stripped))
+    punct_in_word = len(re.findall(r"[A-Za-z][.,;'\[\]][A-Za-z]|[.,;'\[\]][A-Za-z]{2,}", punct_probe))
+    consonant_clusters = len(re.findall(r"[bcdfghjklmnpqrstvwxz]{4,}", punct_probe.lower()))
+    if punct_in_word >= 1 or consonant_clusters >= 2:
         converted = stripped.translate(_US_TO_RU)
         vowels_ru = sum(1 for ch in converted.lower() if ch in "аеёиоуыэюя")
         if vowels_ru >= max(2, int(latin_letters * 0.22)):
@@ -643,13 +666,16 @@ def _maybe_fix_qwerty_line(line: str) -> str:
 
 
 def scrub_pii(text: str) -> str:
-    """Remove emails, phones, handles, and URLs before embedding/logging."""
+    """Remove emails, phones, handles, and URLs before embedding/logging (preserving line breaks)."""
     if not text:
         return ""
-    cleaned = str(text)
-    for pat in _PII_PATTERNS:
-        cleaned = pat.sub(" ", cleaned)
-    return cleaned
+    out_lines: list[str] = []
+    for raw_line in str(text).splitlines():
+        cleaned = raw_line
+        for pat in _PII_PATTERNS:
+            cleaned = pat.sub(" ", cleaned)
+        out_lines.append(cleaned)
+    return "\n".join(out_lines)
 
 
 def strip_ignored_topics(text: str) -> str:
@@ -660,10 +686,11 @@ def strip_ignored_topics(text: str) -> str:
 
 
 def prepare_text(text: str, *, strip_hobbies: bool = True, remove_pii: bool = True) -> str:
-    """Normalize bilingual RU/EN text with layout recovery, ё->е, optional PII/hobby scrubbing."""
+    """Normalize bilingual RU/EN text with Zero-PII first, then layout recovery, ё->е, optional hobby scrubbing."""
     if not text:
         return ""
-    lines = [_maybe_fix_qwerty_line(ln) for ln in str(text).splitlines()]
+    raw = scrub_pii(str(text)) if remove_pii else str(text)
+    lines = [_maybe_fix_qwerty_line(ln) for ln in raw.splitlines()]
     joined = " ".join(ln for ln in lines if ln)
     if remove_pii:
         joined = scrub_pii(joined)
@@ -845,33 +872,45 @@ def dequantize_int8(vec_bytes: bytes, scale: float) -> list[float]:
 
 
 def cosine_f32(a: Sequence[float], b: Sequence[float]) -> float:
-    """Cosine similarity in [-1, 1] (clipped to [0, 1] when non-negative expected)."""
+    """Cosine similarity in [-1, 1] (returns 0.0 safely for zero or non-finite inputs)."""
     if not a or not b or len(a) != len(b):
         return 0.0
     if np is not None:
         va = np.asarray(a, dtype=np.float32)
         vb = np.asarray(b, dtype=np.float32)
+        if not (np.all(np.isfinite(va)) and np.all(np.isfinite(vb))):
+            return 0.0
         na = float(np.linalg.norm(va))
         nb = float(np.linalg.norm(vb))
-        if na <= 1e-12 or nb <= 1e-12:
+        if not math.isfinite(na) or not math.isfinite(nb) or na <= 1e-12 or nb <= 1e-12:
             return 0.0
-        return float(np.dot(va, vb) / (na * nb))
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if na <= 1e-12 or nb <= 1e-12:
+        res = float(np.dot(va, vb) / (na * nb))
+        return res if math.isfinite(res) else 0.0
+    fa = [float(x) for x in a]
+    fb = [float(y) for y in b]
+    if not (all(math.isfinite(x) for x in fa) and all(math.isfinite(y) for y in fb)):
         return 0.0
-    return dot / (na * nb)
+    dot = sum(x * y for x, y in zip(fa, fb))
+    na = math.sqrt(sum(x * x for x in fa))
+    nb = math.sqrt(sum(y * y for y in fb))
+    if not math.isfinite(na) or not math.isfinite(nb) or na <= 1e-12 or nb <= 1e-12:
+        return 0.0
+    res = dot / (na * nb)
+    return res if math.isfinite(res) else 0.0
 
 
 def dot_int8(a_bytes: bytes, a_scale: float, b_bytes: bytes, b_scale: float) -> float:
     """Fast INT8 dot product matching on-device Kotlin/JS arithmetic."""
     if len(a_bytes) != VECTOR_DIM or len(b_bytes) != VECTOR_DIM:
         return 0.0
+    sa, sb = float(a_scale), float(b_scale)
+    if not (math.isfinite(sa) and math.isfinite(sb)):
+        return 0.0
     qa = struct.unpack(f"<{VECTOR_DIM}b", a_bytes)
     qb = struct.unpack(f"<{VECTOR_DIM}b", b_bytes)
     acc = sum(x * y for x, y in zip(qa, qb))
-    return float(acc) * float(a_scale) * float(b_scale)
+    res = float(acc) * sa * sb
+    return res if math.isfinite(res) else 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -1069,9 +1108,14 @@ def clear_semantic_caches() -> None:
 def _l2_normalize_vec(vec: Sequence[float]) -> list[float]:
     if len(vec) != VECTOR_DIM:
         return []
-    vals = [float(x) for x in vec]
+    try:
+        vals = [float(x) for x in vec]
+    except Exception:
+        return []
+    if not all(math.isfinite(v) for v in vals):
+        return []
     norm = math.sqrt(sum(v * v for v in vals))
-    if norm <= 1e-12:
+    if not math.isfinite(norm) or norm <= 1e-12:
         return []
     inv = 1.0 / norm
     return [v * inv for v in vals]
@@ -1087,15 +1131,18 @@ def _coerce_vec_f32(vec: Sequence[float] | tuple[bytes, float] | None) -> list[f
         and isinstance(vec[0], (bytes, bytearray, memoryview))
     ):
         try:
-            vec = dequantize_int8(bytes(vec[0]), float(vec[1]))
+            scale_val = float(vec[1])
+            if not math.isfinite(scale_val):
+                return []
+            vec = dequantize_int8(bytes(vec[0]), scale_val)
         except Exception:
             return []
     if np is not None and isinstance(vec, np.ndarray):
         arr = vec.reshape(-1)
-        if arr.shape[0] != VECTOR_DIM:
+        if arr.shape[0] != VECTOR_DIM or not np.all(np.isfinite(arr)):
             return []
         norm = float(np.linalg.norm(arr))
-        if norm <= 1e-12:
+        if not math.isfinite(norm) or norm <= 1e-12:
             return []
         return [float(x) for x in (arr / norm).tolist()]
     if not isinstance(vec, Sequence) or isinstance(vec, (str, bytes, bytearray)):
@@ -1315,7 +1362,7 @@ def embed_text_128d(
     or `None` gracefully when neither semantic model artifact is present.
     """
     clean = prepare_text(text, strip_hobbies=True, remove_pii=True)
-    if not clean:
+    if not clean or not re.search(r"[A-Za-zА-Яа-яЁё]{2,}", clean):
         return None
     if prefix and not clean.lower().startswith(("query:", "passage:")):
         model_input = f"{prefix}: {clean}"
@@ -1434,9 +1481,11 @@ def _score_prototype_group(
     passing: list[tuple[str, float, float, float]] = []
     for pid, rc, cc in zip(ids, raw_sims, cent_sims):
         raw_c = float(rc)
+        cent_c = float(cc)
+        if not (math.isfinite(raw_c) and math.isfinite(cent_c)):
+            continue
         if raw_c < min_cos:
             continue
-        cent_c = float(cc)
         # Centered cosine removes embedding-cone hubness while raw_cos breaks ties
         rank_score = cent_c if has_center_signal else raw_c
         passing.append((pid, raw_c, cent_c, rank_score))
@@ -1669,14 +1718,31 @@ def infer_semantic_chips_from_vector(
 
 def _parse_interests_field(raw: Any) -> list[str]:
     if isinstance(raw, (list, tuple, set)):
-        return [str(x).strip() for x in raw if str(x).strip()]
-    if isinstance(raw, str) and raw.strip():
-        try:
-            parsed = json.loads(raw)
+        return [x.strip() for x in raw if isinstance(x, str) and x.strip()]
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return []
+        # Detect JSON containers or JSON scalar literals so malformed JSON never splits into bogus items
+        if s[0] in "[{]}" or s.lower() in ("null", "true", "false") or re.fullmatch(r"-?\d+(?:\.\d+)?", s):
+            try:
+                parsed = json.loads(s)
+            except Exception:
+                return []
             if isinstance(parsed, list):
-                return [str(x).strip() for x in parsed if str(x).strip()]
+                return [x.strip() for x in parsed if isinstance(x, str) and x.strip()]
+            return []
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, list):
+                return [x.strip() for x in parsed if isinstance(x, str) and x.strip()]
+            if isinstance(parsed, str) and parsed.strip():
+                return [parsed.strip()]
+            return []
         except Exception:
-            return [x.strip() for x in raw.split(",") if x.strip()]
+            if any(ch in s for ch in "[]{}"):
+                return []
+            return [x.strip() for x in s.split(",") if x.strip()]
     return []
 
 
@@ -1720,8 +1786,12 @@ def compute_endowed_progress(
 
     # Extract explicit structured selections (supports both explicit_profile dict and inline explicit user fields)
     exp_src: Mapping[str, Any] | None = explicit_profile
-    if exp_src is None and not bool(user.get("auto_inferred", False)):
-        exp_src = user
+    if exp_src is None:
+        if user.get("_resolved") is True:
+            stored_exp = user.get("_explicit_fields")
+            exp_src = stored_exp if isinstance(stored_exp, Mapping) and stored_exp else None
+        elif not bool(user.get("auto_inferred", False)):
+            exp_src = user
 
     persona_sel = ""
     dev_stages_sel: list[str] = []
@@ -1734,7 +1804,7 @@ def compute_endowed_progress(
         raw_p = str(exp_src.get("persona") or "").strip()
         if raw_p in PERSONAS:
             persona_sel = raw_p
-        dev_stages_sel = _parse_interests_field(exp_src.get("dev_stages"))
+        dev_stages_sel = [s for s in _parse_interests_field(exp_src.get("dev_stages")) if s in DEV_STAGE_INDEX]
         dir_intents = exp_src.get("directional_intents")
         if isinstance(dir_intents, Mapping):
             seeking_sel = _parse_interests_field(dir_intents.get("seeking"))
@@ -1862,8 +1932,15 @@ def infer_profile_from_metadata(
             or any(k in low_all for k in ("привлекаем раунд", "посевной раунд", "ищем инвестора", "seed", "стартап", "out-licensing"))
         ):
             persona = "biotech_startup"
-        # Academia by institution name fallback
-        elif any(k in low_company for k in ("институт", "университет", "сириус", "сколтех", "мгу", "ран", "нии", "фгбу", "клинический центр", "школа")):
+        # Academia by institution name fallback (RU + EN universities & research institutes)
+        elif any(
+            k in low_company
+            for k in (
+                "институт", "университет", "сириус", "сколтех", "мгу", "ран", "нии", "фгбу",
+                "клинический центр", "школа", "university", "institute", "institutet",
+                "college", "academy", "medical school", "school of medicine",
+            )
+        ):
             persona = "academia_talent"
         else:
             email_hint = _email_domain_persona_hint(email)
@@ -1945,7 +2022,9 @@ def infer_profile_from_metadata(
     semantic_goals: list[str] = []
     semantic_fallback_used = False
 
-    if allow_semantic_fallback and needs_semantic and (provided_vec is not None or len(meaningful_text) >= 6):
+    if allow_semantic_fallback and needs_semantic and (
+        provided_vec is not None or (len(meaningful_text) >= 6 and re.search(r"[A-Za-zА-Яа-яЁё]{2,}", meaningful_text))
+    ):
         sem_vec = provided_vec
         if sem_vec is None:
             sem_vec = embed_text_128d(meaningful_text, prefix="passage", model_dir=model_dir)
@@ -2087,16 +2166,9 @@ def resolve_profile(
         if field not in exp and field in user and user[field] is not None:
             exp[field] = user[field]
 
-    # Parse JSON strings if loaded directly from SQLite row
+    # Parse JSON strings safely if loaded directly from SQLite row
     def _as_list(val: Any) -> list[str]:
-        if isinstance(val, str):
-            try:
-                val = json.loads(val)
-            except Exception:
-                return [x.strip() for x in val.split(",") if x.strip()]
-        if isinstance(val, (list, tuple, set)):
-            return [str(x).strip() for x in val if str(x).strip()]
-        return []
+        return _parse_interests_field(val)
 
     dir_intents = exp.get("directional_intents")
     if isinstance(dir_intents, Mapping):
@@ -2176,6 +2248,7 @@ def resolve_profile(
         "auto_inferred": not has_explicit,
         "endowed_progress_pct": endowed_pct,
         "inferred_defaults": inferred,
+        "_explicit_fields": dict(exp) if has_explicit else {},
         "_resolved": True,
     }
 
@@ -2569,8 +2642,10 @@ def compute_biotech_compatibility(
         ob_b, ob_s = vectors[("person_offer", uid_b)]
         sb_b, sb_s = vectors[("person_seek", uid_b)]
         oa_b, oa_s = vectors[("person_offer", uid_a)]
-        sem_uv = max(0.0, min(1.0, dot_int8(sa_b, sa_s, ob_b, ob_s)))
-        sem_vu = max(0.0, min(1.0, dot_int8(sb_b, sb_s, oa_b, oa_s)))
+        raw_uv = dot_int8(sa_b, sa_s, ob_b, ob_s)
+        raw_vu = dot_int8(sb_b, sb_s, oa_b, oa_s)
+        sem_uv = max(0.0, min(1.0, raw_uv)) if math.isfinite(raw_uv) else 0.0
+        sem_vu = max(0.0, min(1.0, raw_vu)) if math.isfinite(raw_vu) else 0.0
     else:
         seek_a_txt, offer_a_txt = build_canonical_texts(pa)
         seek_b_txt, offer_b_txt = build_canonical_texts(pb)
@@ -2578,8 +2653,10 @@ def compute_biotech_compatibility(
         vb_offer = encode_text_128d(offer_b_txt, prefix="offer", extra_tags=pb["modalities"] + pb["therapeutic_areas"])
         vb_seek = encode_text_128d(seek_b_txt, prefix="seek", extra_tags=pb["modalities"] + pb["therapeutic_areas"])
         va_offer = encode_text_128d(offer_a_txt, prefix="offer", extra_tags=pa["modalities"] + pa["therapeutic_areas"])
-        sem_uv = max(0.0, min(1.0, cosine_f32(va_seek, vb_offer)))
-        sem_vu = max(0.0, min(1.0, cosine_f32(vb_seek, va_offer)))
+        raw_uv = cosine_f32(va_seek, vb_offer)
+        raw_vu = cosine_f32(vb_seek, va_offer)
+        sem_uv = max(0.0, min(1.0, raw_uv)) if math.isfinite(raw_uv) else 0.0
+        sem_vu = max(0.0, min(1.0, raw_vu)) if math.isfinite(raw_vu) else 0.0
 
     domain_uv = min(1.0, 0.62 * vocab_score + 0.38 * sem_uv)
     domain_vu = min(1.0, 0.62 * vocab_score + 0.38 * sem_vu)
@@ -2751,6 +2828,9 @@ def compute_feedback_adjustments(
     not_my_topic_count = 0
 
     for row in feedback_rows:
+        target_kind = str(row.get("target_kind") or "person").lower()
+        if target_kind != "person":
+            continue
         target_id = str(row.get("target_id") or "")
         action = str(row.get("action") or "").lower()
         reason = str(row.get("reason") or "").lower()
@@ -2821,6 +2901,19 @@ def compute_feedback_adjustments(
 # Goldilocks XAI + Scrutability + Grounded Warm-Intro Icebreakers
 # ---------------------------------------------------------------------------
 
+def _has_creepy_phrase(text: str) -> bool:
+    low = (text or "").casefold()
+    return any(banned in low for banned in BANNED_CREEPY_PHRASES)
+
+
+def _sanitize_no_creepy_text(text: str) -> str:
+    out = str(text or "")
+    for banned in BANNED_CREEPY_PHRASES:
+        if banned in out.casefold():
+            out = re.sub(re.escape(banned), "", out, flags=re.IGNORECASE)
+    return " ".join(out.split())
+
+
 def _assert_no_creepy_text(text: str) -> str:
     low = text.casefold()
     for banned in BANNED_CREEPY_PHRASES:
@@ -2866,16 +2959,19 @@ def build_xai_explanation(
         badges.append(f"Взаимное совпадение целей: {p_label}{stage_suffix}")
 
     # Badge 2: Shared Domain / Shared Session (strictly 1-2 badges total!)
+    safe_sess_title = ""
     if shared_sessions:
-        sess_title = str(shared_sessions[0].get("title") or "").strip()
-        if sess_title:
-            short = sess_title if len(sess_title) <= 68 else sess_title[:65].rstrip() + "…"
-            badges.append(f"Общая сессия в программе: «{short}»")
+        raw_title = str(shared_sessions[0].get("title") or "").strip()
+        if raw_title and not _has_creepy_phrase(raw_title):
+            safe_sess_title = raw_title
+    if safe_sess_title:
+        short = safe_sess_title if len(safe_sess_title) <= 68 else safe_sess_title[:65].rstrip() + "…"
+        badges.append(f"Общая сессия в программе: «{short}»")
     elif mod_labels or ta_labels:
         parts = (ta_labels[:1] + mod_labels[:1])[:2]
         badges.append("Общий научный фокус: " + " · ".join(parts))
 
-    badges = [_assert_no_creepy_text(b) for b in badges[:2]]
+    badges = [_sanitize_no_creepy_text(b) for b in badges[:2]]
 
     # 1-tap Scrutable Tags (editable / removable by the user)
     scrutable_tags: list[dict[str, Any]] = []
@@ -2930,8 +3026,14 @@ def generate_icebreakers(
     )
 
     first_name = (pb["name"].split()[0] if pb["name"].strip() else "коллега")
+    if _has_creepy_phrase(first_name):
+        first_name = "коллега"
     my_company = pa["company"] or "нашей команде"
+    if _has_creepy_phrase(my_company):
+        my_company = "нашей команде"
     their_company = pb["company"] or "вашей организации"
+    if _has_creepy_phrase(their_company):
+        their_company = "вашей организации"
 
     mod_list = [MODALITY_LABELS_RU.get(m, m) for m in (comp.get("matched_modalities") or pb["modalities"])[:1]]
     ta_list = [TA_LABELS_RU.get(t, t) for t in (comp.get("matched_tas") or pb["therapeutic_areas"])[:1] if t != "platform_agnostic"]
@@ -2941,7 +3043,9 @@ def generate_icebreakers(
     stage_phrase = f" на стадии {stage_list[0]}" if stage_list else ""
     shared_session_title = ""
     if shared_sessions:
-        shared_session_title = str(shared_sessions[0].get("title") or "").strip()
+        raw_st = str(shared_sessions[0].get("title") or "").strip()
+        if raw_st and not _has_creepy_phrase(raw_st):
+            shared_session_title = raw_st
 
     reason_code = str(comp.get("reason_code") or "")
     shared_facts: list[str] = []
@@ -3029,9 +3133,9 @@ def generate_icebreakers(
         )
 
     drafts = {
-        "business": _assert_no_creepy_text(business),
-        "brief": _assert_no_creepy_text(brief),
-        "scientific": _assert_no_creepy_text(scientific),
+        "business": _sanitize_no_creepy_text(business),
+        "brief": _sanitize_no_creepy_text(brief),
+        "scientific": _sanitize_no_creepy_text(scientific),
     }
 
     return {
@@ -3040,7 +3144,7 @@ def generate_icebreakers(
         "target_company": pb["company"],
         "non_confidential_frame": True,
         "non_confidential_label": "15 мин · Non-confidential intro (без NDA/CDA)",
-        "shared_facts": [_assert_no_creepy_text(f) for f in shared_facts],
+        "shared_facts": [_sanitize_no_creepy_text(f) for f in shared_facts],
         "drafts": drafts,
     }
 
@@ -3150,6 +3254,12 @@ def recommend_people(
     for cand in candidates:
         cid = str(cand.get("id") or "")
         if not cid or cid in all_excluded:
+            continue
+        if cand.get("active") in (0, False) or cand.get("deleted") in (1, True):
+            continue
+        if str(cand.get("role") or "").strip().lower() in ("admin", "viewer"):
+            continue
+        if not str(cand.get("name") or cand.get("fullName") or "").strip():
             continue
         resolved_c = resolved_by_id[cid]
         _ensure_person_vecs(resolved_c)

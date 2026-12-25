@@ -101,6 +101,9 @@ data class UserProfile(
     val phoneVisibility: String = "after_meeting",
     val passwordSet: Boolean = false,
     val passwordChangedAt: String = "",
+    val emailVerified: Boolean = true,
+    val profileCompleted: Boolean = true,
+    val consentAcceptedAt: String = "",
 ) {
     val initials: String get() = initialsOf(name)
     val firstName: String get() = givenName.ifBlank { firstNameOf(name) }
@@ -131,6 +134,7 @@ data class OwnProfilePatch(
     val interests: List<String>? = null,
     val emailVisibility: String? = null,
     val phoneVisibility: String? = null,
+    val consent: Boolean? = null,
 )
 
 data class SessionItem(
@@ -252,7 +256,7 @@ data class SessionInfo(
     val createdLabel: String
         get() {
             if (createdAt.isBlank()) return ""
-            return "${formatDayMonthYear(createdAt.take(10))}, ${createdAt.substringAfter('T', "").take(5)}"
+            return "${formatDayMonthYear(isoMoscowDate(createdAt))}, ${isoMoscowClock(createdAt)}"
         }
 }
 
@@ -358,7 +362,7 @@ data class ChatMessage(
     val kind: String = "message",
 ) {
     val timeLabel: String
-        get() = createdAt.substringAfter('T', "").take(5).ifBlank { currentMoscowClock() }
+        get() = isoMoscowClock(createdAt).ifBlank { currentMoscowClock() }
 }
 
 data class GroupMember(
@@ -424,37 +428,59 @@ data class Meeting(
     val status: String,
     val reason: String = "",
     val message: String = "",
+    val tableId: String = "",
+    val cancelReason: String = "",
 ) {
     fun isIncoming(userId: String): Boolean = ownerId != userId && personId == userId
     fun isOutgoing(userId: String): Boolean = ownerId == userId
+    fun statusLabel(ru: Boolean): String = when (status.lowercase()) {
+        "pending" -> if (ru) "Ожидает ответа" else "Pending"
+        "accepted", "confirmed" -> if (ru) "Принята" else "Accepted"
+        "declined" -> if (ru) "Отклонена" else "Declined"
+        "cancelled", "canceled" -> if (ru) "Отменена" else "Cancelled"
+        "expired" -> if (ru) "Истекла" else "Expired"
+        "completed", "finished" -> if (ru) "Завершена" else "Completed"
+        else -> status
+    }
     val statusLabel: String
-        get() = when (status) {
-            "pending" -> "Ожидает ответа"
-            "accepted" -> "Принята"
-            "declined" -> "Отклонена"
-            "cancelled" -> "Отменена"
-            else -> status
-        }
+        get() = statusLabel(ru = true)
+    val moscowDate: String
+        get() = isoMoscowDate(startsAt)
     val startClock: String
-        get() = startsAt.substringAfter('T', "").take(5).ifBlank { "12:00" }
+        get() = isoMoscowClock(startsAt).ifBlank { "12:00" }
     val endClock: String
         get() = addMinutesToClock(startClock, 30)
     val timeRangeWithZone: String
         get() = "$startClock–$endClock МСК"
     val dayLabel: String
-        get() = formatDayMonth(startsAt.take(10))
+        get() = formatDayMonth(moscowDate)
     val timeLabel: String
         get() {
-            val start = startsAt.substringAfter('T', "").take(5)
+            val start = isoMoscowClock(startsAt)
             if (start.length != 5) return ""
-            val hour = start.take(2).toIntOrNull() ?: return start
-            val minute = start.drop(3).toIntOrNull() ?: return start
-            val endMinutes = (hour * 60 + minute + 30) % (24 * 60)
-            val endHour = (endMinutes / 60).toString().padStart(2, '0')
-            val endMinute = (endMinutes % 60).toString().padStart(2, '0')
-            return "$start–$endHour:$endMinute МСК"
+            return "$start–${addMinutesToClock(start, 30)} МСК"
         }
     val whenLabel: String get() = "$dayLabel, $timeLabel"
+}
+
+data class MeetingTableSlot(
+    val tableId: String,
+    val label: String = "",
+    val zone: String = "Партнёринг",
+    val capacity: Int = 2,
+    val available: Boolean = true,
+) {
+    val tableNumber: Int?
+        get() = Regex("""(?:table|стол)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(tableId)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: Regex("""(?:table|стол)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+                .find(label)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
 }
 
 data class DeleteCodeChallenge(
@@ -839,12 +865,12 @@ data class QrContactItem(
 data class AvailabilitySlot(
     val start: String,
     val end: String,
-    val date: String = start.take(10),
+    val date: String = isoMoscowDate(start),
     val available: Boolean = true,
     val label: String = "",
 ) {
-    val startClock: String get() = start.substringAfter('T', "").take(5)
-    val endClock: String get() = end.substringAfter('T', "").take(5)
+    val startClock: String get() = isoMoscowClock(start)
+    val endClock: String get() = isoMoscowClock(end)
     val timeRange: String
         get() = if (startClock.isNotBlank() && endClock.isNotBlank()) "$startClock–$endClock" else ""
 }

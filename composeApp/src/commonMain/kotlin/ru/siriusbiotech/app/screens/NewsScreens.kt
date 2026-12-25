@@ -263,6 +263,10 @@ fun NewsFeedScreen(state: AppState) {
         derivedStateOf { scrollState.value > scrollUpThresholdPx }
     }
 
+    LaunchedEffect(Unit) {
+        state.refreshNews()
+    }
+
     LaunchedEffect(selectedTabIndex) {
         if (scrollState.value > 0) {
             scrollState.scrollTo(0)
@@ -328,12 +332,18 @@ fun NewsFeedScreen(state: AppState) {
                         .fillMaxWidth(),
                 ) {
                     SwipeRefreshBox(
-                        refreshing = state.refreshing,
-                        onRefresh = { state.refreshAll() },
+                        refreshing = state.refreshing || state.newsRefreshing,
+                        onRefresh = {
+                            if (state.isGuest) state.refreshNews()
+                            else {
+                                state.refreshNews()
+                                state.refreshAll()
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         when {
-                            state.refreshing && state.posts.isEmpty() -> {
+                            (state.refreshing || state.newsRefreshing) && state.posts.isEmpty() -> {
                                 // Authentic MSS loading skeleton (`MssEventsLoadingSkeleton`)
                                 Column(
                                     modifier = Modifier
@@ -720,6 +730,12 @@ fun PostDetailScreen(state: AppState, postId: String) {
     val isScrolled by remember { derivedStateOf { scrollState.value > 0 } }
     var liked by rememberSaveable(postId) { mutableStateOf(false) }
     var zoomedImageUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(postId) {
+        if (state.posts.none { it.id == postId }) {
+            state.refreshNews()
+        }
+    }
 
     val sharePost = { item: PostItem ->
         val text = buildString {

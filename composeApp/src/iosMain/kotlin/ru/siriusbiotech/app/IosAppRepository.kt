@@ -95,6 +95,7 @@ import ru.siriusbiotech.app.data.Meeting
 import ru.siriusbiotech.app.data.MeetingBusy
 import ru.siriusbiotech.app.data.MeetingInterval
 import ru.siriusbiotech.app.data.MeetingOptions
+import ru.siriusbiotech.app.data.MeetingTableSlot
 import ru.siriusbiotech.app.data.NotificationSettings
 import ru.siriusbiotech.app.data.OwnProfilePatch
 import ru.siriusbiotech.app.data.PartnerBoothItem
@@ -713,7 +714,7 @@ class IosAppRepository(
      * Suspends to invoke `POST /api/v1/auth/logout` with the active Bearer token
      * BEFORE wiping Apple Keychain, local caches, and image bitmaps (BT-I-011 / BT-I-007).
      */
-    suspend fun logoutRemote(): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun logoutRemote(): Boolean = withContext(Dispatchers.IO) {
         val (boundBase, activeToken) = captureRevocableSession()
         runCatching { activeSseTask?.cancel() }
         val revoked = if (boundBase != null && activeToken != null) {
@@ -892,6 +893,7 @@ class IosAppRepository(
         patch.interests?.let { list -> body.put("interests", JsonArr.fromStrings(list)) }
         patch.emailVisibility?.let { body.put("emailVisibility", it) }
         patch.phoneVisibility?.let { body.put("phoneVisibility", it) }
+        patch.consent?.let { body.put("consent", it) }
         parseAndCacheProfile(request("PATCH", "/api/v1/me/profile", body = body))
     }
 
@@ -946,14 +948,37 @@ class IosAppRepository(
         }
     }
 
+    override suspend fun getNews(): List<PostItem> = withContext(Dispatchers.IO) {
+        val accountId = currentAccountId()
+        try {
+            val raw = request("GET", "/api/v1/news", authToken = token())
+            saveSnapshot(accountId, SNAPSHOT_NEWS, raw)
+            parseJsonItems(raw)
+                .filter { obj -> obj.str("label").let { lbl -> lbl.isBlank() || lbl in VISIBLE_CONTENT_LABELS } }
+                .map(::parsePost)
+        } catch (e: ApiException) {
+            if (e.code == 0) {
+                val cached = loadSnapshot(accountId, SNAPSHOT_NEWS)
+                if (!cached.isNullOrBlank()) {
+                    markCacheFallback()
+                    return@withContext parseJsonItems(cached)
+                        .filter { obj -> obj.str("label").let { lbl -> lbl.isBlank() || lbl in VISIBLE_CONTENT_LABELS } }
+                        .map(::parsePost)
+                }
+            }
+            throw e
+        }
+    }
+
     private fun parseBootstrap(root: JsonObj): BootstrapData {
         val rawSessions = root.array("sessions").objects()
         val publishedSessions = rawSessions.filter { it.str("label") == "PUBLISHED" }
         val sessions = (publishedSessions.ifEmpty { rawSessions }).map(::parseSession)
 
-        val rawPosts = root.array("posts").objects()
-        val publishedPosts = rawPosts.filter { it.str("label") == "PUBLISHED" }
-        val posts = (publishedPosts.ifEmpty { rawPosts }).map(::parsePost)
+        // Preserve exact backend chronological posts order (PUBLISHED + ARCHIVE2026 + ADAPTED2027)
+        val posts = root.array("posts").objects()
+            .filter { obj -> obj.str("label").let { lbl -> lbl.isBlank() || lbl in VISIBLE_CONTENT_LABELS } }
+            .map(::parsePost)
 
         val people = root.array("people").objects()
             .filter { it.str("role") != "speaker_archive2026" && !it.optBoolean("archive", false) }
@@ -981,40 +1006,42 @@ class IosAppRepository(
      * `pois_override`, `masked_zones`, `meta`, `revision`) from `GET /api/v1/map/config`.
      * Attendee clients consume this strictly read-only (no closure editing controls).
      */
-    suspend fun fetchMapConfig(floor: Int? = null): IosMapConfig = withContext(Dispatchers.IO) {
+    suspend fun fetchMapConfig(floor: Int? = 2): IosMapConfig = withContext(Dispatchers.IO) {
         val base = configuredBaseUrl()
-        val path = if (floor != null) "/api/v1/map/config?floor=$floor" else "/api/v1/map/config"
-        try {
-            val raw = request("GET", path, authToken = null)
-            val parsed = parseMapConfig(raw)
-                ?: throw ApiException("Некорректный формат конфигурации карты")
-            saveMapConfigCache(base, raw)
-            parsed
-        } catch (e: ApiException) {
-            if (e.code == 0) {
-                loadCachedMapConfig()?.let { cached ->
-                    markCacheFallback()
-                    return@withContext cached
-                }
+        ensureAllowedBaseUrl(base)
+        val targetFloor = floor ?: 2
+        val cached = loadCachedMapConfig()
+        if (!networkAvailable) {
+            if (cached != null) {
+                markCacheFallback()
+                return@withContext cached
             }
-            throw e
+            throw ApiException("Нет подключения к интернету. Проверьте соединение и попробуйте снова.", 0)
         }
+        val result = IosMapConfigFetcher.fetchMapConfig(
+            baseUrl = base,
+            floor = targetFloor,
+            cachedRevision = cached?.revision,
+        )
+        if (result.notModified && cached != null) {
+            return@withContext cached
+        }
+        result.config?.let { return@withContext it }
+        if (result.statusCode == 0 && cached != null) {
+            markCacheFallback()
+            return@withContext cached
+        }
+        if (result.statusCode !in 200..299 && result.statusCode != 0) {
+            throw apiException(result.statusCode, result.errorMessage)
+        }
+        throw ApiException(
+            "Не удалось загрузить конфигурацию карты: ${result.errorMessage.ifBlank { "ошибка сети" }}",
+            result.statusCode,
+        )
     }
 
-    fun loadCachedMapConfig(): IosMapConfig? {
-        val base = configuredBaseUrl()
-        val cachedUrl = defaults.stringForKey(KEY_MAP_CONFIG_URL)
-        if (cachedUrl != base) return null
-        val raw = readFileText("$cacheRootPath/map_config.json") ?: return null
-        return parseMapConfig(raw)
-    }
-
-    private fun saveMapConfigCache(baseUrl: String, rawJson: String) {
-        runCatching {
-            writeFileAtomic("$cacheRootPath/map_config.json", rawJson.encodeToByteArray())
-            defaults.setObject(baseUrl, forKey = KEY_MAP_CONFIG_URL)
-        }
-    }
+    fun loadCachedMapConfig(): IosMapConfig? =
+        IosMapConfigFetcher.loadCached(configuredBaseUrl())
 
     // ---------------------------------------------------------------------
     // Notifications, Presence & Real-Time SSE Stream
@@ -1415,20 +1442,77 @@ class IosAppRepository(
         Unit
     }
 
+    private fun detectSupportedImageMime(bytes: ByteArray): String? {
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+        ) {
+            return "image/jpeg"
+        }
+        if (bytes.size >= 8 &&
+            (bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1].toInt() == 0x50 &&
+            bytes[2].toInt() == 0x4E &&
+            bytes[3].toInt() == 0x47 &&
+            bytes[4].toInt() == 0x0D &&
+            bytes[5].toInt() == 0x0A &&
+            bytes[6].toInt() == 0x1A &&
+            bytes[7].toInt() == 0x0A
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 12 &&
+            bytes[0].toInt() == 'R'.code &&
+            bytes[1].toInt() == 'I'.code &&
+            bytes[2].toInt() == 'F'.code &&
+            bytes[3].toInt() == 'F'.code &&
+            bytes[8].toInt() == 'W'.code &&
+            bytes[9].toInt() == 'E'.code &&
+            bytes[10].toInt() == 'B'.code &&
+            bytes[11].toInt() == 'P'.code
+        ) {
+            return "image/webp"
+        }
+        return null
+    }
+
     override suspend fun uploadChatAttachment(
         chatId: String,
         bytes: ByteArray,
         name: String,
         mime: String,
     ): ChatAttachment = withContext(Dispatchers.IO) {
-        val isImage = mime.startsWith("image/")
-        val path = if (isImage) "/api/v1/chats/$chatId/attachments" else "/api/v1/chats/$chatId/files"
-        val safeName = if (isImage) "photo.jpg" else name.ifBlank { "file" }
-        val safeMime = if (isImage) "image/jpeg" else mime.ifBlank { "application/octet-stream" }
+        val rawMime = mime.trim().lowercase().substringBefore(';').trim()
+        val normalizedMime = if (rawMime == "image/jpg") "image/jpeg" else rawMime
+        val detectedImageMime = detectSupportedImageMime(bytes)
+        val resolvedImageMime = when {
+            normalizedMime.startsWith("image/") && detectedImageMime != null -> detectedImageMime
+            normalizedMime in SUPPORTED_CHAT_IMAGE_MIMES -> normalizedMime
+            else -> null
+        }
+        val isChatImage = resolvedImageMime != null
+        val path = if (isChatImage) "/api/v1/chats/$chatId/attachments" else "/api/v1/chats/$chatId/files"
+        val safeMime = resolvedImageMime ?: normalizedMime.ifBlank { "application/octet-stream" }
+        val safeName = if (isChatImage) {
+            val ext = when (resolvedImageMime) {
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                else -> "jpg"
+            }
+            val cleanName = name.trim()
+            if (cleanName.isNotBlank() && cleanName.lowercase().endsWith(".$ext")) {
+                cleanName
+            } else {
+                "photo.$ext"
+            }
+        } else {
+            name.ifBlank { "file" }
+        }
         val root = multipartJson(path, bytes, safeName, safeMime)
         ChatAttachment(
             id = root.str("attachment_id"),
-            name = root.str("name").ifBlank { if (isImage) "Фото" else name.ifBlank { "Файл" } },
+            name = root.str("name").ifBlank { if (isChatImage) "Фото" else name.ifBlank { "Файл" } },
             mime = root.str("mime").ifBlank { safeMime },
             size = root.optLong("size", bytes.size.toLong()),
         )
@@ -1588,16 +1672,20 @@ class IosAppRepository(
             if (start.isBlank() || end.isBlank()) null else MeetingBusy(start, end)
         }
         val available = root.obj("available")
-        fun intervals(obj: JsonObj?): List<MeetingInterval> =
-            obj?.array("items")?.objects()?.mapNotNull { item ->
+        fun intervals(key: String): List<MeetingInterval> {
+            val arr = available?.optArray(key)
+                ?: available?.obj(key)?.optArray("items")
+                ?: return emptyList()
+            return arr.objects().mapNotNull { item ->
                 val start = item.str("start")
                 val end = item.str("end")
                 if (start.isBlank() || end.isBlank()) null else MeetingInterval(start, end)
-            }.orEmpty()
+            }
+        }
         MeetingOptions(
             busy = busy,
-            selfAvailability = intervals(available?.obj("self")),
-            peerAvailability = intervals(available?.obj("peer")),
+            selfAvailability = intervals("self"),
+            peerAvailability = intervals("peer"),
         )
     }
 
@@ -1607,6 +1695,7 @@ class IosAppRepository(
         location: String,
         title: String,
         message: String,
+        tableId: String,
     ): Meeting = withContext(Dispatchers.IO) {
         val body = JsonObj()
             .put("person_id", personId)
@@ -1614,6 +1703,7 @@ class IosAppRepository(
             .put("location", location)
             .put("title", title)
             .put("message", message)
+            .put("table_id", tableId.trim())
         parseMeeting(parseJsonObject(request("POST", "/api/v1/meetings", body = body)))
     }
 
@@ -1623,14 +1713,36 @@ class IosAppRepository(
         location: String,
         title: String,
         message: String,
+        tableId: String,
     ): Meeting = withContext(Dispatchers.IO) {
         val body = JsonObj()
             .put("starts_at", startsAt)
             .put("location", location)
             .put("title", title)
             .put("message", message)
+            .put("table_id", tableId.trim())
         parseMeeting(parseJsonObject(request("POST", "/api/v1/meetings/$meetingId/counter", body = body)))
     }
+
+    override suspend fun getAvailableTables(date: String, time: String): List<MeetingTableSlot> =
+        withContext(Dispatchers.IO) {
+            val cleanDate = date.trim()
+            val cleanTime = time.trim().take(5)
+            if (cleanDate.isEmpty() || cleanTime.isEmpty()) return@withContext emptyList()
+            val path = "/api/v1/meetings/tables/available?date=${percentEncode(cleanDate)}&time=${percentEncode(cleanTime)}"
+            val root = parseJsonObject(request("GET", path))
+            root.array("items").objects().mapNotNull { item ->
+                val tableId = item.firstStr("table_id", "tableId", "id")
+                if (tableId.isBlank()) return@mapNotNull null
+                MeetingTableSlot(
+                    tableId = tableId,
+                    label = item.str("label").ifBlank { tableId },
+                    zone = item.str("zone").ifBlank { "Партнёринг" },
+                    capacity = item.optInt("capacity", 2),
+                    available = item.optBoolean("available", true),
+                )
+            }
+        }
 
     // ---------------------------------------------------------------------
     // Recommendations, Interest Profiling & On-Device LocalRecSysEngine
@@ -2201,6 +2313,9 @@ class IosAppRepository(
             setHTTPMethod(method)
             setCachePolicy(NSURLRequestReloadIgnoringLocalCacheData)
             setTimeoutInterval(timeoutSeconds)
+            if (method.equals("GET", ignoreCase = true) && headers.keys.none { it.equals("Cache-Control", ignoreCase = true) }) {
+                setValue("no-cache", forHTTPHeaderField = "Cache-Control")
+            }
             headers.forEach { (k, v) -> setValue(v, forHTTPHeaderField = k) }
             if (body != null) {
                 setHTTPBody(body.toRepoNSData())
@@ -2276,6 +2391,11 @@ class IosAppRepository(
         )
     }
 
+    private fun isNonSessionUnauthorizedPath(path: String): Boolean {
+        val clean = path.substringBefore('?').trimEnd('/')
+        return clean == "/api/v1/me/password/change" || clean == "/api/v1/me/delete-confirm"
+    }
+
     private suspend fun requestOnce(
         base: String,
         method: String,
@@ -2294,6 +2414,7 @@ class IosAppRepository(
             put("Accept", "application/json")
             put("X-Device-Name", deviceLabel())
             put("X-Device-Id", deviceId())
+            if (method.equals("GET", ignoreCase = true)) put("Cache-Control", "no-cache")
             if (authToken != null) put("Authorization", "Bearer $authToken")
             if (body != null) put("Content-Type", "application/json; charset=utf-8")
         }
@@ -2307,7 +2428,7 @@ class IosAppRepository(
         )
         val text = resp.body.decodeToString()
         if (resp.statusCode !in 200..299) {
-            if (resp.statusCode == 401 && authToken != null) {
+            if (resp.statusCode == 401 && authToken != null && !isNonSessionUnauthorizedPath(path)) {
                 clearLocalSessionState()
                 unauthorizedListener?.invoke()
             }
@@ -2507,6 +2628,17 @@ class IosAppRepository(
         phoneVisibility = obj.str("phoneVisibility").ifBlank { "after_meeting" },
         passwordSet = obj.optBoolean("passwordSet", false),
         passwordChangedAt = obj.str("passwordChangedAt"),
+        emailVerified = if (obj.has("email_verified")) {
+            obj.optBoolean("email_verified", false)
+        } else {
+            obj.optBoolean("emailVerified", true)
+        },
+        profileCompleted = if (obj.has("profile_completed")) {
+            obj.optBoolean("profile_completed", false)
+        } else {
+            obj.optBoolean("profileCompleted", true)
+        },
+        consentAcceptedAt = obj.firstStr("consent_accepted_at", "consentAcceptedAt"),
     )
 
     private fun parsePerson(obj: JsonObj): Person {
@@ -2689,22 +2821,24 @@ class IosAppRepository(
         status = obj.str("status"),
         reason = obj.str("reason"),
         message = obj.str("message"),
+        tableId = obj.firstStr("table_id", "tableId"),
+        cancelReason = obj.firstStr("cancel_reason", "cancelReason"),
     )
 
     private fun normalizeRecsysPersona(raw: String): String? = when (raw.trim().lowercase()) {
         "pharma_bd", "pharma" -> "pharma_bd"
         "biotech_startup", "startup" -> "biotech_startup"
         "investor_vc", "investor", "vc" -> "investor_vc"
-        "academia_talent", "academia", "early_career", "student" -> "academia_talent"
+        "academia_talent", "academia_career", "academia", "early_career", "student" -> "academia_talent"
         "cro_cdmo", "cro", "cdmo" -> "cro_cdmo"
         else -> null
     }
 
     private fun normalizeRecsysStage(raw: String): String? = when (raw.trim().lowercase()) {
-        "discovery" -> "discovery"
-        "preclinical_ind", "preclinical" -> "preclinical_ind"
-        "phase_1_2", "clinical_early" -> "phase_1_2"
-        "phase_3_gmp", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
+        "discovery", "student_phd", "student_phd_cand" -> "discovery"
+        "preclinical_ind", "preclinical", "postdoc_junior" -> "preclinical_ind"
+        "phase_1_2", "clinical_early", "senior_pi" -> "phase_1_2"
+        "phase_3_gmp", "phase_3_commercial", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
         else -> null
     }
 
@@ -2716,6 +2850,7 @@ class IosAppRepository(
         } else {
             val root = parseJsonObject(trimmed)
             (root.optArray("items")
+                ?: root.optArray("posts")
                 ?: root.optArray("polls")
                 ?: root.optArray("partners")
                 ?: root.optArray("contacts")
@@ -3183,7 +3318,6 @@ class IosAppRepository(
         private const val KEY_BASE_URL = "sbs_base_url"
         private const val KEY_LAST_SYNC = "sbs_last_sync_at"
         private const val KEY_DEVICE_ID = "sbs_install_device_id"
-        private const val KEY_MAP_CONFIG_URL = "sbs_server_map_config_url"
         private const val KEY_READ_NOTIFICATIONS_PREFIX = "sbs_read_notifications_"
         private const val KEY_DISMISSED_NOTIFICATIONS_PREFIX = "sbs_dismissed_notifications_"
         private const val KEY_SEEN_NOTIFICATIONS_PREFIX = "sbs_seen_server_notifications_"
@@ -3192,6 +3326,7 @@ class IosAppRepository(
         private const val SNAPSHOT_PROFILE = "profile"
         private const val SNAPSHOT_BOOTSTRAP = "bootstrap"
         private const val SNAPSHOT_PUBLIC_BOOTSTRAP = "public_bootstrap"
+        private const val SNAPSHOT_NEWS = "news"
         private const val SNAPSHOT_CHATS = "chats"
         private const val SNAPSHOT_MESSAGES_PREFIX = "messages_"
         private const val SNAPSHOT_INTEREST_PROFILE = "interest_profile"
@@ -3206,6 +3341,8 @@ class IosAppRepository(
         private const val SNAPSHOT_COMPONENTS = "components"
 
         private val DEBUG_LOOPBACK_HOSTS = setOf("10.0.2.2", "127.0.0.1", "localhost", "::1")
+        private val SUPPORTED_CHAT_IMAGE_MIMES = setOf("image/jpeg", "image/png", "image/webp")
+        private val VISIBLE_CONTENT_LABELS = setOf("PUBLISHED", "ARCHIVE2026", "ADAPTED2027")
 
         private val SENSITIVE_CACHE_PREFIXES = listOf(
             "/api/v1/auth/",
@@ -3448,6 +3585,8 @@ private class SseStreamDelegate(
                             online = obj.optBoolean("online", false),
                         )
                         "notification" -> RealtimeEvent("notification")
+                        "ready" -> RealtimeEvent("ready")
+                        "content_updated" -> RealtimeEvent("content_updated")
                         else -> null
                     }
                     if (event != null) runCatching { onEvent(event) }

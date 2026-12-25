@@ -81,6 +81,7 @@ import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.data.initialsOf
+import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.MssAttendeesLoadingSkeleton
 import ru.siriusbiotech.app.design.MssAvatar
@@ -718,7 +719,7 @@ private fun MssRecommendedAttendeeItem(
             ) {
                 tags.forEach { tag ->
                     Tag(
-                        text = tag,
+                        text = localizeTaxonomyTag(tag, ru),
                         background = SiriusColors.SecondaryContainer,
                         color = SiriusColors.Ink,
                     )
@@ -2554,7 +2555,7 @@ private fun AttendeeInfoTabContent(
             ) {
                 interests.forEach { topic ->
                     Tag(
-                        text = topic,
+                        text = localizeTaxonomyTag(topic, ru),
                         background = SiriusColors.PrimaryContainer,
                         color = SiriusColors.Ink,
                     )

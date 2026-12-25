@@ -54,10 +54,14 @@ import ru.siriusbiotech.app.data.AppStage
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.AuthScreen
 import ru.siriusbiotech.app.data.AvailabilitySlot
+import ru.siriusbiotech.app.data.BOOKING_TABLE_COUNT
 import ru.siriusbiotech.app.data.MainTab
 import ru.siriusbiotech.app.data.MapVenueData
+import ru.siriusbiotech.app.data.MeetingTableSlot
 import ru.siriusbiotech.app.data.PartnerBoothItem
 import ru.siriusbiotech.app.data.Route
+import ru.siriusbiotech.app.data.isoMoscowClock
+import ru.siriusbiotech.app.data.isoMoscowDate
 import ru.siriusbiotech.app.design.ArchiveBanner
 import ru.siriusbiotech.app.design.InAppNotificationBanner
 import ru.siriusbiotech.app.design.MssBottomSheet
@@ -66,6 +70,8 @@ import ru.siriusbiotech.app.design.MssShapes
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.data.localizePartnerCategory
+import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.design.SiriusTheme
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
@@ -100,6 +106,7 @@ import ru.siriusbiotech.app.screens.MaintenanceScreen
 import ru.siriusbiotech.app.screens.MapScreen
 import ru.siriusbiotech.app.screens.MeetingAvailabilityScreen
 import ru.siriusbiotech.app.screens.MeetingDetailScreen
+import ru.siriusbiotech.app.screens.MeetingTableOption
 import ru.siriusbiotech.app.screens.MicroOnboardingLanguage
 import ru.siriusbiotech.app.screens.MicroOnboardingScreen
 import ru.siriusbiotech.app.screens.NewsFeedScreen
@@ -785,10 +792,10 @@ private fun RouteContent(state: AppState, route: Route) {
         is Route.GroupEditor -> GroupEditorScreen(state, route.groupId)
         is Route.GroupSettings -> GroupSettingsScreen(state, route.groupId)
         is Route.GroupAddMembers -> GroupAddMembersScreen(state, route.groupId)
-        is Route.Booking -> BookingScreen(state, route.personId)
+        is Route.Booking -> BookingRoute(state, route.personId)
         is Route.BookingSuccess -> BookingSuccessScreen(state, route.meetingId, route.isCounter)
         is Route.MeetingDetail -> MeetingDetailScreen(state, route.meetingId, route.fromSuccess)
-        is Route.CounterOffer -> CounterOfferScreen(state, route.meetingId)
+        is Route.CounterOffer -> CounterOfferRoute(state, route.meetingId)
         Route.Profile -> ProfileScreen(state)
         Route.EditProfile -> EditProfileScreen(state)
         Route.ContactVisibility -> ContactVisibilityScreen(state)
@@ -813,11 +820,102 @@ private fun RouteContent(state: AppState, route: Route) {
 }
 
 @Composable
+private fun BookingRoute(state: AppState, personId: String) {
+    var activeSlotKey by remember(personId) { mutableStateOf("") }
+    val parts = activeSlotKey.split('|')
+    val activeDate = parts.getOrNull(0).orEmpty()
+    val activeTime = parts.getOrNull(1).orEmpty()
+    val rawSlots = if (activeDate.length == 10 && activeTime.length == 5) {
+        state.availableTablesFor(activeDate, activeTime)
+    } else {
+        null
+    }
+    val tableOptions = remember(rawSlots) { buildMeetingTableOptions(rawSlots) }
+    val loading = activeSlotKey.isNotBlank() && state.availableTablesLoading[activeSlotKey] == true
+    BookingScreen(
+        state = state,
+        personId = personId,
+        availableTables = tableOptions,
+        tablesLoading = loading,
+        onSlotSelected = { slotIso ->
+            val date = isoMoscowDate(slotIso)
+            val time = isoMoscowClock(slotIso)
+            if (date.length == 10 && time.length == 5) {
+                activeSlotKey = state.availableTablesSlotKey(date, time)
+                state.loadAvailableTables(date, time)
+            }
+        },
+    )
+}
+
+@Composable
+private fun CounterOfferRoute(state: AppState, meetingId: String) {
+    var activeSlotKey by remember(meetingId) { mutableStateOf("") }
+    val parts = activeSlotKey.split('|')
+    val activeDate = parts.getOrNull(0).orEmpty()
+    val activeTime = parts.getOrNull(1).orEmpty()
+    val rawSlots = if (activeDate.length == 10 && activeTime.length == 5) {
+        state.availableTablesFor(activeDate, activeTime)
+    } else {
+        null
+    }
+    val tableOptions = remember(rawSlots) { buildMeetingTableOptions(rawSlots) }
+    val loading = activeSlotKey.isNotBlank() && state.availableTablesLoading[activeSlotKey] == true
+    CounterOfferScreen(
+        state = state,
+        meetingId = meetingId,
+        availableTables = tableOptions,
+        tablesLoading = loading,
+        onSlotSelected = { slotIso ->
+            val date = isoMoscowDate(slotIso)
+            val time = isoMoscowClock(slotIso)
+            if (date.length == 10 && time.length == 5) {
+                activeSlotKey = state.availableTablesSlotKey(date, time)
+                state.loadAvailableTables(date, time)
+            }
+        },
+    )
+}
+
+private fun buildMeetingTableOptions(serverSlots: List<MeetingTableSlot>?): List<MeetingTableOption>? {
+    if (serverSlots.isNullOrEmpty()) return null
+    val hasExplicitUnavailable = serverSlots.any { !it.available }
+    if (hasExplicitUnavailable) {
+        return serverSlots.mapNotNull { slot ->
+            val num = slot.tableNumber ?: return@mapNotNull null
+            MeetingTableOption(
+                number = num,
+                label = slot.label.ifBlank { "Стол $num" },
+                zone = slot.zone.ifBlank { "Партнёринг" },
+                available = slot.available,
+            )
+        }.sortedBy { it.number }
+    }
+    // GET /api/v1/meetings/tables/available returns only free tables: mark omitted tables as unavailable.
+    val byNumber = serverSlots.mapNotNull { slot ->
+        slot.tableNumber?.let { it to slot }
+    }.toMap()
+    if (byNumber.isEmpty()) return null
+    val maxTable = maxOf(BOOKING_TABLE_COUNT, byNumber.keys.maxOrNull() ?: BOOKING_TABLE_COUNT)
+    return (1..maxTable).map { num ->
+        val freeSlot = byNumber[num]
+        MeetingTableOption(
+            number = num,
+            label = freeSlot?.label?.ifBlank { "Стол $num" } ?: "Стол $num",
+            zone = freeSlot?.zone?.ifBlank { "Партнёринг" } ?: "Партнёринг",
+            available = freeSlot != null && freeSlot.available,
+        )
+    }
+}
+
+@Composable
 private fun MicroOnboardingRoute(state: AppState) {
     val initialLang = if (state.lang == "en") MicroOnboardingLanguage.EN else MicroOnboardingLanguage.RU
     val preselected = remember(state.interestProfile.personaRole) {
+        val raw = state.interestProfile.personaRole.trim().lowercase()
+        val canonical = if (raw == "academia_career") "academia_talent" else raw
         OnboardingPersonaOption.entries.firstOrNull {
-            it.id.equals(state.interestProfile.personaRole, ignoreCase = true)
+            it.id.equals(canonical, ignoreCase = true)
         }
     }
     MicroOnboardingScreen(
@@ -840,6 +938,11 @@ private fun MicroOnboardingRoute(state: AppState) {
 
 @Composable
 private fun PollsRoute(state: AppState) {
+    LaunchedEffect(state.profile?.id, state.isGuest) {
+        if (!state.isGuest && state.profile != null) {
+            state.loadPolls()
+        }
+    }
     val uiPolls = remember(state.polls, state.sessions) {
         if (state.polls.isEmpty()) {
             defaultSummitPolls()
@@ -850,17 +953,20 @@ private fun PollsRoute(state: AppState) {
                         listOf(s.title, s.room).filter { it.isNotBlank() }.joinToString(" · ")
                     }
                 }
+                val normalizedStatus = poll.status.trim().lowercase()
+                val selectedOptionId = poll.myOptionId?.takeIf { it.isNotBlank() }
+                    ?: poll.myOptionIds.firstOrNull { it.isNotBlank() }
                 PollItemUi(
                     id = poll.id,
                     title = poll.title,
                     subtitle = poll.description,
                     sessionTitle = sessionTitle,
-                    isLive = poll.status in setOf("available", "active", "live"),
-                    isClosed = poll.status == "closed",
+                    isLive = normalizedStatus in setOf("available", "active", "live"),
+                    isClosed = normalizedStatus == "closed",
                     options = poll.options.map { opt ->
                         PollOptionUi(id = opt.id, label = opt.text, votes = opt.votes)
                     },
-                    selectedOptionId = poll.myOptionId ?: poll.myOptionIds.firstOrNull(),
+                    selectedOptionId = selectedOptionId,
                 )
             }
         }
@@ -869,12 +975,22 @@ private fun PollsRoute(state: AppState) {
         polls = uiPolls,
         onVote = { pollId, optionId -> state.votePoll(pollId, optionId) },
         onBack = { state.handleBack() },
+        refreshing = state.pollsLoading,
+        onRefresh = {
+            if (!state.isGuest && state.profile != null) {
+                state.loadPolls()
+            }
+        },
     )
 }
 
 @Composable
 private fun PartnersRoute(state: AppState) {
-    val uiPartners = remember(state.partners) { mapPartnersToUi(state.partners) }
+    val ru = state.lang != "en"
+    LaunchedEffect(Unit) {
+        state.loadPartners()
+    }
+    val uiPartners = remember(state.partners, ru) { mapPartnersToUi(state.partners, ru) }
     PartnersCatalogScreen(
         exhibitors = uiPartners,
         initialBookmarkedIds = state.bookmarkedPartnerIds,
@@ -907,6 +1023,8 @@ private fun PartnersRoute(state: AppState) {
             )
         },
         onBack = { state.handleBack() },
+        refreshing = state.partnersLoading,
+        onRefresh = { state.loadPartners() },
     )
 }
 
@@ -935,7 +1053,7 @@ private fun QrBadgeRoute(state: AppState) {
             )
         }
     }
-    val activeCheckIn = remember(state.meetings, state.people, profile?.id) {
+    val activeCheckIn = remember(state.meetings, state.people, profile?.id, state.checkedInMeetingIds) {
         findActiveTableCheckIn(state)
     }
     QrBadgeScreen(
@@ -960,12 +1078,16 @@ private fun QrBadgeRoute(state: AppState) {
             }
         },
         onTableQrCheckIn = { tableCode ->
-            state.scanQr(
-                token = tableCode,
-                context = "meeting_checkin",
-                meetingId = activeCheckIn?.meetingId,
-            )
-            true
+            if (tableCode.isNotBlank()) {
+                state.scanQr(
+                    token = tableCode,
+                    context = "meeting_checkin",
+                    meetingId = activeCheckIn?.meetingId,
+                )
+            }
+            // Do not optimistically fake success before server confirmation;
+            // activeCheckIn.checkedIn flips to true once state.scanQr receives result.isSuccess.
+            false
         },
         onOpenContactChat = { contactId ->
             val person = state.people.firstOrNull { it.id == contactId }
@@ -1004,22 +1126,32 @@ private fun MeetingAvailabilityRoute(state: AppState) {
     )
 }
 
-private fun mapPartnersToUi(items: List<PartnerBoothItem>): List<PartnerBoothUi> {
+private fun mapPartnersToUi(items: List<PartnerBoothItem>, ru: Boolean = true): List<PartnerBoothUi> {
     if (items.isEmpty()) return SIRIUS_BIOTECH_2027_EXHIBITORS
     return items.mapIndexed { index, item ->
         val parsedBooth = item.boothNumber.filter { it.isDigit() }.toIntOrNull()
             ?: item.mapZoneId.removePrefix("stand-").toIntOrNull()
             ?: (9 + index)
         val canonical = SIRIUS_BIOTECH_2027_EXHIBITORS.firstOrNull { it.boothNumber == parsedBooth }
+        val localizedCategory = if (item.category.isNotBlank()) {
+            localizePartnerCategory(item.category, ru)
+        } else {
+            canonical?.category ?: "Биотех и R&D"
+        }
+        val localizedTags = item.tags
+            .map { localizeTaxonomyTag(it, ru) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { canonical?.tags.orEmpty() }
         PartnerBoothUi(
             id = item.id.ifBlank { canonical?.id ?: "stand-$parsedBooth" },
             boothNumber = parsedBooth,
             zoneId = item.mapZoneId.ifBlank { canonical?.zoneId ?: "stand-$parsedBooth" },
             floor = 2,
             name = item.name.ifBlank { canonical?.name ?: "Партнёр №$parsedBooth" },
-            category = item.category.ifBlank { canonical?.category ?: "Биотех и R&D" },
+            category = localizedCategory,
             description = item.description.ifBlank { canonical?.description.orEmpty() },
-            tags = item.tags.ifEmpty { canonical?.tags.orEmpty() },
+            tags = localizedTags,
         )
     }
 }
@@ -1031,11 +1163,17 @@ private fun findActiveTableCheckIn(state: AppState): ActiveTableCheckInUi? {
         .filter { it.status == "accepted" && (it.ownerId == me || it.personId == me) }
         .sortedBy { it.startsAt }
         .firstOrNull() ?: return null
-    val tableNum = Regex("""стол\s*(\d+)""", RegexOption.IGNORE_CASE)
-        .find(accepted.location)
+    val tableNum = Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+        .find(accepted.tableId.ifBlank { accepted.location })
         ?.groupValues
         ?.getOrNull(1)
-        ?.toIntOrNull() ?: 5
+        ?.toIntOrNull()
+        ?: Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(accepted.location)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        ?: 5
     val otherId = if (accepted.ownerId == me) accepted.personId else accepted.ownerId
     val otherName = state.people.firstOrNull { it.id == otherId }?.name ?: accepted.title
     return ActiveTableCheckInUi(
@@ -1043,6 +1181,7 @@ private fun findActiveTableCheckIn(state: AppState): ActiveTableCheckInUi? {
         tableNumber = tableNum,
         partnerName = otherName,
         slotLabel = "${accepted.dayLabel}, ${accepted.startClock}–${accepted.endClock}",
+        checkedIn = accepted.id in state.checkedInMeetingIds,
     )
 }
 
@@ -1081,7 +1220,7 @@ private fun buildBusySlotsMap(state: AppState): Map<String, Set<String>> {
     for (meeting in state.meetings) {
         if (meeting.status != "accepted") continue
         if (meeting.ownerId != me && meeting.personId != me) continue
-        val day = meeting.startsAt.take(10)
+        val day = meeting.moscowDate
         val clock = meeting.startClock
         if (day.length == 10 && clock.length == 5) {
             result.getOrPut(day) { mutableSetOf() }.add(clock)

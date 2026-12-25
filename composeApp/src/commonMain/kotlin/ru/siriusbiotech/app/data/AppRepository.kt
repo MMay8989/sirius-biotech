@@ -23,6 +23,10 @@ interface AppRepository {
     suspend fun restoreSession(): UserProfile?
     suspend fun loginByCode(code: String): UserProfile
     fun logout()
+    suspend fun logoutRemote(): Boolean {
+        logout()
+        return false
+    }
 
     suspend fun searchSurname(surname: String): List<AuthCandidate>
     suspend fun searchEmail(email: String): List<AuthCandidate>
@@ -41,6 +45,7 @@ interface AppRepository {
     suspend fun uploadAvatar(bytes: ByteArray, mimeType: String): UserProfile
     suspend fun loadBootstrap(): BootstrapData
     suspend fun loadPublicBootstrap(): BootstrapData
+    suspend fun getNews(): List<PostItem> = emptyList()
     suspend fun getAppConfig(): AppConfig
     suspend fun getServerNotifications(): List<ServerNotification>
     suspend fun markServerNotificationsRead(ids: List<String>, all: Boolean)
@@ -107,8 +112,23 @@ interface AppRepository {
     suspend fun getMeetings(): List<Meeting>
     suspend fun patchMeeting(meetingId: String, status: String, reason: String? = null): Meeting
     suspend fun getMeetingOptions(personId: String): MeetingOptions
-    suspend fun createMeeting(personId: String, startsAt: String, location: String, title: String, message: String = ""): Meeting
-    suspend fun counterMeeting(meetingId: String, startsAt: String, location: String, title: String, message: String = ""): Meeting
+    suspend fun getAvailableTables(date: String, time: String): List<MeetingTableSlot> = emptyList()
+    suspend fun createMeeting(
+        personId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String = "",
+        tableId: String = "",
+    ): Meeting
+    suspend fun counterMeeting(
+        meetingId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String = "",
+        tableId: String = "",
+    ): Meeting
 
     // ---------------------------------------------------------------------
     // Recommendations, Interest Profiling & Hybrid Vector Pack

@@ -77,6 +77,7 @@ import ru.siriusbiotech.app.design.SegmentedTabs
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusTextField
+import ru.siriusbiotech.app.design.SwipeRefreshBox
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
@@ -404,6 +405,8 @@ fun PartnersCatalogScreen(
     onOpenOnFloor2Map: (zoneId: String, boothNumber: Int) -> Unit = { _, _ -> },
     onBookBoothMeeting: (BoothMeetingBookingRequest) -> Unit = {},
     onBack: () -> Unit = {},
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
 ) {
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -414,6 +417,10 @@ fun PartnersCatalogScreen(
     var bookingTarget by remember { mutableStateOf<PartnerBoothUi?>(null) }
     var bookedSlotByPartnerId by remember { mutableStateOf(mapOf<String, String>()) }
     var lastConfirmationText by remember { mutableStateOf<String?>(null) }
+
+    val categories = remember(exhibitors) {
+        (PARTNER_CATEGORIES + exhibitors.mapNotNull { it.category.trim().takeIf { c -> c.isNotEmpty() } }).distinct()
+    }
 
     // Gate initial staggered entrance so subsequent scrolling / filtering stays instantaneous
     var initialEntranceFinished by remember { mutableStateOf(false) }
@@ -519,7 +526,7 @@ fun PartnersCatalogScreen(
                             onClick = { onlyBookmarked = !onlyBookmarked },
                             modifier = Modifier.mssSpringFromRight(index = 1, enabled = animateChips),
                         )
-                        PARTNER_CATEGORIES.forEachIndexed { catIdx, category ->
+                        categories.forEachIndexed { catIdx, category ->
                             MssFilterChip(
                                 text = category,
                                 selected = !onlyBookmarked && selectedCategory == category,
@@ -553,92 +560,98 @@ fun PartnersCatalogScreen(
                             .background(SiriusColors.Surface)
                             .border(1.dp, SiriusColors.OutlineVariant, MssShapes.ContentCardTop),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(browseScrollState)
-                                .navigationBarsPadding(),
+                        SwipeRefreshBox(
+                            refreshing = refreshing,
+                            onRefresh = onRefresh ?: {},
+                            modifier = Modifier.fillMaxSize(),
                         ) {
-                            AnimatedVisibility(
-                                visible = !lastConfirmationText.isNullOrBlank(),
-                                enter = expandVertically(
-                                    animationSpec = tween(
-                                        durationMillis = MssMotion.ExpandDurationMs,
-                                        easing = MssMotion.FastOutExtraSlowIn,
-                                    ),
-                                ) + fadeIn(tween(MssMotion.ShortAnimMs)),
-                                exit = shrinkVertically(
-                                    animationSpec = tween(
-                                        durationMillis = MssMotion.CollapseDurationMs,
-                                        easing = MssMotion.Standard,
-                                    ),
-                                ) + fadeOut(tween(150)),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(browseScrollState)
+                                    .navigationBarsPadding(),
                             ) {
-                                CatalogBookingConfirmationBanner(
-                                    text = lastConfirmationText.orEmpty(),
-                                    onDismiss = { lastConfirmationText = null },
-                                )
-                            }
-
-                            if (browseFiltered.isEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 48.dp, bottom = 32.dp),
-                                    contentAlignment = Alignment.Center,
+                                AnimatedVisibility(
+                                    visible = !lastConfirmationText.isNullOrBlank(),
+                                    enter = expandVertically(
+                                        animationSpec = tween(
+                                            durationMillis = MssMotion.ExpandDurationMs,
+                                            easing = MssMotion.FastOutExtraSlowIn,
+                                        ),
+                                    ) + fadeIn(tween(MssMotion.ShortAnimMs)),
+                                    exit = shrinkVertically(
+                                        animationSpec = tween(
+                                            durationMillis = MssMotion.CollapseDurationMs,
+                                            easing = MssMotion.Standard,
+                                        ),
+                                    ) + fadeOut(tween(150)),
                                 ) {
-                                    if (onlyBookmarked) {
-                                        MssEmptyState(
-                                            message = "Нет избранных стендов",
-                                            icon = WireIcons.EmptyFavourites,
-                                            iconSize = 48.dp,
-                                            iconTint = SiriusColors.Outline,
-                                            actionText = "Показать все",
-                                            onAction = { onlyBookmarked = false },
-                                        )
-                                    } else {
-                                        MssEmptyState(
-                                            message = "Стенды не найдены",
-                                            icon = WireIcons.EmptyContent,
-                                            iconSize = 88.dp,
-                                            actionText = "Сбросить фильтры",
-                                            onAction = {
-                                                selectedCategory = null
-                                                onlyBookmarked = false
-                                            },
-                                        )
-                                    }
+                                    CatalogBookingConfirmationBanner(
+                                        text = lastConfirmationText.orEmpty(),
+                                        onDismiss = { lastConfirmationText = null },
+                                    )
                                 }
-                            } else {
-                                browseFiltered.forEachIndexed { index, partner ->
-                                    key(partner.id) {
-                                        val shouldSpring = remember(partner.id) {
-                                            !initialEntranceFinished && index < 8
-                                        }
-                                        PartnerCatalogItemRow(
-                                            partner = partner,
-                                            bookmarked = partner.id in bookmarkedIds,
-                                            expanded = partner.id in expandedIds,
-                                            bookedSlotLabel = bookedSlotByPartnerId[partner.id],
-                                            onToggleExpand = { togglePartnerExpanded(partner.id) },
-                                            onToggleBookmark = { togglePartnerBookmark(partner) },
-                                            onOpenOnMap = {
-                                                onOpenOnFloor2Map(partner.zoneId, partner.boothNumber)
-                                            },
-                                            onOpenBooking = { bookingTarget = partner },
-                                            modifier = Modifier.mssSpringFromRight(
-                                                index = index,
-                                                enabled = shouldSpring,
-                                            ),
-                                        )
-                                        // Exact `eb/a.java`: 1dp `colorOutlineVariant` hairline except after last row
-                                        if (index < browseFiltered.lastIndex) {
-                                            MssDivider()
+
+                                if (browseFiltered.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 48.dp, bottom = 32.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (onlyBookmarked) {
+                                            MssEmptyState(
+                                                message = "Нет избранных стендов",
+                                                icon = WireIcons.EmptyFavourites,
+                                                iconSize = 48.dp,
+                                                iconTint = SiriusColors.Outline,
+                                                actionText = "Показать все",
+                                                onAction = { onlyBookmarked = false },
+                                            )
+                                        } else {
+                                            MssEmptyState(
+                                                message = "Стенды не найдены",
+                                                icon = WireIcons.EmptyContent,
+                                                iconSize = 88.dp,
+                                                actionText = "Сбросить фильтры",
+                                                onAction = {
+                                                    selectedCategory = null
+                                                    onlyBookmarked = false
+                                                },
+                                            )
                                         }
                                     }
+                                } else {
+                                    browseFiltered.forEachIndexed { index, partner ->
+                                        key(partner.id) {
+                                            val shouldSpring = remember(partner.id) {
+                                                !initialEntranceFinished && index < 8
+                                            }
+                                            PartnerCatalogItemRow(
+                                                partner = partner,
+                                                bookmarked = partner.id in bookmarkedIds,
+                                                expanded = partner.id in expandedIds,
+                                                bookedSlotLabel = bookedSlotByPartnerId[partner.id],
+                                                onToggleExpand = { togglePartnerExpanded(partner.id) },
+                                                onToggleBookmark = { togglePartnerBookmark(partner) },
+                                                onOpenOnMap = {
+                                                    onOpenOnFloor2Map(partner.zoneId, partner.boothNumber)
+                                                },
+                                                onOpenBooking = { bookingTarget = partner },
+                                                modifier = Modifier.mssSpringFromRight(
+                                                    index = index,
+                                                    enabled = shouldSpring,
+                                                ),
+                                            )
+                                            // Exact `eb/a.java`: 1dp `colorOutlineVariant` hairline except after last row
+                                            if (index < browseFiltered.lastIndex) {
+                                                MssDivider()
+                                            }
+                                        }
+                                    }
                                 }
+                                Spacer(Modifier.height(20.dp))
                             }
-                            Spacer(Modifier.height(20.dp))
                         }
 
                         // Exact `toolbar_shadow_animator.xml` scroll elevation shadow over list top
@@ -812,77 +825,78 @@ private fun PartnerCatalogItemRow(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        // Header row matching `catalog_item_text_image.xml` (`16dp` start, `10-12dp` vertical, `16sp/21sp` title)
-        Row(
+        // Header + portrait-friendly 2-line description preview matching `catalog_item_text_image.xml`
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .mssMenuViewPress()
                 .clickable(onClick = onToggleExpand)
                 .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Leading Booth Tile (`catalog_item_text_image.xml` @android:id/icon)
-            Column(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(MssShapes.Badge)
-                    .background(SiriusColors.AvatarPlaceholderBg)
-                    .border(1.dp, SiriusColors.PrimaryContainer, MssShapes.Badge),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                WireText(
-                    text = "№${partner.boothNumber}",
-                    size = 13.5.sp,
-                    lineHeight = 16.sp,
-                    weight = FontWeight.SemiBold,
-                    color = SiriusColors.Accent,
-                    letterSpacing = 0.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                WireText(
-                    text = "${partner.floor} эт.",
-                    size = 10.sp,
-                    lineHeight = 12.sp,
-                    weight = FontWeight.Normal,
-                    color = SiriusColors.Muted,
-                    letterSpacing = 0.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-
-            Spacer(Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                WireText(
-                    text = partner.name,
-                    size = 16.sp,
-                    lineHeight = 21.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.Ink,
-                    letterSpacing = 0.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                // Leading Booth Tile (`catalog_item_text_image.xml` @android:id/icon)
+                Column(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(MssShapes.Badge)
+                        .background(SiriusColors.AvatarPlaceholderBg)
+                        .border(1.dp, SiriusColors.PrimaryContainer, MssShapes.Badge),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     WireText(
-                        text = partner.category,
-                        size = 13.sp,
-                        lineHeight = 18.sp,
+                        text = "№${partner.boothNumber}",
+                        size = 13.5.sp,
+                        lineHeight = 16.sp,
+                        weight = FontWeight.SemiBold,
+                        color = SiriusColors.Accent,
+                        letterSpacing = 0.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    WireText(
+                        text = "${partner.floor} эт.",
+                        size = 10.sp,
+                        lineHeight = 12.sp,
                         weight = FontWeight.Normal,
                         color = SiriusColors.Muted,
                         letterSpacing = 0.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        softWrap = false,
                     )
+                }
+
+                Spacer(Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    WireText(
+                        text = partner.name,
+                        size = 16.sp,
+                        lineHeight = 21.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (partner.category.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        WireText(
+                            text = partner.category,
+                            size = 13.sp,
+                            lineHeight = 18.sp,
+                            weight = FontWeight.Normal,
+                            color = SiriusColors.Muted,
+                            letterSpacing = 0.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (!bookedSlotLabel.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
                         Box(
                             modifier = Modifier
                                 .clip(MssShapes.Badge)
@@ -890,31 +904,48 @@ private fun PartnerCatalogItemRow(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             WireText(
-                                text = "Вы записаны",
+                                text = "Вы записаны · $bookedSlotLabel",
                                 size = 11.sp,
                                 lineHeight = 14.sp,
                                 weight = FontWeight.Medium,
                                 color = SiriusColors.OnTertiaryContainer,
                                 letterSpacing = 0.sp,
                                 maxLines = 1,
-                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
+
+                Spacer(Modifier.width(4.dp))
+
+                MssFavoriteToggle(
+                    isFavorite = bookmarked,
+                    onToggle = onToggleBookmark,
+                )
+
+                MssAnimatedChevron(
+                    expanded = expanded,
+                    tint = SiriusColors.Muted,
+                )
             }
 
-            Spacer(Modifier.width(4.dp))
-
-            MssFavoriteToggle(
-                isFavorite = bookmarked,
-                onToggle = onToggleBookmark,
-            )
-
-            MssAnimatedChevron(
-                expanded = expanded,
-                tint = SiriusColors.Muted,
-            )
+            if (!expanded && partner.description.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                WireText(
+                    text = partner.description,
+                    size = 13.sp,
+                    lineHeight = 18.sp,
+                    weight = FontWeight.Normal,
+                    color = SiriusColors.Muted,
+                    letterSpacing = 0.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 4.dp),
+                )
+            }
         }
 
         // Smooth expandable catalog details (`MssExpandableCardContent`)
@@ -945,45 +976,86 @@ private fun PartnerSearchResultRow(
     onOpenBooking: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .mssMenuViewPress()
                 .clickable(onClick = onToggleExpand)
                 .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                WireText(
-                    text = partner.name,
-                    size = 16.sp,
-                    lineHeight = 21.sp,
-                    weight = FontWeight.Medium,
-                    color = SiriusColors.Ink,
-                    letterSpacing = 0.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    WireText(
+                        text = partner.name,
+                        size = 16.sp,
+                        lineHeight = 21.sp,
+                        weight = FontWeight.Medium,
+                        color = SiriusColors.Ink,
+                        letterSpacing = 0.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    WireText(
+                        text = "Стенд №${partner.boothNumber} · ${partner.category} · ${partner.floor} этаж",
+                        size = 13.sp,
+                        lineHeight = 18.sp,
+                        weight = FontWeight.Normal,
+                        color = SiriusColors.Muted,
+                        letterSpacing = 0.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!bookedSlotLabel.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(MssShapes.Badge)
+                                .background(SiriusColors.TertiaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            WireText(
+                                text = "Вы записаны · $bookedSlotLabel",
+                                size = 11.sp,
+                                lineHeight = 14.sp,
+                                weight = FontWeight.Medium,
+                                color = SiriusColors.OnTertiaryContainer,
+                                letterSpacing = 0.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
+                MssFavoriteToggle(
+                    isFavorite = bookmarked,
+                    onToggle = onToggleBookmark,
                 )
+                MssAnimatedChevron(
+                    expanded = expanded,
+                    tint = SiriusColors.Muted,
+                )
+            }
+
+            if (!expanded && partner.description.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
                 WireText(
-                    text = "Стенд №${partner.boothNumber} · ${partner.category} · ${partner.floor} этаж",
+                    text = partner.description,
                     size = 13.sp,
-                    lineHeight = 20.sp,
+                    lineHeight = 18.sp,
                     weight = FontWeight.Normal,
                     color = SiriusColors.Muted,
                     letterSpacing = 0.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 4.dp),
                 )
             }
-            Spacer(Modifier.width(4.dp))
-            MssFavoriteToggle(
-                isFavorite = bookmarked,
-                onToggle = onToggleBookmark,
-            )
-            MssAnimatedChevron(
-                expanded = expanded,
-                tint = SiriusColors.Muted,
-            )
         }
 
         MssExpandableCardContent(expanded = expanded) {
@@ -1078,7 +1150,7 @@ private fun PartnerCatalogExpandedDetails(
 @Composable
 private fun CatalogExpandableDescription(
     text: String,
-    collapsedMaxLines: Int = 3,
+    collapsedMaxLines: Int = 6,
 ) {
     var expanded by remember(text) { mutableStateOf(false) }
     var hasOverflow by remember(text) { mutableStateOf(false) }
@@ -1295,6 +1367,7 @@ fun BoothMeetingBookingSheet(
                     letterSpacing = 0.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
 

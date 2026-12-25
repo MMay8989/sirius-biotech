@@ -123,17 +123,18 @@ val SUMMIT_AVAILABILITY_DAYS: List<SummitAvailabilityDay> = listOf(
 )
 
 /**
- * 18 thirty-minute meeting slots spanning 09:30..18:30 МСК.
+ * 20 thirty-minute meeting slots spanning 09:00..18:30 МСК (ending 19:00),
+ * aligned 1:1 with `BOOKING_TIME_SLOTS`.
  */
-val AVAILABILITY_30_MIN_SLOTS: List<String> = (0 until 18).map { index ->
-    val startMins = 9 * 60 + 30 + index * 30
+val AVAILABILITY_30_MIN_SLOTS: List<String> = (0 until 20).map { index ->
+    val startMins = 9 * 60 + index * 30
     formatClockMins(startMins)
 }
 
 /**
- * 19 boundary ticks (09:30 .. 18:30 in 30-min steps) for MSS dual-wheel IntervalPicker.
+ * 21 boundary ticks (09:00 .. 19:00 in 30-min steps) for MSS dual-wheel IntervalPicker.
  */
-private val INTERVAL_BOUNDARY_TIMES: List<String> = AVAILABILITY_30_MIN_SLOTS + "18:30"
+private val INTERVAL_BOUNDARY_TIMES: List<String> = AVAILABILITY_30_MIN_SLOTS + "19:00"
 private val DAY_WEEKDAYS: List<String> = listOf("Чт", "Пт", "Сб")
 private val MORNING_SLOTS: Set<String> = AVAILABILITY_30_MIN_SLOTS.filter { it < "13:00" }.toSet()
 private val AFTERNOON_SLOTS: Set<String> = AVAILABILITY_30_MIN_SLOTS.filter { it >= "13:00" }.toSet()
@@ -171,7 +172,7 @@ private fun formatClockMins(totalMins: Int): String =
 private fun slotEndClock(startClock: String): String {
     val parts = startClock.split(':')
     val h = parts.getOrNull(0)?.toIntOrNull() ?: 9
-    val m = parts.getOrNull(1)?.toIntOrNull() ?: 30
+    val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
     return formatClockMins(h * 60 + m + 30)
 }
 
@@ -241,7 +242,7 @@ private fun suggestNewIntervalRange(
 ): Pair<String, String> {
     val taken = selectedSlots + busySlots
     val firstFreeIdx = AVAILABILITY_30_MIN_SLOTS.indexOfFirst { it !in taken }
-    if (firstFreeIdx < 0) return "09:30" to "13:00"
+    if (firstFreeIdx < 0) return "09:00" to "13:00"
     var endIdx = firstFreeIdx
     while (endIdx + 1 < AVAILABILITY_30_MIN_SLOTS.size &&
         (endIdx - firstFreeIdx + 1) < 4 &&

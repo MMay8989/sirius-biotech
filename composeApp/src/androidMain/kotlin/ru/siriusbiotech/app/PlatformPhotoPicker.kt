@@ -22,22 +22,17 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 import kotlin.math.roundToInt
 
 private const val MAX_PHOTO_SIDE_PX = 2048
 private const val TARGET_MAX_PHOTO_BYTES = 3_600_000
-
-private fun decodeExifOrientation(bytes: ByteArray): Int =
-    runCatching {
-        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL,
-        )
-    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+private const val MAX_PICKED_FILE_BYTES = 10 * 1024 * 1024
+private val JPEG_QUALITY_STEPS = intArrayOf(94, 90, 86, 82, 76, 70, 62, 55)
+private val DOWNSCALED_JPEG_QUALITY_STEPS = intArrayOf(76, 70, 62, 55)
 
 private fun applyExifTransform(bitmap: Bitmap, orientation: Int): Bitmap {
     val matrix = Matrix()
@@ -62,39 +57,55 @@ private fun applyExifTransform(bitmap: Bitmap, orientation: Int): Bitmap {
     }.getOrDefault(bitmap)
 }
 
-private fun bitmapToPicked(bitmap: Bitmap): PickedPhoto {
-    var quality = 94
-    var bytes: ByteArray
-    while (true) {
+private fun compressWithQualitySteps(bitmap: Bitmap, steps: IntArray): ByteArray {
+    var bytes = ByteArray(0)
+    for (quality in steps) {
         val output = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
         bytes = output.toByteArray()
-        if (bytes.size <= TARGET_MAX_PHOTO_BYTES || quality <= 82) break
-        quality -= 4
+        if (bytes.size <= TARGET_MAX_PHOTO_BYTES) return bytes
     }
-    return PickedPhoto(bytes, "image/jpeg")
+    return bytes
 }
 
-private fun decodeHighQualityPhoto(raw: ByteArray): PickedPhoto {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("unsupported image")
+private fun bitmapToPicked(bitmap: Bitmap): PickedPhoto {
+    var current = bitmap
+    try {
+        var bytes = compressWithQualitySteps(current, JPEG_QUALITY_STEPS)
+        while (bytes.size > TARGET_MAX_PHOTO_BYTES && (current.width > 64 || current.height > 64)) {
+            val nextWidth = (current.width * 0.8f).roundToInt().coerceAtLeast(1)
+            val nextHeight = (current.height * 0.8f).roundToInt().coerceAtLeast(1)
+            if (nextWidth == current.width && nextHeight == current.height) break
+            val scaled = Bitmap.createScaledBitmap(current, nextWidth, nextHeight, true)
+            if (current !== bitmap && scaled !== current) {
+                current.recycle()
+            }
+            current = scaled
+            bytes = compressWithQualitySteps(current, DOWNSCALED_JPEG_QUALITY_STEPS)
+        }
+        if (bytes.isEmpty() || bytes.size > TARGET_MAX_PHOTO_BYTES) {
+            error("compressed photo exceeds upload limit")
+        }
+        return PickedPhoto(bytes, "image/jpeg")
+    } finally {
+        if (current !== bitmap && !current.isRecycled) {
+            current.recycle()
+        }
+    }
+}
 
-    // Subsample only aggressively huge camera captures (e.g. 12MP–200MP) down near 2x target
+private fun computeSampleSize(width: Int, height: Int): Int {
     var sample = 1
-    while (bounds.outWidth / (sample * 2) >= MAX_PHOTO_SIDE_PX ||
-        bounds.outHeight / (sample * 2) >= MAX_PHOTO_SIDE_PX
+    while (width / (sample * 2) >= MAX_PHOTO_SIDE_PX ||
+        height / (sample * 2) >= MAX_PHOTO_SIDE_PX
     ) {
         sample *= 2
     }
+    return sample
+}
 
-    val options = BitmapFactory.Options().apply {
-        inSampleSize = sample
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size, options)
-        ?: error("unsupported image")
-    val oriented = applyExifTransform(decoded, decodeExifOrientation(raw))
+private fun finalizeDecodedPhoto(decoded: Bitmap, orientation: Int): PickedPhoto {
+    val oriented = applyExifTransform(decoded, orientation)
     if (oriented !== decoded) decoded.recycle()
 
     val maxDim = maxOf(oriented.width, oriented.height)
@@ -115,8 +126,74 @@ private fun decodeHighQualityPhoto(raw: ByteArray): PickedPhoto {
     return try {
         bitmapToPicked(finalBitmap)
     } finally {
-        finalBitmap.recycle()
+        if (!finalBitmap.isRecycled) {
+            finalBitmap.recycle()
+        }
     }
+}
+
+private fun decodeHighQualityPhotoFromUri(context: Context, uri: Uri): PickedPhoto {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    } ?: error("empty image")
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("unsupported image")
+
+    val orientation = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }
+    }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight)
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, options)
+    } ?: error("unsupported image")
+
+    return finalizeDecodedPhoto(decoded, orientation)
+}
+
+private fun decodeHighQualityPhotoFromFile(file: File): PickedPhoto {
+    if (!file.isFile || file.length() <= 0L) error("empty camera photo")
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("unsupported image")
+
+    val orientation = runCatching {
+        ExifInterface(file.absolutePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight)
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = BitmapFactory.decodeFile(file.absolutePath, options)
+        ?: error("unsupported image")
+
+    return finalizeDecodedPhoto(decoded, orientation)
+}
+
+private fun readStreamBounded(input: InputStream, maxBytes: Int): ByteArray {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    var total = 0L
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) error("file too large")
+        output.write(buffer, 0, read)
+    }
+    return output.toByteArray()
 }
 
 private fun createTempCameraFile(context: Context): File {
@@ -134,9 +211,7 @@ actual fun rememberPhotoPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
         scope.launch {
             val picked = withContext(Dispatchers.IO) {
                 runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("empty image")
-                    decodeHighQualityPhoto(raw)
+                    decodeHighQualityPhotoFromUri(context, uri)
                 }.getOrNull()
             }
             latestOnPicked(picked)
@@ -163,9 +238,7 @@ actual fun rememberCameraPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
             val picked = withContext(Dispatchers.IO) {
                 try {
                     runCatching {
-                        val raw = file.readBytes()
-                        if (raw.isEmpty()) error("empty camera photo")
-                        decodeHighQualityPhoto(raw)
+                        decodeHighQualityPhotoFromFile(file)
                     }.getOrNull()
                 } finally {
                     file.delete()
@@ -198,16 +271,31 @@ actual fun rememberFilePicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
         scope.launch {
             val picked = withContext(Dispatchers.IO) {
                 runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("empty file")
-                    if (raw.size > 10 * 1024 * 1024) error("file too large")
                     var name = "file"
-                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    var reportedSize = -1L
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null,
+                    )?.use { cursor ->
                         if (cursor.moveToFirst()) {
-                            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { name = it }
+                            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIndex >= 0) {
+                                cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }?.let { name = it }
+                            }
+                            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                                reportedSize = cursor.getLong(sizeIndex)
+                            }
                         }
                     }
+                    if (reportedSize > MAX_PICKED_FILE_BYTES) error("file too large")
+                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        readStreamBounded(stream, MAX_PICKED_FILE_BYTES)
+                    } ?: error("empty file")
+                    if (raw.isEmpty() || raw.size > MAX_PICKED_FILE_BYTES) error("file too large")
                     val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
                     PickedFile(raw, name, mime)
                 }.getOrNull()

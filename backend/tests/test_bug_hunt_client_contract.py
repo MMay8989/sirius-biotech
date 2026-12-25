@@ -390,7 +390,7 @@ def test_bug_cc_04_utc_starts_at_normalized_to_msk_and_status_labels_complete(cl
     )
 
     models_src = MODELS_KT.read_text(encoding="utf-8")
-    status_block = re.search(r"val statusLabel: String[\s\S]{0,450}", models_src)
+    status_block = re.search(r"(?:fun statusLabel\(ru: Boolean\): String|val statusLabel: String)[\s\S]{0,600}", models_src)
     assert status_block is not None
     assert '"expired"' in status_block.group(0) and '"completed"' in status_block.group(0), (
         "BUG-CC-04: Models.kt Meeting.statusLabel lacks localized labels for backend 'expired' and 'completed' statuses"
@@ -561,7 +561,7 @@ def test_bug_cc_09_onboarding_consent_and_verify_otp_403_handling(client, prod_e
     )
 
     app_state_src = APP_STATE_KT.read_text(encoding="utf-8")
-    verify_otp_fn = re.search(r"fun verifyOtp\([\s\S]{0,1600}private fun profileCompleteForMain", app_state_src)
+    verify_otp_fn = re.search(r"fun verifyOtp\([\s\S]{0,4500}private fun profileCompleteForMain", app_state_src)
     assert verify_otp_fn is not None
     assert "isOnboardingRequiredError" in verify_otp_fn.group(0), (
         "BUG-CC-09: AppState.verifyOtp calls repo.logout() on 403 onboarding_required instead of entering onboarding"
@@ -874,7 +874,7 @@ def test_bug_cc_20_sse_ready_event_forwarded_by_mobile_repositories():
 def test_bug_cc_21_scan_qr_does_not_return_fake_ok_on_http_error():
     """BUG-CC-21: AppState.scanQr fabricates status='ok' inside its catch block on any server error."""
     app_state_src = APP_STATE_KT.read_text(encoding="utf-8")
-    scan_fn = re.search(r"fun scanQr\([\s\S]{0,1600}fun loadAvailability", app_state_src)
+    scan_fn = re.search(r"fun scanQr\([\s\S]{0,4500}fun loadAvailability", app_state_src)
     assert scan_fn is not None
     catch_part = scan_fn.group(0).split("catch", 1)[-1]
     assert 'status = "ok"' not in catch_part, (

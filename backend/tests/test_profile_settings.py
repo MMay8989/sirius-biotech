@@ -191,7 +191,7 @@ def test_sessions_and_account_deletion(client, monkeypatch):
     code = req.json()['demo_code']
     assert len(code) == 6 and req.json()['contact'] == '***@example.org'
     wrong = '000000' if code != '000000' else '111111'
-    assert client.post('/api/v1/me/delete-confirm', headers=h1, json={'code': wrong}).status_code == 401
+    assert client.post('/api/v1/me/delete-confirm', headers=h1, json={'code': wrong}).status_code == 400
     confirmed = client.post('/api/v1/me/delete-confirm', headers=h1, json={'code': code})
     assert confirmed.status_code == 200, confirmed.text
     assert client.get('/api/v1/me/profile', headers=h1).status_code == 401

@@ -171,25 +171,45 @@ class StaticModel2VecEmbedder(BaseEmbedder):
 
     def __init__(self, bin_path: Path) -> None:
         raw = bin_path.read_bytes()
-        if len(raw) < 10 or raw[:4] != b"M2V1":
+        if len(raw) < 12 or raw[:4] != b"M2V1":
             raise ValueError("Invalid biotech_m2v_int8.bin header")
-        dim, vocab_count = struct.unpack_from("<HI", raw, 4)
-        if dim <= 0 or dim > 1024:
-            raise ValueError(f"Unsupported Model2Vec dim: {dim}")
-        self.dim = dim
-        self.vocab: dict[str, tuple[float, bytes]] = {}
-        offset = 10
-        for _ in range(vocab_count):
-            (tlen,) = struct.unpack_from("<H", raw, offset)
-            offset += 2
-            tok = raw[offset:offset + tlen].decode("utf-8", errors="ignore")
-            offset += tlen
-            (scale,) = struct.unpack_from("<f", raw, offset)
-            offset += 4
-            vec_b = raw[offset:offset + dim]
-            offset += dim
-            if tok and len(vec_b) == dim:
-                self.vocab[tok] = (float(scale), vec_b)
+        ver_or_dim, dim_v1, count_v1 = struct.unpack_from("<HHI", raw, 4)
+        self.vocab: dict[str, tuple[float, float, bytes]] = {}
+        if ver_or_dim == 1 and 0 < dim_v1 <= 1024 and count_v1 > 0:
+            self.dim = dim_v1
+            offset = 12
+            for _ in range(count_v1):
+                if offset + 10 > len(raw):
+                    break
+                tlen, sif_w, scale = struct.unpack_from("<Hff", raw, offset)
+                offset += 10
+                tok = raw[offset:offset + tlen].decode("utf-8", errors="ignore")
+                offset += tlen
+                vec_b = raw[offset:offset + dim_v1]
+                offset += dim_v1
+                if tok and len(vec_b) == dim_v1:
+                    self.vocab[tok] = (float(sif_w), float(scale), vec_b)
+        else:
+            dim, vocab_count = struct.unpack_from("<HI", raw, 4)
+            if dim <= 0 or dim > 1024:
+                raise ValueError(f"Unsupported Model2Vec dim: {dim}")
+            self.dim = dim
+            offset = 10
+            for _ in range(vocab_count):
+                if offset + 2 > len(raw):
+                    break
+                (tlen,) = struct.unpack_from("<H", raw, offset)
+                offset += 2
+                tok = raw[offset:offset + tlen].decode("utf-8", errors="ignore")
+                offset += tlen
+                if offset + 4 + dim > len(raw):
+                    break
+                (scale,) = struct.unpack_from("<f", raw, offset)
+                offset += 4
+                vec_b = raw[offset:offset + dim]
+                offset += dim
+                if tok and len(vec_b) == dim:
+                    self.vocab[tok] = (1.0, float(scale), vec_b)
         digest = hashlib.sha256(raw[:65536]).hexdigest()[:10]
         self.model_version = f"m2v-int8-{digest}"
         self.backend_name = "model2vec_int8"
@@ -211,11 +231,11 @@ class StaticModel2VecEmbedder(BaseEmbedder):
                 entry = self.vocab.get(tok)
                 if not entry:
                     continue
-                scale, vec_b = entry
+                sif_w, scale, vec_b = entry
                 vals = struct.unpack(f"<{self.dim}b", vec_b)
                 lim = min(self.dim, engine.VECTOR_DIM)
                 for i in range(lim):
-                    acc[i] += vals[i] * scale
+                    acc[i] += sif_w * vals[i] * scale
                 hits += 1
             if hits == 0:
                 pfx = prefixes[idx] if prefixes and idx < len(prefixes) else ""

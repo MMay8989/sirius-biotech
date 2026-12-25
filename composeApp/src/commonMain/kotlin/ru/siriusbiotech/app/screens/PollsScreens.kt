@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +96,7 @@ import ru.siriusbiotech.app.design.MssZoomableImageOverlay
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.SwipeRefreshBox
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireCheckbox
 import ru.siriusbiotech.app.design.WireIcons
@@ -289,8 +291,15 @@ fun PollsScreen(
     polls: List<PollItemUi> = defaultSummitPolls(),
     onVote: (pollId: String, optionId: String) -> Unit = { _, _ -> },
     onBack: () -> Unit = {},
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
 ) {
     var localPolls by remember(polls) { mutableStateOf(polls) }
+    LaunchedEffect(polls, refreshing) {
+        if (!refreshing && localPolls != polls) {
+            localPolls = polls
+        }
+    }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Активные, 1 = Завершенные
     var route by remember { mutableStateOf<PollRouteState>(PollRouteState.Directory) }
     var fullscreenImageUrl by remember { mutableStateOf<String?>(null) }
@@ -365,6 +374,8 @@ fun PollsScreen(
                             }
                         },
                         onBack = onBack,
+                        refreshing = refreshing,
+                        onRefresh = onRefresh,
                     )
                 }
 
@@ -454,6 +465,8 @@ private fun PollsDirectoryView(
     onSelectTab: (Int) -> Unit,
     onOpenPoll: (PollItemUi) -> Unit,
     onBack: () -> Unit,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
 ) {
     val availablePolls = remember(polls) {
         polls.filter { !it.hasVoted && !it.isClosed && !it.isPendingState }
@@ -508,101 +521,121 @@ private fun PollsDirectoryView(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            AnimatedContent(
-                targetState = selectedTab,
-                transitionSpec = { mssFadeTransition() },
-                label = "MssPollsTabContent",
+            SwipeRefreshBox(
+                refreshing = refreshing,
+                onRefresh = onRefresh ?: {},
                 modifier = Modifier.fillMaxSize(),
-            ) { tab ->
-                if (tab == 0) {
-                    if (availablePolls.isEmpty() && pendingPolls.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            MssEmptyState(
-                                message = "Нет результатов для отображения",
-                                icon = WireIcons.EmptyContent,
-                            )
+            ) {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = { mssFadeTransition() },
+                    label = "MssPollsTabContent",
+                    modifier = Modifier.fillMaxSize(),
+                ) { tab ->
+                    if (tab == 0) {
+                        if (availablePolls.isEmpty() && pendingPolls.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(tab0Scroll)
+                                    .navigationBarsPadding(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                MssEmptyState(
+                                    message = "Нет результатов для отображения",
+                                    icon = WireIcons.EmptyContent,
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(tab0Scroll)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 16.dp),
+                            ) {
+                                if (availablePolls.isNotEmpty()) {
+                                    MssPollStickySectionHeader(title = "Доступные")
+                                    availablePolls.forEachIndexed { idx, poll ->
+                                        key(poll.id) {
+                                            MssPollDirectoryRow(
+                                                poll = poll,
+                                                trailingIcon = WireIcons.ChevronRightSmall,
+                                                onClick = { onOpenPoll(poll) },
+                                            )
+                                            if (idx < availablePolls.lastIndex || pendingPolls.isNotEmpty()) {
+                                                MssDivider()
+                                            }
+                                        }
+                                    }
+                                }
+                                if (pendingPolls.isNotEmpty()) {
+                                    MssPollStickySectionHeader(title = "Скоро начнутся")
+                                    pendingPolls.forEachIndexed { idx, poll ->
+                                        key(poll.id) {
+                                            MssPollDirectoryRow(
+                                                poll = poll,
+                                                trailingIcon = WireIcons.Hourglass,
+                                                onClick = { onOpenPoll(poll) },
+                                            )
+                                            if (idx < pendingPolls.lastIndex) {
+                                                MssDivider()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(tab0Scroll)
-                                .navigationBarsPadding()
-                                .padding(bottom = 16.dp),
-                        ) {
-                            if (availablePolls.isNotEmpty()) {
-                                MssPollStickySectionHeader(title = "Доступные")
-                                availablePolls.forEachIndexed { idx, poll ->
-                                    MssPollDirectoryRow(
-                                        poll = poll,
-                                        trailingIcon = WireIcons.ChevronRightSmall,
-                                        onClick = { onOpenPoll(poll) },
-                                    )
-                                    if (idx < availablePolls.lastIndex || pendingPolls.isNotEmpty()) {
-                                        MssDivider()
+                        if (completedPolls.isEmpty() && missedPolls.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(tab1Scroll)
+                                    .navigationBarsPadding(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                MssEmptyState(
+                                    message = "Нет результатов для отображения",
+                                    icon = WireIcons.EmptyContent,
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(tab1Scroll)
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 16.dp),
+                            ) {
+                                if (completedPolls.isNotEmpty()) {
+                                    MssPollStickySectionHeader(title = "Пройденные")
+                                    completedPolls.forEachIndexed { idx, poll ->
+                                        key(poll.id) {
+                                            MssPollDirectoryRow(
+                                                poll = poll,
+                                                trailingIcon = null,
+                                                onClick = { onOpenPoll(poll) },
+                                            )
+                                            if (idx < completedPolls.lastIndex || missedPolls.isNotEmpty()) {
+                                                MssDivider()
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                            if (pendingPolls.isNotEmpty()) {
-                                MssPollStickySectionHeader(title = "Скоро начнутся")
-                                pendingPolls.forEachIndexed { idx, poll ->
-                                    MssPollDirectoryRow(
-                                        poll = poll,
-                                        trailingIcon = WireIcons.Hourglass,
-                                        onClick = { onOpenPoll(poll) },
-                                    )
-                                    if (idx < pendingPolls.lastIndex) {
-                                        MssDivider()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    if (completedPolls.isEmpty() && missedPolls.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            MssEmptyState(
-                                message = "Нет результатов для отображения",
-                                icon = WireIcons.EmptyContent,
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(tab1Scroll)
-                                .navigationBarsPadding()
-                                .padding(bottom = 16.dp),
-                        ) {
-                            if (completedPolls.isNotEmpty()) {
-                                MssPollStickySectionHeader(title = "Пройденные")
-                                completedPolls.forEachIndexed { idx, poll ->
-                                    MssPollDirectoryRow(
-                                        poll = poll,
-                                        trailingIcon = null,
-                                        onClick = { onOpenPoll(poll) },
-                                    )
-                                    if (idx < completedPolls.lastIndex || missedPolls.isNotEmpty()) {
-                                        MssDivider()
-                                    }
-                                }
-                            }
-                            if (missedPolls.isNotEmpty()) {
-                                MssPollStickySectionHeader(title = "Пропущенные")
-                                missedPolls.forEachIndexed { idx, poll ->
-                                    MssPollDirectoryRow(
-                                        poll = poll,
-                                        trailingIcon = null,
-                                        onClick = { onOpenPoll(poll) },
-                                    )
-                                    if (idx < missedPolls.lastIndex) {
-                                        MssDivider()
+                                if (missedPolls.isNotEmpty()) {
+                                    MssPollStickySectionHeader(title = "Пропущенные")
+                                    missedPolls.forEachIndexed { idx, poll ->
+                                        key(poll.id) {
+                                            MssPollDirectoryRow(
+                                                poll = poll,
+                                                trailingIcon = null,
+                                                onClick = { onOpenPoll(poll) },
+                                            )
+                                            if (idx < missedPolls.lastIndex) {
+                                                MssDivider()
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -676,16 +709,18 @@ private fun MssPollDirectoryRow(
                 color = MssPollTokens.onSurface,
                 letterSpacing = 0.sp,
             )
-            if (!poll.sessionTitle.isNullOrBlank()) {
+            val metaLine = poll.sessionTitle?.takeIf { it.isNotBlank() }
+                ?: poll.subtitle.takeIf { it.isNotBlank() }
+            if (!metaLine.isNullOrBlank()) {
                 Spacer(Modifier.height(3.dp))
                 WireText(
-                    text = poll.sessionTitle,
+                    text = metaLine,
                     size = 12.sp,
                     lineHeight = 16.sp,
                     weight = FontWeight.Normal,
                     color = MssPollTokens.onSurfaceVariant,
                     letterSpacing = 0.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

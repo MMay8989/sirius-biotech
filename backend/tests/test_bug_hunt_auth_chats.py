@@ -980,27 +980,27 @@ def test_otp_single_use_and_expired_otp_rejected_across_all_flows(env):
     tok = client.post('/api/v1/auth/password-login', json={'email': email, 'password': 'ResetFreshPass!2027'}).json()['access_token']
     h_new = {'Authorization': 'Bearer ' + tok}
 
-    # 3. Password change OTP: expired + single-use
+    # 3. Password change OTP: expired + single-use (BUG-CC-10: 400 so valid Bearer session is not force-logged out)
     clear_otp_limits()
     assert client.post('/api/v1/me/password/request-code', headers=h_new).status_code == 200
     chg_code = sent['reset'][-1][1]
     with m.db() as c:
         c.execute('UPDATE password_reset_codes SET expires=? WHERE person_id=?', (time.time() - 5, user['id']))
-    assert client.post('/api/v1/me/password/change', headers=h_new, json={'code': chg_code, 'password': 'ExpiredChgPass!2027'}).status_code == 401
+    assert client.post('/api/v1/me/password/change', headers=h_new, json={'code': chg_code, 'password': 'ExpiredChgPass!2027'}).status_code == 400
 
     clear_otp_limits()
     assert client.post('/api/v1/me/password/request-code', headers=h_new).status_code == 200
     chg_code2 = sent['reset'][-1][1]
     assert client.post('/api/v1/me/password/change', headers=h_new, json={'code': chg_code2, 'password': 'ChangedFreshPass!27'}).status_code == 200
-    assert client.post('/api/v1/me/password/change', headers=h_new, json={'code': chg_code2, 'password': 'ReuseChangedPass!27'}).status_code == 401
+    assert client.post('/api/v1/me/password/change', headers=h_new, json={'code': chg_code2, 'password': 'ReuseChangedPass!27'}).status_code == 400
 
-    # 4. Delete account OTP: expired rejection
+    # 4. Delete account OTP: expired rejection (BUG-CC-10: 400 so valid Bearer session is not force-logged out)
     clear_otp_limits()
     assert client.post('/api/v1/me/delete-request', headers=h_new).status_code == 200
     del_code = sent['delete'][-1][1]
     with m.db() as c:
         c.execute('UPDATE delete_codes SET expires=? WHERE person_id=?', (time.time() - 5, user['id']))
-    assert client.post('/api/v1/me/delete-confirm', headers=h_new, json={'code': del_code}).status_code == 401
+    assert client.post('/api/v1/me/delete-confirm', headers=h_new, json={'code': del_code}).status_code == 400
 
 
 def test_password_reset_revokes_all_sessions_sse_and_pending_otps_immediately(env):

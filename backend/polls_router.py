@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Callable, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 router = APIRouter(tags=["polls_qa"])
@@ -170,6 +171,39 @@ def _get_db():
     return _default_db()
 
 
+def _broadcast_polls_updated(poll_id: str = "", action: str = "update") -> None:
+    try:
+        candidates: list = []
+        if _db_fn is not None:
+            fn = _db_fn
+            while hasattr(fn, "__wrapped__"):
+                fn = fn.__wrapped__
+            db_globals = getattr(fn, "__globals__", None)
+            if isinstance(db_globals, dict):
+                candidates.append(db_globals)
+        for mod_name in ("main", "sbs_main"):
+            mod = sys.modules.get(mod_name)
+            if mod is not None:
+                candidates.append(mod)
+        for target in candidates:
+            if isinstance(target, dict):
+                publish_all = target.get("publish_all")
+                broadcast_fn = target.get("broadcast_content_updated") or target.get("_broadcast_content_event")
+            else:
+                publish_all = getattr(target, "publish_all", None)
+                broadcast_fn = getattr(target, "broadcast_content_updated", None) or getattr(
+                    target, "_broadcast_content_event", None
+                )
+            if callable(publish_all):
+                publish_all("content_updated", {"kind": "polls", "id": poll_id, "action": action})
+                return
+            if callable(broadcast_fn):
+                broadcast_fn("polls")
+                return
+    except Exception:
+        pass
+
+
 def _create_and_seed(conn: sqlite3.Connection) -> None:
     for stmt in _SCHEMA_STATEMENTS:
         conn.execute(stmt)
@@ -222,19 +256,82 @@ def _row_to_profile(row: sqlite3.Row) -> dict:
     }
 
 
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        ).fetchone()
+    )
+
+
+def _column_exists(conn: sqlite3.Connection, table_name: str, col_name: str) -> bool:
+    return col_name in {r["name"] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _admin_idle_seconds() -> float:
+    raw = os.environ.get("SBS_ADMIN_IDLE_SECONDS")
+    if raw is not None and raw.strip() != "":
+        try:
+            return max(1.0, float(raw.strip()))
+        except ValueError:
+            return 1800.0
+    return 1800.0
+
+
+def _require_published_session(conn: sqlite3.Connection, session_id: str) -> None:
+    if not session_id or len(session_id) > 100:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if not _table_exists(conn, "content"):
+        return
+    row = conn.execute(
+        "SELECT data FROM content WHERE kind='sessions' AND id=?",
+        (session_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        parsed = json.loads(row["data"])
+    except Exception:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if parsed.get("label") not in ("PUBLISHED", "ARCHIVE2026", "ADAPTED2027"):
+        raise HTTPException(status_code=404, detail="Session not found")
+
+
 def _lookup_token_user(token: str, kind: str) -> tuple[dict, str]:
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required")
+    now = time.time()
+    token_h = _digest(token)
+    idle_expired = False
     with _get_db() as conn:
-        row = conn.execute(
-            "SELECT p.*, t.csrf FROM tokens t JOIN people p ON p.id=t.person_id "
-            "WHERE t.hash=? AND t.kind=? AND t.expires>? AND p.active=1",
-            (_digest(token), kind, time.time()),
-        ).fetchone()
-    if not row:
-        raise HTTPException(status_code=401, detail="Session expired or invalid")
-    if "deleted" in row.keys() and row["deleted"]:
-        raise HTTPException(status_code=401, detail="Session expired or invalid")
+        has_idle_col = _column_exists(conn, "tokens", "last_activity_at")
+        if has_idle_col:
+            row = conn.execute(
+                "SELECT p.*, t.csrf, t.last_activity_at, t.last_seen AS token_last_seen, t.created AS token_created "
+                "FROM tokens t JOIN people p ON p.id=t.person_id "
+                "WHERE t.hash=? AND t.kind=? AND t.expires>? AND p.active=1",
+                (token_h, kind, now),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT p.*, t.csrf FROM tokens t JOIN people p ON p.id=t.person_id "
+                "WHERE t.hash=? AND t.kind=? AND t.expires>? AND p.active=1",
+                (token_h, kind, now),
+            ).fetchone()
+        if not row or ("deleted" in row.keys() and row["deleted"]):
+            raise HTTPException(status_code=401, detail="Session expired or invalid")
+        if has_idle_col and (kind == "web" or row["role"] in ("admin", "organizer", "viewer")):
+            last_act = row["last_activity_at"]
+            if last_act is None:
+                last_act = row["token_last_seen"] if row["token_last_seen"] is not None else (row["token_created"] or 0.0)
+            if last_act and (now - float(last_act)) > _admin_idle_seconds():
+                conn.execute("DELETE FROM tokens WHERE hash=?", (token_h,))
+                idle_expired = True
+            else:
+                conn.execute("UPDATE tokens SET last_activity_at=?, last_seen=? WHERE hash=?", (now, now, token_h))
+    if idle_expired:
+        raise HTTPException(status_code=401, detail="Session expired due to inactivity")
     return _row_to_profile(row), row["csrf"] or ""
 
 
@@ -298,6 +395,50 @@ class PollCreateRequest(StrictModel):
     @field_validator("options")
     @classmethod
     def clean_options(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            item = sanitize_text(raw, 200)
+            if not item:
+                continue
+            key = item.casefold()
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(item)
+        if len(cleaned) < 2:
+            raise ValueError("At least 2 distinct non-empty poll options are required")
+        return cleaned
+
+
+class PollUpdateRequest(StrictModel):
+    question: str | None = Field(default=None, min_length=3, max_length=300)
+    description: str | None = Field(default=None, max_length=1000)
+    session_id: str | None = Field(default=None, max_length=100)
+    status: Literal["active", "closed"] | None = None
+    options: list[str] | None = Field(default=None, min_length=2, max_length=12)
+
+    @field_validator("question")
+    @classmethod
+    def clean_question(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = sanitize_text(value, 300)
+        if len(clean) < 3:
+            raise ValueError("Question must be at least 3 characters")
+        return clean
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return sanitize_text(value, 1000)
+
+    @field_validator("options")
+    @classmethod
+    def clean_options(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
         cleaned: list[str] = []
         seen: set[str] = set()
         for raw in values:
@@ -392,6 +533,19 @@ def _build_poll_view(conn: sqlite3.Connection, poll_row: sqlite3.Row, user_id: s
 
 
 def _rating_summary(conn: sqlite3.Connection, session_id: str, user_id: str) -> dict:
+    # Backfill any legacy ratings rows not yet present in session_ratings so PUT and POST stay unified.
+    if _table_exists(conn, "ratings"):
+        legacy_rows = conn.execute(
+            "SELECT person_id, value, updated_at FROM ratings WHERE session_id=?",
+            (session_id,),
+        ).fetchall()
+        for lr in legacy_rows:
+            ts = lr["updated_at"] or _utcnow_iso()
+            conn.execute(
+                "INSERT OR IGNORE INTO session_ratings(session_id, person_id, stars, comment, created_at, updated_at) "
+                "VALUES(?, ?, ?, '', ?, ?)",
+                (session_id, lr["person_id"], int(lr["value"]), ts, ts),
+            )
     agg = conn.execute(
         "SELECT COUNT(*) AS cnt, AVG(stars) AS avg_stars FROM session_ratings WHERE session_id=?",
         (session_id,),
@@ -409,6 +563,7 @@ def _rating_summary(conn: sqlite3.Connection, session_id: str, user_id: str) -> 
         "avg": avg_val,
         "count": count,
         "user_rating": user_stars,
+        "stars": user_stars,
         "value": user_stars,
         "user_comment": mine["comment"] if mine else "",
         "updated_at": mine["updated_at"] if mine else None,
@@ -417,10 +572,12 @@ def _rating_summary(conn: sqlite3.Connection, session_id: str, user_id: str) -> 
 
 @router.get("/api/v1/polls")
 def list_polls(
+    response: Response,
     session_id: str | None = Query(default=None, max_length=100),
     status: Literal["active", "closed"] | None = Query(default=None),
     user: dict = Depends(get_current_user),
 ):
+    response.headers["Cache-Control"] = "no-store"
     with _get_db() as conn:
         _ensure_tables(conn)
         clauses: list[str] = []
@@ -433,7 +590,7 @@ def list_polls(
             params.append(status)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         rows = conn.execute(
-            f"SELECT * FROM polls {where} ORDER BY created_at ASC, id ASC",
+            f"SELECT * FROM polls {where} ORDER BY created_at DESC, id DESC",
             params,
         ).fetchall()
         polls = [_build_poll_view(conn, row, user["id"]) for row in rows]
@@ -469,6 +626,7 @@ def vote_poll(
 
 
 @router.post("/api/v1/admin/polls", status_code=201)
+@router.post("/admin/polls-api", status_code=201)
 def create_poll(
     data: PollCreateRequest,
     admin_user: dict = Depends(require_admin),
@@ -490,7 +648,120 @@ def create_poll(
                 (opt_id, poll_id, opt_text, idx),
             )
         poll_row = conn.execute("SELECT * FROM polls WHERE id=?", (poll_id,)).fetchone()
-        return _build_poll_view(conn, poll_row, admin_user["id"])
+        result = _build_poll_view(conn, poll_row, admin_user["id"])
+    _broadcast_polls_updated(poll_id, "create")
+    return result
+
+
+@router.get("/api/v1/admin/polls")
+@router.get("/admin/polls-api")
+def admin_list_polls(
+    response: Response,
+    status: Literal["active", "closed"] | None = Query(default=None),
+    admin_user: dict = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        if status is not None:
+            rows = conn.execute(
+                "SELECT * FROM polls WHERE status=? ORDER BY created_at DESC, id DESC",
+                (status,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM polls ORDER BY created_at DESC, id DESC",
+            ).fetchall()
+        polls = [_build_poll_view(conn, row, admin_user["id"]) for row in rows]
+    return {"polls": polls, "total": len(polls)}
+
+
+def _update_poll_impl(poll_id: str, data: PollUpdateRequest, admin_user: dict, *, action: str = "update") -> dict:
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("SELECT * FROM polls WHERE id=?", (poll_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Poll not found")
+        new_question = data.question if data.question is not None else existing["question"]
+        new_description = data.description if data.description is not None else existing["description"]
+        new_session_id = data.session_id if data.session_id is not None else existing["session_id"]
+        new_status = data.status if data.status is not None else existing["status"]
+        conn.execute(
+            "UPDATE polls SET question=?, description=?, session_id=?, status=? WHERE id=?",
+            (new_question, new_description, new_session_id, new_status, poll_id),
+        )
+        if data.options is not None:
+            old_opts = conn.execute(
+                "SELECT id, text FROM poll_options WHERE poll_id=? ORDER BY sort_order ASC, id ASC",
+                (poll_id,),
+            ).fetchall()
+            old_by_norm = {r["text"].strip().casefold(): r["id"] for r in old_opts}
+            kept_ids: set[str] = set()
+            for idx, opt_text in enumerate(data.options):
+                norm_key = opt_text.strip().casefold()
+                existing_opt_id = old_by_norm.get(norm_key)
+                if existing_opt_id and existing_opt_id not in kept_ids:
+                    kept_ids.add(existing_opt_id)
+                    conn.execute(
+                        "UPDATE poll_options SET text=?, sort_order=? WHERE id=?",
+                        (opt_text, idx, existing_opt_id),
+                    )
+                else:
+                    new_opt_id = "opt_" + secrets.token_hex(6)
+                    kept_ids.add(new_opt_id)
+                    conn.execute(
+                        "INSERT INTO poll_options(id, poll_id, text, sort_order) VALUES(?, ?, ?, ?)",
+                        (new_opt_id, poll_id, opt_text, idx),
+                    )
+            for row in old_opts:
+                if row["id"] not in kept_ids:
+                    conn.execute("DELETE FROM poll_votes WHERE poll_id=? AND option_id=?", (poll_id, row["id"]))
+                    conn.execute("DELETE FROM poll_options WHERE id=?", (row["id"],))
+        updated = conn.execute("SELECT * FROM polls WHERE id=?", (poll_id,)).fetchone()
+        result = _build_poll_view(conn, updated, admin_user["id"])
+    _broadcast_polls_updated(poll_id, action)
+    return result
+
+
+@router.put("/api/v1/admin/polls/{poll_id}")
+@router.patch("/api/v1/admin/polls/{poll_id}")
+@router.put("/admin/polls-api/{poll_id}")
+@router.patch("/admin/polls-api/{poll_id}")
+def update_poll(
+    poll_id: str,
+    data: PollUpdateRequest,
+    admin_user: dict = Depends(require_admin),
+):
+    return _update_poll_impl(poll_id, data, admin_user, action="update")
+
+
+@router.post("/api/v1/admin/polls/{poll_id}/close")
+@router.post("/admin/polls-api/{poll_id}/close")
+def close_poll(poll_id: str, admin_user: dict = Depends(require_admin)):
+    return _update_poll_impl(poll_id, PollUpdateRequest(status="closed"), admin_user, action="close")
+
+
+@router.post("/api/v1/admin/polls/{poll_id}/reopen")
+@router.post("/admin/polls-api/{poll_id}/reopen")
+def reopen_poll(poll_id: str, admin_user: dict = Depends(require_admin)):
+    return _update_poll_impl(poll_id, PollUpdateRequest(status="active"), admin_user, action="reopen")
+
+
+@router.delete("/api/v1/admin/polls/{poll_id}")
+@router.delete("/admin/polls-api/{poll_id}")
+def delete_poll(poll_id: str, admin_user: dict = Depends(require_admin)):
+    with _get_db() as conn:
+        _ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("SELECT id FROM polls WHERE id=?", (poll_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Poll not found")
+        conn.execute("DELETE FROM poll_votes WHERE poll_id=?", (poll_id,))
+        conn.execute("DELETE FROM poll_options WHERE poll_id=?", (poll_id,))
+        conn.execute("DELETE FROM polls WHERE id=?", (poll_id,))
+    _broadcast_polls_updated(poll_id, "delete")
+    return {"ok": True, "deleted_id": poll_id}
 
 
 @router.get("/api/v1/sessions/{session_id}/qa")
@@ -502,14 +773,16 @@ def list_session_qa(
 ):
     with _get_db() as conn:
         _ensure_tables(conn)
+        _require_published_session(conn, session_id)
         total = conn.execute(
             "SELECT COUNT(*) FROM session_qa WHERE session_id=? AND status!='hidden'",
             (session_id,),
         ).fetchone()[0]
         rows = conn.execute(
-            "SELECT q.*, COALESCE(u.cnt, 0) AS upvotes, "
+            "SELECT q.*, COALESCE(p.deleted, 0) AS author_deleted, COALESCE(u.cnt, 0) AS upvotes, "
             "CASE WHEN my.person_id IS NOT NULL THEN 1 ELSE 0 END AS user_upvoted "
             "FROM session_qa q "
+            "LEFT JOIN people p ON p.id = q.person_id "
             "LEFT JOIN (SELECT qa_id, COUNT(*) AS cnt FROM session_qa_upvotes GROUP BY qa_id) u "
             "  ON u.qa_id = q.id "
             "LEFT JOIN session_qa_upvotes my "
@@ -522,11 +795,17 @@ def list_session_qa(
     items = []
     for r in rows:
         is_anon = bool(r["anonymous"])
+        if is_anon:
+            display_author = "Анонимный участник"
+        elif r["author_deleted"]:
+            display_author = "Удалённый участник"
+        else:
+            display_author = r["author_name"] or "Участник"
         items.append(
             {
                 "id": r["id"],
                 "session_id": r["session_id"],
-                "author_name": "Анонимный участник" if is_anon else (r["author_name"] or "Участник"),
+                "author_name": display_author,
                 "anonymous": is_anon,
                 "is_own": r["person_id"] == user["id"],
                 "text": r["text"],
@@ -551,6 +830,7 @@ def submit_session_qa(
     author_name = user.get("name") or "Участник"
     with _get_db() as conn:
         _ensure_tables(conn)
+        _require_published_session(conn, session_id)
         conn.execute(
             "INSERT INTO session_qa(id, session_id, person_id, author_name, text, anonymous, status, answer, created_at) "
             "VALUES(?, ?, ?, ?, ?, ?, 'published', '', ?)",
@@ -579,6 +859,7 @@ def toggle_session_qa_upvote(
 ):
     with _get_db() as conn:
         _ensure_tables(conn)
+        _require_published_session(conn, session_id)
         conn.execute("BEGIN IMMEDIATE")
         qa_row = conn.execute(
             "SELECT id FROM session_qa WHERE id=? AND session_id=? AND status!='hidden'",
@@ -621,6 +902,7 @@ def get_session_rating(
 ):
     with _get_db() as conn:
         _ensure_tables(conn)
+        _require_published_session(conn, session_id)
         return _rating_summary(conn, session_id, user["id"])
 
 
@@ -633,6 +915,7 @@ def upsert_session_rating(
     now = _utcnow_iso()
     with _get_db() as conn:
         _ensure_tables(conn)
+        _require_published_session(conn, session_id)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "INSERT INTO session_ratings(session_id, person_id, stars, comment, created_at, updated_at) "
@@ -641,4 +924,10 @@ def upsert_session_rating(
             "stars=excluded.stars, comment=excluded.comment, updated_at=excluded.updated_at",
             (session_id, user["id"], data.stars, data.comment, now, now),
         )
+        if _table_exists(conn, "ratings"):
+            conn.execute(
+                "INSERT INTO ratings(person_id, session_id, value, updated_at) VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(person_id, session_id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (user["id"], session_id, data.stars, now),
+            )
         return _rating_summary(conn, session_id, user["id"])

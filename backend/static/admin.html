@@ -130,6 +130,7 @@
           </div>
           <div class="section-heading-actions">
             <button id="new" class="primary" type="button">Добавить сессию</button>
+            <button id="poll-toggle-create" class="primary" type="button" hidden>+ Создать опрос</button>
           </div>
         </div>
 
@@ -194,12 +195,16 @@
         <p id="status" role="status" aria-live="polite"></p>
         <p id="freshness" class="hint" role="status" aria-live="polite" hidden></p>
 
-        <section id="poll-create-panel" class="panel-card" hidden aria-labelledby="poll-create-title">
+        <section id="poll-create-panel" class="panel-card poll-create-panel" hidden aria-labelledby="poll-create-title">
           <div class="toolbar poll-create-head">
-            <h2 id="poll-create-title">Создать новый опрос</h2>
-            <span class="hint">От 2 до 12 вариантов ответа</span>
+            <div class="poll-create-head-copy">
+              <h2 id="poll-create-title">Создать новый опрос</h2>
+              <span class="hint">От 2 до 12 вариантов ответа</span>
+            </div>
+            <button type="button" id="poll-panel-close" class="quiet poll-close-btn" aria-label="Свернуть форму опроса" hidden>Свернуть</button>
           </div>
           <form id="poll-create-form" class="poll-form" novalidate>
+            <input type="hidden" id="poll-edit-id" name="poll_id" value="">
             <div class="poll-form-grid">
               <label for="poll-question">Вопрос опроса
                 <input id="poll-question" name="question" type="text" required minlength="3" maxlength="300" placeholder="Например: Какой формат партнёринга для вас приоритетнее?">
@@ -222,78 +227,123 @@
             <p id="poll-form-error" class="error" role="alert"></p>
             <div class="poll-form-actions">
               <button type="submit" id="poll-submit" class="primary">Опубликовать опрос</button>
+              <button type="button" id="poll-cancel-edit" class="quiet" hidden>Отмена</button>
             </div>
           </form>
         </section>
 
+        <div id="view-controls" class="view-controls" hidden>
+          <div id="program-day-tabs" class="mss-segmented day-tabs" role="tablist" aria-label="Дни программы" hidden>
+            <button type="button" role="tab" class="seg-btn selected" data-day="" aria-selected="true">Все дни</button>
+            <button type="button" role="tab" class="seg-btn" data-day="2027-05-20" aria-selected="false">20 мая</button>
+            <button type="button" role="tab" class="seg-btn" data-day="2027-05-21" aria-selected="false">21 мая</button>
+            <button type="button" role="tab" class="seg-btn" data-day="2027-05-22" aria-selected="false">22 мая</button>
+          </div>
+          <div class="view-controls-row">
+            <label class="compact-select"><span>Группировка</span><select id="group-by-select"></select></label>
+            <label id="secondary-filter-wrap" class="compact-select" hidden><span id="secondary-filter-label">Фильтр</span><select id="secondary-filter-select"></select></label>
+            <div id="view-mode-toggle" class="mss-segmented view-mode-toggle" role="group" aria-label="Вид отображения">
+              <button type="button" class="seg-btn selected" data-view-mode="list" aria-pressed="true" title="Список">☰ Список</button>
+              <button type="button" class="seg-btn" data-view-mode="grid" aria-pressed="false" title="Сетка">⊞ Сетка</button>
+            </div>
+          </div>
+        </div>
+
         <div id="section-summary" class="summary-strip" hidden></div>
 
-        <!-- Flexible Interactive Floor-2 Map Editor -->
+        <!-- Minimalist Floating-Dock Floor-2 Map Editor -->
         <section id="map-workspace" class="map-workspace" hidden aria-label="Редактор карты 2-го этажа">
           <div id="map-readonly-banner" class="notice" hidden>
             Режим только просмотра: вы можете осматривать перекрытия, точки и скрытые зоны на схеме 2-го этажа, но внесение изменений недоступно.
           </div>
 
-          <div class="map-header-bar">
-            <div class="mss-segmented" role="tablist" aria-label="Режим редактирования карты">
-              <button type="button" role="tab" class="seg-btn selected" data-map-mode="closures" aria-selected="true">Перекрытия</button>
-              <button type="button" role="tab" class="seg-btn" data-map-mode="pois" aria-selected="false">Точки и стенды</button>
-              <button type="button" role="tab" class="seg-btn" data-map-mode="zones" aria-selected="false">Скрытые зоны</button>
+          <div class="map-stage-canvas-shell">
+            <div id="map-viewport" class="map-viewport">
+              <canvas id="map-canvas" class="map-canvas" tabindex="0" aria-label="Интерактивная схема 2-го этажа НТУ Сириус"></canvas>
+              <div id="map-canvas-hint" class="map-canvas-hint" hidden></div>
+              <div id="map-loading-overlay" class="map-loading-overlay" hidden>Загружаем схему 2-го этажа…</div>
             </div>
 
-            <div class="map-toolbar-right">
-              <div class="map-search-wrap">
-                <input id="map-poi-search" type="search" placeholder="Поиск точки, стенда или зоны…" autocomplete="off" aria-label="Поиск на карте">
+            <!-- Floating Top-Center Editor Tool Dock -->
+            <div class="map-floating-dock" aria-label="Инструменты редактора карты">
+              <div class="map-dock-tabs" role="tablist" aria-label="Режим редактирования карты">
+                <button type="button" role="tab" class="dock-btn selected" data-map-mode="view" aria-selected="true">
+                  <svg class="dock-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5Z"/><circle cx="10" cy="10" r="2.2"/></svg>
+                  <span>Обзор</span>
+                </button>
+                <button type="button" role="tab" class="dock-btn" data-map-mode="closures" aria-selected="false">
+                  <svg class="dock-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M5.2 5.2 14.8 14.8"/></svg>
+                  <span>Перекрытия</span>
+                </button>
+                <button type="button" role="tab" class="dock-btn" data-map-mode="pois" aria-selected="false">
+                  <svg class="dock-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17.5s5.5-4.7 5.5-9.2a5.5 5.5 0 1 0-11 0c0 4.5 5.5 9.2 5.5 9.2Z"/><circle cx="10" cy="8.3" r="1.8"/></svg>
+                  <span>Точки</span>
+                </button>
+                <button type="button" role="tab" class="dock-btn" data-map-mode="zones" aria-selected="false">
+                  <svg class="dock-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.5 11.5 3 16 7.5 14 16.5 5.5 15Z"/></svg>
+                  <span>Скрытые зоны</span>
+                </button>
               </div>
-              <button type="button" id="map-refresh" class="quiet map-tool-btn">Обновить</button>
-              <button type="button" id="map-reset-blueprint" class="quiet danger map-tool-btn" hidden>Сбросить к базовой схеме</button>
-            </div>
-          </div>
 
-          <div class="map-editor-grid">
-            <div class="map-stage-card">
-              <div class="map-stage-toolbar">
-                <div class="map-zoom-group" role="group" aria-label="Масштаб карты">
-                  <button type="button" id="map-zoom-in" class="map-icon-btn" title="Приблизить" aria-label="Приблизить">+</button>
-                  <button type="button" id="map-zoom-out" class="map-icon-btn" title="Отдалить" aria-label="Отдалить">−</button>
-                  <button type="button" id="map-zoom-reset" class="quiet map-reset-view-btn">Сброс вида</button>
-                </div>
+              <span class="dock-divider" aria-hidden="true"></span>
 
-                <div class="map-layer-toggles" aria-label="Видимость слоёв">
-                  <label class="layer-chip">
+              <div class="map-layers-anchor">
+                <button type="button" id="map-layers-btn" class="dock-btn dock-layers-btn" aria-expanded="false" aria-controls="map-layers-popover">
+                  <svg class="dock-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m10 3 7 3.5-7 3.5-7-3.5L10 3Z"/><path d="m3 10 7 3.5 7-3.5M3 13.5 10 17l7-3.5"/></svg>
+                  <span>Слои ▾</span>
+                </button>
+                <div id="map-layers-popover" class="map-layers-popover" role="dialog" aria-label="Слои и действия карты" hidden>
+                  <p class="map-popover-heading">Видимость слоёв</p>
+                  <label class="map-popover-layer">
                     <input type="checkbox" id="map-layer-closures" checked>
-                    <span class="layer-dot layer-dot-closure"></span>Перекрытия
+                    <span class="layer-dot layer-dot-closure"></span>
+                    <span>Перекрытия</span>
                   </label>
-                  <label class="layer-chip">
+                  <label class="map-popover-layer">
                     <input type="checkbox" id="map-layer-pois" checked>
-                    <span class="layer-dot layer-dot-poi"></span>Точки
+                    <span class="layer-dot layer-dot-poi"></span>
+                    <span>Точки и стенды</span>
                   </label>
-                  <label class="layer-chip">
+                  <label class="map-popover-layer">
                     <input type="checkbox" id="map-layer-zones" checked>
-                    <span class="layer-dot layer-dot-zone"></span>Скрытые зоны
+                    <span class="layer-dot layer-dot-zone"></span>
+                    <span>Скрытые зоны</span>
                   </label>
+                  <div class="map-popover-divider" aria-hidden="true"></div>
+                  <div class="map-popover-actions">
+                    <button type="button" id="map-refresh" class="quiet map-popover-btn">Обновить</button>
+                    <button type="button" id="map-reset-blueprint" class="quiet danger map-popover-btn" hidden>Сбросить к базовой схеме</button>
+                  </div>
                 </div>
-
-                <div id="map-coords-readout" class="map-coords-pill" aria-live="off">X: — · Y: — м</div>
               </div>
 
-              <div id="map-viewport" class="map-viewport">
-                <canvas id="map-canvas" class="map-canvas" tabindex="0" aria-label="Интерактивная схема 2-го этажа НТУ Сириус"></canvas>
-                <div id="map-canvas-hint" class="map-canvas-hint" hidden></div>
-                <div id="map-loading-overlay" class="map-loading-overlay" hidden>Загружаем схему 2-го этажа…</div>
-              </div>
+              <span class="dock-divider" aria-hidden="true"></span>
 
-              <div class="map-legend-strip">
-                <span class="map-legend-item"><span class="swatch swatch-closure"></span>Активное перекрытие</span>
-                <span class="map-legend-item"><span class="swatch swatch-hall"></span>Зал</span>
-                <span class="map-legend-item"><span class="swatch swatch-booth"></span>Стенд 9–31</span>
-                <span class="map-legend-item"><span class="swatch swatch-service"></span>Сервис / Вход</span>
-                <span class="map-legend-item"><span class="swatch swatch-zone"></span>Скрытая зона</span>
-                <span class="map-legend-tip">Колесо — масштаб · Перетаскивание — панорама</span>
+              <div class="map-dock-search">
+                <svg class="dock-search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5"/></svg>
+                <input id="map-poi-search" type="search" placeholder="Поиск точки или стенда…" autocomplete="off" aria-label="Поиск на карте">
               </div>
             </div>
 
-            <aside class="map-inspector-col" aria-label="Панель редактирования карты">
+            <!-- Floating Bottom-Left Coordinates Readout -->
+            <div id="map-coords-readout" class="map-floating-coords" aria-live="off">X: — · Y: — м</div>
+
+            <!-- Floating Bottom-Right Zoom Pill -->
+            <div class="map-floating-zoom" role="group" aria-label="Масштаб карты">
+              <button type="button" id="map-zoom-in" class="zoom-pill-btn" title="Приблизить" aria-label="Приблизить">+</button>
+              <span class="zoom-pill-sep" aria-hidden="true"></span>
+              <button type="button" id="map-zoom-out" class="zoom-pill-btn" title="Отдалить" aria-label="Отдалить">−</button>
+              <span class="zoom-pill-sep" aria-hidden="true"></span>
+              <button type="button" id="map-zoom-reset" class="zoom-pill-btn zoom-pill-reset" title="Сброс вида" aria-label="Сброс вида">⌖</button>
+            </div>
+
+            <!-- Contextual Floating Inspector Drawer (hidden by default in 'view' mode) -->
+            <aside id="map-inspector-drawer" class="map-inspector-drawer" hidden aria-label="Панель редактирования карты">
+              <div class="map-drawer-header">
+                <h2 id="map-drawer-title" class="map-drawer-title">Инспектор</h2>
+                <button type="button" id="map-drawer-close" class="map-drawer-close" title="Закрыть панель" aria-label="Закрыть панель">×</button>
+              </div>
+
               <!-- Mode 1: Closures -->
               <div id="map-panel-closures" class="map-panel">
                 <div class="panel-card map-form-card">
@@ -329,7 +379,7 @@
                         <label for="closure-radius">Радиус перекрытия</label>
                         <strong id="closure-radius-val" class="tnum">4.0 м</strong>
                       </div>
-                      <input id="closure-radius" type="range" min="1.5" max="15" step="0.5" value="4.0">
+                      <input id="closure-radius" type="range" min="0.5" max="60" step="0.5" value="4.0">
                       <div class="xy-row">
                         <label for="closure-x">X (м)<input id="closure-x" type="number" step="0.1" min="-1000" max="1000" placeholder="Клик по карте"></label>
                         <label for="closure-y">Y (м)<input id="closure-y" type="number" step="0.1" min="-1000" max="1000" placeholder="Клик по карте"></label>
@@ -505,7 +555,7 @@
           </div>
         </section>
 
-        <div id="records" aria-live="polite" aria-busy="false"></div>
+        <div id="records" class="records" aria-live="polite" aria-busy="false"></div>
         <div id="feedback-pages" class="pagination" hidden>
           <button id="previous" class="quiet" type="button">Назад</button>
           <span id="page-label"></span>

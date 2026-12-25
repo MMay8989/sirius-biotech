@@ -162,6 +162,7 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSHTTPURLResponse
 import platform.Foundation.NSLocale
 import platform.Foundation.NSMutableURLRequest
+import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNumber
 import platform.Foundation.NSRecursiveLock
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
@@ -184,6 +185,7 @@ import platform.Foundation.setHTTPMethod
 import platform.Foundation.setValue
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.writeToURL
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.darwin.NSObject
 import platform.posix.memcpy
 import ru.siriusbiotech.app.data.Floor2PoiMeta
@@ -224,6 +226,8 @@ private object IosYa {
     val CLOSURE_FILL = Color(0x3AE53935)
     val CLOSURE_STROKE = Color(0xB8E53935)
     val CLOSURE_BADGE = Color(0xFFE53935)
+    val MASKED_ZONE_FILL = Color(0xFFDAEEEC)
+    val MASKED_ZONE_STROKE = Color(0xFFC3DFDC)
     val WARN_ORANGE = Color(0xFFE65100)
     val TEXT = Color(0xFF212121)
     val TEXT2 = Color(0xFF8C8C8C)
@@ -243,6 +247,7 @@ private const val NAV_PREF_VOICE = "sbs_ios_nav_voice"
 private const val NAV_PREF_ACCESSIBLE = "sbs_ios_nav_accessible"
 private const val NAV_PREF_HISTORY = "sbs_ios_nav_history_f2"
 private const val NAV_PREF_MAP_CONFIG_URL = "sbs_server_map_config_url"
+private const val NAV_PREF_MAP_CONFIG_ETAG = "sbs_server_map_config_etag"
 private const val MAP_CONFIG_SYNC_TIMEOUT_SEC = 6.0
 private const val MAP_CONFIG_MAX_BYTES = 2 * 1024 * 1024
 private const val RESUME_SYNC_MIN_INTERVAL_MS = 15_000L
@@ -733,6 +738,7 @@ private class IosFloor2Site(
         var cell = cellOverride
         if (cell < 0 && q.anchorR >= 0) cell = q.anchorR * cols + q.anchorC
         if (cell < 0 || !passable(cell / cols, cell % cols)) cell = snap(row(q.poleY), col(q.poleX), 40)
+        if (cell < 0) cell = snap(row(q.poleY), col(q.poleX), 120)
         val x = if (cell >= 0) xOf(cell % cols) else q.poleX
         val y = if (cell >= 0) yOf(cell / cols) else q.poleY
         val sub = "2 этаж" + (if (q.area > 0) " · ${q.area.toInt()} м²" else "") + (q.zone?.let { " · зона $it" } ?: "")
@@ -741,7 +747,9 @@ private class IosFloor2Site(
 
     fun placeFromRoomNum(q: IosRoom, i: Int): IosPlace {
         val p = q.labels[i]
-        val cell = snap(row(p[1]), col(p[0]), 40, q.id).let { if (it < 0) snap(row(p[1]), col(p[0]), 40) else it }
+        val cell = snap(row(p[1]), col(p[0]), 40, q.id)
+            .let { if (it < 0) snap(row(p[1]), col(p[0]), 45) else it }
+            .let { if (it < 0) snap(row(p[1]), col(p[0]), 120) else it }
         val name = q.names.getOrElse(i) { "" }
         val x = if (cell >= 0) xOf(cell % cols) else p[0]
         val y = if (cell >= 0) yOf(cell / cols) else p[1]
@@ -1498,6 +1506,7 @@ private object IosFloor2SiteCache {
                         -1
                     }
                     if (cell < 0) cell = site.snap(targetRow, targetCol, 45)
+                    if (cell < 0) cell = site.snap(targetRow, targetCol, 120)
                     val sx = if (cell >= 0) site.xOf(cell % site.cols) else meta.absX
                     val sy = if (cell >= 0) site.yOf(cell / site.cols) else meta.absY
                     IosPlace(
@@ -2195,7 +2204,8 @@ private object IosFloor2Planner {
         val router = site.router
         val direct = p.goals.filter { router.walkable(it) }
         if (direct.isNotEmpty()) return direct
-        val snapped = site.snap(site.row(p.y), site.col(p.x), 55) { router.walkable(it) }
+        var snapped = site.snap(site.row(p.y), site.col(p.x), 55) { router.walkable(it) }
+        if (snapped < 0) snapped = site.snap(site.row(p.y), site.col(p.x), 120) { router.walkable(it) }
         return if (snapped >= 0) listOf(snapped) else emptyList()
     }
 
@@ -2289,7 +2299,14 @@ private class NavNoRedirectDelegate : NSObject(), NSURLSessionTaskDelegateProtoc
     }
 }
 
-private object IosMapConfigFetcher {
+internal data class IosMapConfigFetchResult(
+    val config: IosMapConfig? = null,
+    val notModified: Boolean = false,
+    val statusCode: Int = 0,
+    val errorMessage: String = "",
+)
+
+internal object IosMapConfigFetcher {
     private val delegate = NavNoRedirectDelegate()
 
     private val session: NSURLSession by lazy {
@@ -2320,28 +2337,69 @@ private object IosMapConfigFetcher {
     }
 
     fun loadCached(baseUrl: String): IosMapConfig? {
+        val cleanBase = baseUrl.trim().trimEnd('/')
         val cachedUrl = NSUserDefaults.standardUserDefaults.stringForKey(NAV_PREF_MAP_CONFIG_URL)
-        if (cachedUrl != baseUrl) return null
+        if (cachedUrl != cleanBase) return null
         val data = NSData.dataWithContentsOfFile(cacheFilePath()) ?: return null
         val raw = data.toNavByteArray().decodeToString()
         return IosAppRepository.parseMapConfig(raw)
     }
 
-    private fun saveCache(baseUrl: String, rawJson: String) {
+    private fun formatIfNoneMatchHeader(rawTagOrRevision: String?): String? {
+        val clean = rawTagOrRevision?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (clean == "*" || clean.startsWith("W/\"") || (clean.startsWith("\"") && clean.endsWith("\"") && clean.length >= 2)) {
+            return clean
+        }
+        val unquoted = clean.trim('"')
+        return if (unquoted.isNotEmpty()) "\"$unquoted\"" else null
+    }
+
+    private fun resolveIfNoneMatch(cleanBase: String, cachedRevision: String?): String? {
+        val defaults = NSUserDefaults.standardUserDefaults
+        if (defaults.stringForKey(NAV_PREF_MAP_CONFIG_URL) == cleanBase) {
+            formatIfNoneMatchHeader(defaults.stringForKey(NAV_PREF_MAP_CONFIG_ETAG))?.let { return it }
+            formatIfNoneMatchHeader(cachedRevision)?.let { return it }
+            loadCached(cleanBase)?.revision?.let { rev ->
+                formatIfNoneMatchHeader(rev)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun saveCache(baseUrl: String, rawJson: String, etag: String?) {
         runCatching {
             val path = cacheFilePath()
             val url = NSURL.fileURLWithPath(path)
             val data = rawJson.encodeToByteArray().toNavNSData()
             if (data.writeToURL(url, atomically = true)) {
                 url.setResourceValue(NSNumber(bool = true), forKey = NSURLIsExcludedFromBackupKey, error = null)
-                NSUserDefaults.standardUserDefaults.setObject(baseUrl, forKey = NAV_PREF_MAP_CONFIG_URL)
+                val defaults = NSUserDefaults.standardUserDefaults
+                defaults.setObject(baseUrl, forKey = NAV_PREF_MAP_CONFIG_URL)
+                if (!etag.isNullOrBlank()) {
+                    defaults.setObject(etag, forKey = NAV_PREF_MAP_CONFIG_ETAG)
+                }
             }
         }
     }
 
-    suspend fun fetchLive(baseUrl: String): IosMapConfig? = withContext(Dispatchers.IO) {
+    private data class RawFetchOutcome(
+        val statusCode: Int,
+        val body: String?,
+        val etag: String?,
+        val errorMessage: String = "",
+    )
+
+    suspend fun fetchMapConfig(
+        baseUrl: String,
+        floor: Int = FLOOR_2,
+        cachedRevision: String? = null,
+    ): IosMapConfigFetchResult = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trim().trimEnd('/')
-        val url = NSURL.URLWithString("$cleanBase/api/v1/map/config") ?: return@withContext null
+        val targetFloor = floor.coerceIn(1, 10)
+        val path = if (targetFloor == FLOOR_2) "/api/v1/map/config?floor=2" else "/api/v1/map/config?floor=$targetFloor"
+        val url = NSURL.URLWithString("$cleanBase$path")
+            ?: return@withContext IosMapConfigFetchResult(errorMessage = "Некорректный адрес сервера")
+        val ifNoneMatch = resolveIfNoneMatch(cleanBase, cachedRevision)
         val req = NSMutableURLRequest(
             uRL = url,
             cachePolicy = NSURLRequestReloadIgnoringLocalCacheData,
@@ -2350,36 +2408,63 @@ private object IosMapConfigFetcher {
             setHTTPMethod("GET")
             setValue("application/json", forHTTPHeaderField = "Accept")
             setValue("no-cache", forHTTPHeaderField = "Cache-Control")
+            if (!ifNoneMatch.isNullOrBlank()) {
+                setValue(ifNoneMatch, forHTTPHeaderField = "If-None-Match")
+            }
         }
 
-        val rawJson: String? = suspendCancellableCoroutine { cont ->
+        val outcome: RawFetchOutcome = suspendCancellableCoroutine { cont ->
             val task = session.dataTaskWithRequest(req) { data: NSData?, response: NSURLResponse?, error: NSError? ->
                 if (!cont.isActive) return@dataTaskWithRequest
-                if (error != null || data == null) {
-                    cont.resume(null)
+                if (error != null) {
+                    cont.resume(RawFetchOutcome(statusCode = 0, body = null, etag = null, errorMessage = error.localizedDescription))
                     return@dataTaskWithRequest
                 }
                 val http = response as? NSHTTPURLResponse
                 val code = http?.statusCode?.toInt() ?: 0
-                if (code !in 200..299) {
-                    cont.resume(null)
+                val responseEtag = http?.allHeaderFields?.entries
+                    ?.firstOrNull { (k, _) -> k?.toString()?.equals("ETag", ignoreCase = true) == true }
+                    ?.value?.toString()
+                if (code == 304) {
+                    cont.resume(RawFetchOutcome(statusCode = 304, body = null, etag = responseEtag))
+                    return@dataTaskWithRequest
+                }
+                if (code !in 200..299 || data == null) {
+                    val errText = data?.toNavByteArray()?.decodeToString().orEmpty()
+                    cont.resume(RawFetchOutcome(statusCode = code, body = null, etag = responseEtag, errorMessage = errText))
                     return@dataTaskWithRequest
                 }
                 val len = data.length.toInt()
                 if (len <= 0 || len > MAP_CONFIG_MAX_BYTES) {
-                    cont.resume(null)
+                    cont.resume(RawFetchOutcome(statusCode = 0, body = null, etag = responseEtag, errorMessage = "Invalid config payload size"))
                     return@dataTaskWithRequest
                 }
-                cont.resume(data.toNavByteArray().decodeToString())
+                cont.resume(
+                    RawFetchOutcome(
+                        statusCode = code,
+                        body = data.toNavByteArray().decodeToString(),
+                        etag = responseEtag,
+                    ),
+                )
             }
             cont.invokeOnCancellation { task.cancel() }
             task.resume()
         }
 
-        val raw = rawJson ?: return@withContext null
-        val parsed = IosAppRepository.parseMapConfig(raw) ?: return@withContext null
-        saveCache(cleanBase, raw)
-        parsed
+        if (outcome.statusCode == 304) {
+            formatIfNoneMatchHeader(outcome.etag)?.let { freshTag ->
+                NSUserDefaults.standardUserDefaults.setObject(cleanBase, forKey = NAV_PREF_MAP_CONFIG_URL)
+                NSUserDefaults.standardUserDefaults.setObject(freshTag, forKey = NAV_PREF_MAP_CONFIG_ETAG)
+            }
+            return@withContext IosMapConfigFetchResult(notModified = true, statusCode = 304)
+        }
+        val raw = outcome.body
+            ?: return@withContext IosMapConfigFetchResult(statusCode = outcome.statusCode, errorMessage = outcome.errorMessage)
+        val parsed = IosAppRepository.parseMapConfig(raw)
+            ?: return@withContext IosMapConfigFetchResult(statusCode = 0, errorMessage = "Некорректный формат конфигурации карты")
+        val effectiveEtag = formatIfNoneMatchHeader(outcome.etag) ?: formatIfNoneMatchHeader(parsed.revision)
+        saveCache(cleanBase, raw, effectiveEtag)
+        IosMapConfigFetchResult(config = parsed, statusCode = outcome.statusCode)
     }
 }
 
@@ -2773,7 +2858,10 @@ internal fun IosFloor2NavigatorScreen(
     var serverCenterX by remember { mutableStateOf(MapVenueData.CENTER_X) }
     var serverCenterY by remember { mutableStateOf(MapVenueData.CENTER_Y) }
     var appliedClosureSignature by remember { mutableStateOf<String?>(null) }
+    var appliedMapRevision by remember { mutableStateOf<String?>(null) }
     var lastSyncAtMs by remember { mutableStateOf(0L) }
+    var resumeSyncSeq by remember { mutableIntStateOf(0) }
+    var syncGeneration by remember { mutableIntStateOf(0) }
     var handledPayloadSeq by remember { mutableIntStateOf(-1) }
 
     // Viewport & animation jobs
@@ -2950,6 +3038,7 @@ internal fun IosFloor2NavigatorScreen(
             -1
         }
         if (cell < 0) cell = s.snap(targetRow, targetCol, 45)
+        if (cell < 0) cell = s.snap(targetRow, targetCol, 120)
         if (cell < 0) return null
         val sx = s.xOf(cell % s.cols)
         val sy = s.yOf(cell / s.cols)
@@ -2965,10 +3054,7 @@ internal fun IosFloor2NavigatorScreen(
         )
     }
 
-    fun placeFromMeta(s: IosFloor2Site, canonicalId: String): IosPlace? {
-        poiOverridesByCanonicalId[canonicalId]?.let { ov ->
-            return if (ov.hidden) null else placeFromOverride(s, ov)
-        }
+    fun snapMetaFallback(s: IosFloor2Site, canonicalId: String): IosPlace? {
         val meta = MapVenueData.poiMetaById(canonicalId) ?: return null
         val zone = MapVenueData.zoneById(canonicalId)
         val targetRow = s.row(meta.absY)
@@ -2979,6 +3065,7 @@ internal fun IosFloor2NavigatorScreen(
             -1
         }
         if (cell < 0) cell = s.snap(targetRow, targetCol, 45)
+        if (cell < 0) cell = s.snap(targetRow, targetCol, 120)
         if (cell < 0) return null
         val sx = s.xOf(cell % s.cols)
         val sy = s.yOf(cell / s.cols)
@@ -3000,6 +3087,35 @@ internal fun IosFloor2NavigatorScreen(
         )
     }
 
+    fun placeFromMeta(s: IosFloor2Site, canonicalId: String): IosPlace? {
+        poiOverridesByCanonicalId[canonicalId]?.let { ov ->
+            return if (ov.hidden) null else placeFromOverride(s, ov)
+        }
+        return snapMetaFallback(s, canonicalId)
+    }
+
+    fun ensurePlaceGoals(s: IosFloor2Site, p: IosPlace): IosPlace {
+        if (p.goals.isNotEmpty()) return p
+        val targetRow = s.row(p.y)
+        val targetCol = s.col(p.x)
+        var cell = if (p.roomId != 0 && p.roomId != 1108) {
+            s.snap(targetRow, targetCol, 35, p.roomId)
+        } else {
+            -1
+        }
+        if (cell < 0) cell = s.snap(targetRow, targetCol, 45)
+        if (cell < 0) cell = s.snap(targetRow, targetCol, 120)
+        if (cell < 0) return p
+        val sx = s.xOf(cell % s.cols)
+        val sy = s.yOf(cell / s.cols)
+        return p.copy(
+            x = sx,
+            y = sy,
+            goals = listOf(cell),
+            roomId = if (p.roomId != 0) p.roomId else s.roomIdAt(sx, sy),
+        )
+    }
+
     fun placeForPoiId(s: IosFloor2Site, raw: String): IosPlace? {
         val clean = raw.trim()
         if (clean.isEmpty()) return null
@@ -3011,7 +3127,7 @@ internal fun IosFloor2NavigatorScreen(
         val directMeta = MapVenueData.poiMetaById(canonical)
             ?: MapVenueData.zoneById(clean)?.let { MapVenueData.poiMetaById(it.id) }
         if (directMeta != null) return placeFromMeta(s, directMeta.id)
-        querySearchItems(activeSearchItems, clean, limit = 1).firstOrNull()?.let { return it.mk() }
+        querySearchItems(activeSearchItems, clean, limit = 1).firstOrNull()?.let { return ensurePlaceGoals(s, it.mk()) }
         val resolvedId = MapVenueData.resolvePoiForVenue(clean)
         return placeFromMeta(s, resolvedId)
     }
@@ -3020,29 +3136,34 @@ internal fun IosFloor2NavigatorScreen(
         val isEntrance1 = dest.title.contains("Вход № 1", ignoreCase = true) ||
             dest.title.contains("Вход 1", ignoreCase = true)
         val id = if (isEntrance1) MapVenueData.ENTRANCE_2_ID else MapVenueData.ENTRANCE_1_ID
-        return placeForPoiId(s, id)
+        val fallbackId = if (isEntrance1) MapVenueData.ENTRANCE_1_ID else MapVenueData.ENTRANCE_2_ID
+        return placeForPoiId(s, id)?.let { ensurePlaceGoals(s, it) }
+            ?: snapMetaFallback(s, id)
+            ?: snapMetaFallback(s, fallbackId)
     }
 
     fun triggerPlan(fromP: IosPlace?, toP: IosPlace?, fitAfter: Boolean = true) {
         val s = site ?: return
         planJob?.cancel()
-        fromPlace = fromP
-        toPlace = toP
+        val resolvedTo = toP?.let { ensurePlaceGoals(s, it) }
+        val resolvedFrom = (fromP ?: resolvedTo?.let { defaultEntranceFor(s, it) })?.let { ensurePlaceGoals(s, it) }
+        fromPlace = resolvedFrom
+        toPlace = resolvedTo
         routes = emptyList()
         activeRouteIdx = 0
         planSheetExpanded = false
         mode = IosNavMode.PLAN
 
         when {
-            toP == null -> {
+            resolvedTo == null -> {
                 planningBusy = false
                 planMessage = "Выберите, куда идти: поиск или точка на карте → «Сюда»"
                 return
             }
-            fromP == null -> {
+            resolvedFrom == null -> {
                 planningBusy = false
                 planMessage = "Укажите, откуда идти: поиск или точка на карте → «Отсюда»"
-                focusOn(toP.x, toP.y)
+                focusOn(resolvedTo.x, resolvedTo.y)
                 return
             }
         }
@@ -3051,7 +3172,7 @@ internal fun IosFloor2NavigatorScreen(
         planMessage = "Строим маршрут…"
         planJob = scope.launch {
             val computed = withContext(Dispatchers.Default) {
-                runCatching { IosFloor2Planner.plan(s, fromP, toP) }.getOrDefault(emptyList())
+                runCatching { IosFloor2Planner.plan(s, resolvedFrom, resolvedTo) }.getOrDefault(emptyList())
             }
             planningBusy = false
             if (mode != IosNavMode.PLAN) return@launch
@@ -3344,6 +3465,7 @@ internal fun IosFloor2NavigatorScreen(
         activeClosures = visuals
         activeMaskedZones = maskedVisuals
         appliedClosureSignature = newSig
+        if (cfg.revision.isNotBlank()) appliedMapRevision = cfg.revision
         rebuildSearchAndLabelsForOverrides(s, cfg.poisOverride, cx, cy)
         renderTick++
 
@@ -3379,6 +3501,11 @@ internal fun IosFloor2NavigatorScreen(
     fun onMapTap(absX: Double, absY: Double, isLong: Boolean) {
         val s = site ?: return
         if (mode == IosNavMode.GUIDE && !isLong) return
+        if (activeMaskedZones.any { mz -> mz.absPolygon.size >= 3 && pointInPolygon(absX, absY, mz.absPolygon) }) {
+            selectedPlaceCard = null
+            selectedClosureCard = null
+            return
+        }
 
         val roomId = s.roomIdAt(absX, absY)
         val roomObj = s.rooms[roomId]
@@ -3462,16 +3589,36 @@ internal fun IosFloor2NavigatorScreen(
         }
     }
 
-    // 2. Fetch live Admin map config via NSURLSession (`GET /api/v1/map/config`)
-    LaunchedEffect(site, payload.resolvedApiBaseUrl, payload.sequence) {
+    // Trigger throttled re-sync when app returns to foreground while map is open
+    DisposableEffect(Unit) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = null,
+        ) { _ ->
+            resumeSyncSeq++
+        }
+        onDispose {
+            NSNotificationCenter.defaultCenter.removeObserver(observer)
+        }
+    }
+
+    // 2. Fetch live Admin map config via NSURLSession (`GET /api/v1/map/config?floor=2`) with `If-None-Match`
+    LaunchedEffect(site, payload.resolvedApiBaseUrl, payload.sequence, resumeSyncSeq) {
         val s = site ?: return@LaunchedEffect
         val now = nowMs()
         if (lastSyncAtMs > 0L && now - lastSyncAtMs < RESUME_SYNC_MIN_INTERVAL_MS && appliedClosureSignature != null) {
             return@LaunchedEffect
         }
         lastSyncAtMs = now
-        val live = IosMapConfigFetcher.fetchLive(payload.resolvedApiBaseUrl)
-        if (live != null) {
+        val gen = ++syncGeneration
+        val result = IosMapConfigFetcher.fetchMapConfig(
+            baseUrl = payload.resolvedApiBaseUrl,
+            floor = FLOOR_2,
+            cachedRevision = appliedMapRevision,
+        )
+        val live = result.config
+        if (live != null && gen == syncGeneration) {
             applyServerMapConfig(s, live)
         }
     }
@@ -4842,17 +4989,37 @@ private fun IosFloor2MapCanvas(
         }
 
         // ---------------------------------------------------------------
-        // 2. Masked Zones (server-managed restricted area cover)
+        // 2. Masked Zones (server-managed restricted area cover in #DAEEEC)
         // ---------------------------------------------------------------
-        for (mz in maskedZones) {
-            if (mz.absPolygon.size < 3) continue
-            val polyPath = Path()
-            mz.absPolygon.forEachIndexed { idx, (ax, ay) ->
-                scr(ax, ay)
-                if (idx == 0) polyPath.moveTo(tmp[0], tmp[1]) else polyPath.lineTo(tmp[0], tmp[1])
+        val hasMasks = maskedZones.isNotEmpty()
+        fun isPointMasked(absX: Double, absY: Double): Boolean =
+            maskedZones.any { mz -> mz.absPolygon.size >= 3 && pointInPolygon(absX, absY, mz.absPolygon) }
+
+        if (hasMasks) {
+            for (mz in maskedZones) {
+                if (mz.absPolygon.size < 3) continue
+                val polyPath = Path()
+                mz.absPolygon.forEachIndexed { idx, (ax, ay) ->
+                    scr(ax, ay)
+                    if (idx == 0) polyPath.moveTo(tmp[0], tmp[1]) else polyPath.lineTo(tmp[0], tmp[1])
+                }
+                polyPath.close()
+                drawPath(
+                    polyPath,
+                    color = IosYa.MASKED_ZONE_STROKE,
+                    style = Stroke(width = 1.6f * density, join = StrokeJoin.Round),
+                )
             }
-            polyPath.close()
-            drawPath(polyPath, color = IosYa.MAP_BG, style = Fill)
+            for (mz in maskedZones) {
+                if (mz.absPolygon.size < 3) continue
+                val polyPath = Path()
+                mz.absPolygon.forEachIndexed { idx, (ax, ay) ->
+                    scr(ax, ay)
+                    if (idx == 0) polyPath.moveTo(tmp[0], tmp[1]) else polyPath.lineTo(tmp[0], tmp[1])
+                }
+                polyPath.close()
+                drawPath(polyPath, color = IosYa.MASKED_ZONE_FILL, style = Fill)
+            }
         }
 
         // ---------------------------------------------------------------
@@ -4865,6 +5032,7 @@ private fun IosFloor2MapCanvas(
             val isZone = lbl.prio >= 2
             if (!isZone && sc < 5.0f) continue
             if (isZone && sc < 1.8f) continue
+            if (hasMasks && isPointMasked(lbl.x.toDouble() + site.cx, lbl.y.toDouble() + site.cy)) continue
             vp.toScreen(lbl.x, lbl.y, tmp)
             if (tmp[0] < -60f || tmp[1] < -24f || tmp[0] > size.width + 60f || tmp[1] > size.height + 24f) continue
             val display = if (!isZone && sc >= 12f && lbl.name.isNotEmpty()) "${lbl.text} ${lbl.name}" else lbl.text
@@ -4894,6 +5062,7 @@ private fun IosFloor2MapCanvas(
             val sHalf = 9f * density
             for (c in site.conns) {
                 val p = c.pos[FLOOR_2] ?: continue
+                if (hasMasks && isPointMasked(p[0], p[1])) continue
                 scr(p[0], p[1])
                 if (tmp[0] < -24f || tmp[1] < -24f || tmp[0] > size.width + 24f || tmp[1] > size.height + 24f) continue
                 val bg = when (c.kind) {

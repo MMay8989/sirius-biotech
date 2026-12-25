@@ -155,23 +155,86 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _column_exists(c: sqlite3.Connection, table_name: str, col_name: str) -> bool:
+    return col_name in {r["name"] for r in c.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _onboarding_gate_enabled() -> bool:
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        fn = getattr(mod, "onboarding_gate_enabled", None) if mod is not None else None
+        if callable(fn):
+            return bool(fn())
+    raw = os.environ.get("SBS_REQUIRE_VERIFIED_ONBOARDING")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() not in ("0", "false", "no", "off")
+    if os.environ.get("SBS_TESTING", "0").strip() == "1":
+        return False
+    return True
+
+
+def _raise_onboarding_required(email_verified: bool, profile_completed: bool) -> None:
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        err_cls = getattr(mod, "OnboardingRequiredError", None) if mod is not None else None
+        if err_cls is not None:
+            raise err_cls(email_verified, profile_completed)
+    raise HTTPException(status_code=403, detail="onboarding_required")
+
+
+def _token_idle_cols(c: sqlite3.Connection) -> tuple[bool, str]:
+    if _column_exists(c, "tokens", "last_activity_at"):
+        return True, ", t.last_activity_at, t.last_seen AS tls, t.created AS tc"
+    return False, ""
+
+
 def get_current_user(request: Request) -> dict[str, Any]:
-    """Authenticate Bearer API token against main.py's `tokens` + `people` tables."""
     if _current_user_dep is not None:
         return _current_user_dep(request)
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Bearer token required")
-    token = auth[7:]
+    now, token_h, idle_expired = time.time(), _digest(auth[7:]), False
     with _db_conn() as c:
+        has_idle, extra = _token_idle_cols(c)
         row = c.execute(
-            "SELECT p.* FROM tokens t JOIN people p ON p.id=t.person_id "
-            "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
-            (_digest(token), time.time()),
+            f"SELECT p.*{extra} FROM tokens t JOIN people p ON p.id=t.person_id "
+            "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1 AND p.deleted=0",
+            (token_h, now),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=401, detail="Session expired or invalid")
+        if has_idle and row["role"] in ("admin", "organizer", "viewer"):
+            idle_sec = float(os.environ.get("SBS_ADMIN_IDLE_SECONDS") or 1800)
+            last_act = row["last_activity_at"]
+            if last_act is None:
+                last_act = row["tls"] if row["tls"] is not None else (row["tc"] or 0.0)
+            if last_act and (now - float(last_act)) > idle_sec:
+                c.execute("DELETE FROM tokens WHERE hash=?", (token_h,))
+                idle_expired = True
+            else:
+                c.execute("UPDATE tokens SET last_activity_at=?, last_seen=? WHERE hash=?", (now, now, token_h))
+    if idle_expired:
+        raise HTTPException(status_code=401, detail="Session expired due to inactivity")
+    return {k: row[k] for k in ("id", "name", "role", "bio", "company", "position", "avatar_url")}
+
+
+def require_onboarded_user(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    """Enforce BT-I-012 onboarding gate on RecSys people/icebreakers/vector-pack routes."""
+    if not _onboarding_gate_enabled() or user.get("role") in ("admin", "organizer"):
+        return user
+    with _db_conn() as c:
+        if not (_column_exists(c, "people", "email_verified") and _column_exists(c, "people", "profile_completed")):
+            return user
+        row = c.execute(
+            "SELECT email_verified, profile_completed FROM people WHERE id=? AND active=1 AND deleted=0",
+            (user["id"],),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=401, detail="Session expired or invalid")
-    return {k: row[k] for k in ("id", "name", "role", "bio", "company", "position", "avatar_url")}
+    if not row["email_verified"] or not row["profile_completed"]:
+        _raise_onboarding_required(bool(row["email_verified"]), bool(row["profile_completed"]))
+    return user
 
 
 # ---------------------------------------------------------------------------
@@ -224,6 +287,20 @@ def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
+def _safe_json_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [x.strip() for x in raw if isinstance(x, str) and x.strip()]
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [x.strip() for x in parsed if isinstance(x, str) and x.strip()]
+
+
 def _load_saved_profile(c: sqlite3.Connection, person_id: str) -> dict[str, Any] | None:
     row = c.execute(
         "SELECT * FROM user_interest_profiles WHERE person_id=?",
@@ -233,13 +310,13 @@ def _load_saved_profile(c: sqlite3.Connection, person_id: str) -> dict[str, Any]
         return None
     return {
         "persona": row["persona"] or None,
-        "seeking_intents": json.loads(row["seeking_intents"] or "[]"),
-        "offering_intents": json.loads(row["offering_intents"] or "[]"),
-        "dev_stages": json.loads(row["dev_stages"] or "[]"),
-        "modalities": json.loads(row["modalities"] or "[]"),
-        "therapeutic_areas": json.loads(row["therapeutic_areas"] or "[]"),
+        "seeking_intents": _safe_json_list(row["seeking_intents"]),
+        "offering_intents": _safe_json_list(row["offering_intents"]),
+        "dev_stages": _safe_json_list(row["dev_stages"]),
+        "modalities": _safe_json_list(row["modalities"]),
+        "therapeutic_areas": _safe_json_list(row["therapeutic_areas"]),
         "skip_onboarding": bool(row["skip_onboarding"]),
-        "scrutable_excludes": json.loads(row["scrutable_excludes"] or "[]"),
+        "scrutable_excludes": _safe_json_list(row["scrutable_excludes"]),
         "updated_at": row["updated_at"] or "",
     }
 
@@ -249,13 +326,13 @@ def _load_all_saved_profiles(c: sqlite3.Connection) -> dict[str, dict[str, Any]]
     for row in c.execute("SELECT * FROM user_interest_profiles"):
         result[row["person_id"]] = {
             "persona": row["persona"] or None,
-            "seeking_intents": json.loads(row["seeking_intents"] or "[]"),
-            "offering_intents": json.loads(row["offering_intents"] or "[]"),
-            "dev_stages": json.loads(row["dev_stages"] or "[]"),
-            "modalities": json.loads(row["modalities"] or "[]"),
-            "therapeutic_areas": json.loads(row["therapeutic_areas"] or "[]"),
+            "seeking_intents": _safe_json_list(row["seeking_intents"]),
+            "offering_intents": _safe_json_list(row["offering_intents"]),
+            "dev_stages": _safe_json_list(row["dev_stages"]),
+            "modalities": _safe_json_list(row["modalities"]),
+            "therapeutic_areas": _safe_json_list(row["therapeutic_areas"]),
             "skip_onboarding": bool(row["skip_onboarding"]),
-            "scrutable_excludes": json.loads(row["scrutable_excludes"] or "[]"),
+            "scrutable_excludes": _safe_json_list(row["scrutable_excludes"]),
             "updated_at": row["updated_at"] or "",
         }
     return result
@@ -393,6 +470,19 @@ def _upsert_person_fallback_vectors(c: sqlite3.Connection, person_row: dict[str,
         )
 
 
+def _eligible_people_where(c: sqlite3.Connection) -> str:
+    clauses = [
+        "active=1",
+        "deleted=0",
+        "trim(name)!=''",
+        "id NOT IN ('admin','admin_viewer')",
+        "role NOT IN ('admin','viewer')",
+    ]
+    if _onboarding_gate_enabled() and _column_exists(c, "people", "email_verified") and _column_exists(c, "people", "profile_completed"):
+        clauses.append("((email_verified=1 AND profile_completed=1) OR role='organizer')")
+    return " AND ".join(clauses)
+
+
 def _compute_people_slate(
     c: sqlite3.Connection,
     viewer_id: str,
@@ -407,17 +497,18 @@ def _compute_people_slate(
         raise HTTPException(status_code=404, detail="Participant not found")
 
     saved_profiles = _load_all_saved_profiles(c)
+    where_sql = _eligible_people_where(c)
     candidates = [
         dict(r)
         for r in c.execute(
-            "SELECT * FROM people WHERE active=1 AND deleted=0 AND id NOT IN ('admin','admin_viewer',?) ORDER BY name",
+            f"SELECT * FROM people WHERE {where_sql} AND id!=? ORDER BY name",
             (viewer_id,),
         ).fetchall()
     ]
     feedback_rows = [
         dict(r)
         for r in c.execute(
-            "SELECT * FROM recsys_feedback WHERE person_id=? ORDER BY created_at ASC",
+            "SELECT * FROM recsys_feedback WHERE person_id=? AND target_kind='person' ORDER BY created_at ASC",
             (viewer_id,),
         ).fetchall()
     ]
@@ -569,7 +660,7 @@ def get_people_recommendations(
     limit: int = Query(3, ge=1, le=5),
     include_explore: bool = Query(True),
     tau: float = Query(0.32, ge=0.0, le=1.0),
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_onboarded_user),
 ) -> dict[str, Any]:
     """Top Mutual Matches Today (default 3, max 5) with XAI, icebreakers & abstention."""
     with _db_conn() as c:
@@ -588,6 +679,8 @@ def post_recsys_feedback(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Record explicit/implicit feedback and immediately return a replacement recommendation."""
+    if data.target_kind == "person":
+        require_onboarded_user(user)
     if data.target_id == user["id"] and data.target_kind == "person":
         raise HTTPException(status_code=422, detail="Cannot submit feedback for yourself")
 
@@ -654,16 +747,17 @@ def post_recsys_feedback(
 @router.get("/icebreakers/{target_id}")
 def get_icebreakers(
     target_id: str,
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_onboarded_user),
 ) -> dict[str, Any]:
     """Return 3 grounded editable warm-intro drafts (business, brief, scientific) + shared facts."""
     if target_id == user["id"]:
         raise HTTPException(status_code=422, detail="Cannot generate icebreakers for yourself")
     with _db_conn() as c:
         viewer_row = _row_to_dict(c.execute("SELECT * FROM people WHERE id=?", (user["id"],)).fetchone())
+        where_sql = _eligible_people_where(c)
         target_row = _row_to_dict(
             c.execute(
-                "SELECT * FROM people WHERE id=? AND active=1 AND deleted=0 AND id NOT IN ('admin','admin_viewer')",
+                f"SELECT * FROM people WHERE id=? AND {where_sql}",
                 (target_id,),
             ).fetchone()
         )
@@ -821,7 +915,7 @@ def get_news_recommendations(
 @router.get("/vector-pack")
 def get_vector_pack(
     request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(require_onboarded_user),
 ) -> Response:
     """Serve compact SBSV 128D INT8 binary vector pack with private ETag caching."""
     with _db_conn() as c:
@@ -831,9 +925,10 @@ def get_vector_pack(
 
         records: list[dict[str, Any]] = []
 
-        # 1. Active non-blocked people (person_seek + person_offer)
+        # 1. Active non-blocked onboarded people (person_seek + person_offer)
+        where_sql = _eligible_people_where(c)
         people_rows = c.execute(
-            "SELECT * FROM people WHERE active=1 AND deleted=0 AND id NOT IN ('admin','admin_viewer') ORDER BY id"
+            f"SELECT * FROM people WHERE {where_sql} ORDER BY id"
         ).fetchall()
         for row in people_rows:
             pid = row["id"]

@@ -62,7 +62,9 @@ import kotlin.math.roundToInt
 private const val MAX_PHOTO_SIDE_PX = 2048.0
 private const val TARGET_MAX_PHOTO_BYTES = 3_600_000
 private const val MAX_PICKED_FILE_BYTES = 10 * 1024 * 1024
-private val JPEG_QUALITY_STEPS = doubleArrayOf(0.94, 0.90, 0.86, 0.82, 0.78, 0.74)
+private const val PHOTO_DOWNSCALE_FACTOR = 0.8
+private const val MIN_DOWNSCALED_SIDE_PX = 256.0
+private val JPEG_QUALITY_STEPS = doubleArrayOf(0.94, 0.88, 0.82, 0.74, 0.65, 0.55)
 
 /**
  * Retains the active UIKit picker delegate strongly until the picker finishes or is cancelled,
@@ -144,31 +146,34 @@ private fun encodeUiImageToPickedPhoto(image: UIImage): PickedPhoto? {
         targetHeight = max(1.0, pixelHeight.roundToInt().toDouble())
     }
 
+    fun compressWithinTarget(candidate: UIImage): ByteArray? {
+        var best: ByteArray? = null
+        for (quality in JPEG_QUALITY_STEPS) {
+            val data = UIImageJPEGRepresentation(candidate, quality) ?: return null
+            val bytes = data.toPickerByteArray()
+            best = bytes
+            if (bytes.size <= TARGET_MAX_PHOTO_BYTES) return bytes
+        }
+        return best
+    }
+
     // Re-rendering with scale = 1.0 & opaque = true downscales oversized captures crisply,
     // bakes EXIF orientation, and prevents transparent PNGs from turning black in JPEG.
     var normalized = renderNormalizedUiImage(image, targetWidth, targetHeight)
+    var jpegBytes = compressWithinTarget(normalized) ?: return null
 
-    var jpegBytes: ByteArray? = null
-    for (quality in JPEG_QUALITY_STEPS) {
-        val data = UIImageJPEGRepresentation(normalized, quality) ?: return null
-        val bytes = data.toPickerByteArray()
-        jpegBytes = bytes
-        if (bytes.size <= TARGET_MAX_PHOTO_BYTES) break
-    }
-    // Safety cap: if an ultra-dense 2048px photo still exceeds 3.6 MB even after quality steps,
-    // trim dimensions gently so uploads reliably stay under TARGET_MAX_PHOTO_BYTES.
+    // Safety cap (BUG-CC-15): if a high-entropy 2048px photo still exceeds 3.6 MB even after
+    // stepping JPEG quality down to 0.55, downscale by 0.8x per pass and re-run quality steps.
     var guard = 0
-    while (jpegBytes != null && jpegBytes.size > TARGET_MAX_PHOTO_BYTES && guard < 3) {
+    while (jpegBytes.size > TARGET_MAX_PHOTO_BYTES && guard < 8 && max(targetWidth, targetHeight) > MIN_DOWNSCALED_SIDE_PX) {
         guard++
-        targetWidth = max(1.0, (targetWidth * 0.85).roundToInt().toDouble())
-        targetHeight = max(1.0, (targetHeight * 0.85).roundToInt().toDouble())
+        targetWidth = max(1.0, (targetWidth * PHOTO_DOWNSCALE_FACTOR).roundToInt().toDouble())
+        targetHeight = max(1.0, (targetHeight * PHOTO_DOWNSCALE_FACTOR).roundToInt().toDouble())
         normalized = renderNormalizedUiImage(normalized, targetWidth, targetHeight)
-        val data = UIImageJPEGRepresentation(normalized, 0.86) ?: break
-        jpegBytes = data.toPickerByteArray()
+        jpegBytes = compressWithinTarget(normalized) ?: break
     }
-    val finalBytes = jpegBytes ?: return null
-    if (finalBytes.isEmpty()) return null
-    return PickedPhoto(finalBytes, "image/jpeg")
+    if (jpegBytes.isEmpty() || jpegBytes.size > TARGET_MAX_PHOTO_BYTES) return null
+    return PickedPhoto(jpegBytes, "image/jpeg")
 }
 
 private class PhPickerDelegate(
@@ -233,6 +238,7 @@ private class DocumentPickerDelegate(
             val accessed = selectedUrl.startAccessingSecurityScopedResource()
             try {
                 val data = NSData.dataWithContentsOfURL(selectedUrl) ?: return@let null
+                if (data.length == 0UL || data.length > MAX_PICKED_FILE_BYTES.toULong()) return@let null
                 val bytes = data.toPickerByteArray()
                 if (bytes.isEmpty() || bytes.size > MAX_PICKED_FILE_BYTES) return@let null
                 val name = selectedUrl.lastPathComponent?.takeIf { it.isNotBlank() } ?: "file"

@@ -48,6 +48,7 @@ import androidx.compose.ui.window.DialogProperties
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
+import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.data.OwnProfilePatch
 import ru.siriusbiotech.app.data.normalizeProfileCategory
 import ru.siriusbiotech.app.design.AppSpacing
@@ -689,7 +690,7 @@ private fun EditInterestTags(
                         )
                         Spacer(Modifier.width(6.dp))
                         WireText(
-                            text = interest,
+                            text = localizeTaxonomyTag(interest, ru),
                             size = 13.sp,
                             lineHeight = 16.sp,
                             weight = FontWeight.Medium,

@@ -948,6 +948,10 @@ async def _request_validation_exception_handler(request: Request, exc: RequestVa
 def _canonical_meeting_start(dt: datetime) -> str:
     """Normalize any timezone-aware meeting timestamp to canonical Moscow ISO (YYYY-MM-DDTHH:MM:00+03:00)."""
     return dt.astimezone(MSK).replace(microsecond=0).isoformat()
+
+
+def _iso_now_utc() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='microseconds')
 PRESENCE_TTL = 8.0
 TYPING_TTL = 4.0
 _typing_lock = threading.Lock()
@@ -1118,6 +1122,14 @@ notify_user_event = publish_user
 def publish_users(person_ids, event, payload):
     for pid in set(p for p in person_ids if p):
         publish_user(pid, event, payload)
+
+
+def publish_all(event, payload):
+    with _sse_lock:
+        entries = [entry for client_set in _sse_clients.values() for entry in client_set]
+    item = (event, payload)
+    for entry in entries:
+        _enqueue_sse(entry, item)
 
 
 def publish_presence(person_id, online):
@@ -1951,12 +1963,13 @@ def _published_speakers(c) -> list[dict]:
 
 @app.get('/api/v1/public/bootstrap')
 @app.get('/api/v1/guest/bootstrap')
-def public_bootstrap():
+def public_bootstrap(response: Response):
     """Unauthenticated guest bootstrap (BT-I-002): NEVER returns attendee directory (`people: []`)."""
+    response.headers['Cache-Control'] = 'no-store'
     with db() as c:
         result = {'sessions': [session_view(item, None, set(), set(), {}) for item in active_sessions(c)]}
-        for kind in ('posts', 'partners'):
-            result[kind] = [item for item in content(c, kind) if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
+        result['posts'] = published_posts(c)
+        result['partners'] = [item for item in content(c, 'partners') if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
         result['speakers'] = _published_speakers(c)
         result['people'] = []
         return result
@@ -1972,10 +1985,11 @@ def get_schedule(user=Depends(get_optional_user)):
 
 
 @app.get('/api/v1/news')
-def get_news(user=Depends(get_optional_user)):
+def get_news(response: Response, user=Depends(get_optional_user)):
     """Public/authenticated published news posts (accessible before onboarding completion)."""
+    response.headers['Cache-Control'] = 'no-store'
     with db() as c:
-        posts = [item for item in content(c, 'posts') if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
+        posts = published_posts(c)
     return {'items': posts}
 
 
@@ -2512,14 +2526,16 @@ def change_password_with_code(data: PasswordChangeConfirm, request: Request, use
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         code_row = c.execute('SELECT * FROM password_reset_codes WHERE person_id=?', (user['id'],)).fetchone()
-        if not code_row or code_row['expires'] <= time.time() or (code_row['purpose'] or 'change') != 'change':
+        if not code_row or code_row['expires'] <= time.time():
+            error = (400, 'Неверный или просроченный код')
+        elif (code_row['purpose'] or 'change') != 'change':
             error = (401, 'Неверный или просроченный код')
         elif code_row['attempts'] >= 5:
             error = (429, 'Слишком много попыток. Запросите новый код')
         else:
             c.execute('UPDATE password_reset_codes SET attempts=attempts+1 WHERE person_id=?', (user['id'],))
             if not hmac.compare_digest(code_row['code_hash'], credential_key(user['id'] + ':' + data.code)):
-                error = (401, 'Неверный или просроченный код')
+                error = (400, 'Неверный или просроченный код')
             else:
                 c.execute(
                     'UPDATE people SET password_hash=?, password_changed_at=? WHERE id=?',
@@ -3274,13 +3290,13 @@ def confirm_delete_account(data: DeleteConfirm, user=Depends(current)):
         c.execute('BEGIN IMMEDIATE')
         row = c.execute('SELECT * FROM delete_codes WHERE person_id=?', (uid,)).fetchone()
         if not row or row['expires'] <= time.time():
-            error = (401, 'Invalid or expired code')
+            error = (400, 'Invalid or expired code')
         elif row['attempts'] >= 5:
             error = (429, 'Too many attempts')
         else:
             c.execute('UPDATE delete_codes SET attempts=attempts+1 WHERE person_id=?', (uid,))
             if not hmac.compare_digest(row['code_hash'], credential_key(uid + ':' + data.code)):
-                error = (401, 'Invalid or expired code')
+                error = (400, 'Invalid or expired code')
             else:
                 old_avatar = scrub_deleted_account(c, uid)
                 deleted_ok = True
@@ -3308,13 +3324,61 @@ def content(c,kind):
     return [json.loads(r['data']) for r in c.execute('SELECT data FROM content WHERE kind=? ORDER BY id',(kind,))]
 
 
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+PUBLISHED_POST_LABELS = ('PUBLISHED', 'ADAPTED2027', 'ARCHIVE2026')
+
+
+def _parse_post_ts_us(value: str | None) -> int:
+    raw = str(value or '').strip()
+    if not raw:
+        return -1
+    try:
+        dt = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = dt.astimezone(timezone.utc) - _EPOCH_UTC
+        return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+    except ValueError:
+        return -1
+
+
+def _post_sort_key(item: dict) -> tuple:
+    pub_raw = str(item.get('published_at') or '').strip()
+    has_pub = 1 if pub_raw else 0
+    pub_ts = _parse_post_ts_us(pub_raw)
+    date_raw = str(item.get('date') or '').strip()
+    date_ts = _parse_post_ts_us(date_raw)
+    created_raw = str(item.get('created_at') or '').strip()
+    created_ts = _parse_post_ts_us(created_raw)
+    is_published = 1 if item.get('label') == 'PUBLISHED' else 0
+    return (
+        has_pub,
+        pub_ts,
+        pub_raw,
+        is_published,
+        date_ts,
+        date_raw,
+        created_ts,
+        created_raw,
+        str(item.get('id') or ''),
+    )
+
+
+def published_posts(c) -> list[dict]:
+    """Return visible posts ordered strictly newest-published-first across all clients."""
+    items = [item for item in content(c, 'posts') if item.get('label') in PUBLISHED_POST_LABELS]
+    items.sort(key=_post_sort_key, reverse=True)
+    return items
+
+
 @app.get('/api/v1/bootstrap')
-def bootstrap(user=Depends(current)):
+def bootstrap(response: Response, user=Depends(current)):
+    response.headers['Cache-Control'] = 'no-store'
     with db() as c:
         sessions = public_sessions(c, user['id'])
         result = {'sessions': sessions}
-        for kind in ('posts','partners'):
-            result[kind] = [item for item in content(c,kind) if item.get('label') in ('PUBLISHED','ARCHIVE2026','ADAPTED2027')]
+        result['posts'] = published_posts(c)
+        result['partners'] = [item for item in content(c, 'partners') if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
         allow_directory = True
         if onboarding_gate_enabled() and user.get('role') not in ('admin', 'organizer'):
             me_row = c.execute('SELECT email_verified, profile_completed FROM people WHERE id=?', (user['id'],)).fetchone()
@@ -3362,13 +3426,13 @@ def open_group_interval(c, group_id: str, person_id: str, now_iso: str) -> None:
     )
 
 
-def close_group_interval(c, group_id: str, person_id: str, now_iso: str) -> None:
+def close_group_interval(c, group_id: str, person_id: str, now_iso: str, *, last_read: int = 0, cleared_before: int = 0) -> None:
     """Close the active membership interval on leave/removal without deleting historical intervals (BT-I-003)."""
     max_id = c.execute('SELECT COALESCE(MAX(id),0) FROM group_messages WHERE group_id=?', (group_id,)).fetchone()[0]
     c.execute(
-        'UPDATE group_membership_intervals SET left_at=?, left_msg_id=? '
+        'UPDATE group_membership_intervals SET left_at=?, left_msg_id=?, last_read=?, cleared_before=? '
         'WHERE group_id=? AND person_id=? AND left_at IS NULL',
-        (now_iso, int(max_id), group_id, person_id),
+        (now_iso, int(max_id), int(last_read or 0), int(cleared_before or 0), group_id, person_id),
     )
 
 
@@ -3381,19 +3445,29 @@ def require_chat(c, chat_id, user):
 
 def chat_view(c,row,user):
     other = row['b'] if row['a']==user['id'] else row['a']
-    person = c.execute('SELECT name,avatar_url,deleted FROM people WHERE id=?',(other,)).fetchone()
+    person = c.execute('SELECT name,avatar_url,deleted,active FROM people WHERE id=?',(other,)).fetchone()
     peer_deleted = (not person) or bool(person['deleted'])
     peer_title = 'Удалённый участник' if peer_deleted else person['name']
     peer_avatar = '' if peer_deleted else (person['avatar_url'] or '')
-    last = c.execute('SELECT id,text,created_at,attachment_id FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 1',(row['id'],)).fetchone()
     state = c.execute('SELECT * FROM chat_states WHERE chat_id=? AND person_id=?',(row['id'],user['id'])).fetchone()
-    read = state['last_read'] if state else 0
-    unread = c.execute('SELECT COUNT(*) FROM messages WHERE chat_id=? AND sender_id!=? AND id>?',(row['id'],user['id'],read)).fetchone()[0]
-    last_text = dec_message_body(last['text']) if last else ''
+    cleared = int(state['cleared_before'] or 0) if state and 'cleared_before' in state.keys() else 0
+    read = int(state['last_read'] or 0) if state else 0
+    last = c.execute(
+        'SELECT id,text,created_at,attachment_id,attachment_name,attachment_mime,attachments FROM messages '
+        'WHERE chat_id=? AND id>? ORDER BY id DESC LIMIT 1',
+        (row['id'], cleared),
+    ).fetchone()
+    if peer_deleted:
+        unread = 0
+    else:
+        unread = c.execute(
+            'SELECT COUNT(*) FROM messages WHERE chat_id=? AND sender_id!=? AND id>? AND id>?',
+            (row['id'], user['id'], read, cleared),
+        ).fetchone()[0]
     return {
         'id': row['id'], 'kind': 'direct', 'person_id': other, 'group_id': '', 'member_count': 2,
         'last_sender_name': '', 'title': peer_title, 'avatar_url': peer_avatar,
-        'last_message': (last_text or ('Фото' if last['attachment_id'] else '')) if last else '',
+        'last_message': group_preview(last) if last else '',
         'updated_at': last['created_at'] if last else None,
         'last_message_id': last['id'] if last else 0, 'unread': unread,
         'hidden': bool(state and state['hidden']), 'muted': bool(state and state['muted']),
@@ -3430,9 +3504,19 @@ def update_typing(chat_id: str, data: TypingState, user=Depends(require_onboarde
     with db() as c:
         kind, row, member = require_conversation(c, chat_id, user)
         if kind == 'group':
-            recipients = [r['person_id'] for r in c.execute('SELECT person_id FROM group_members WHERE group_id=? AND person_id!=?', (chat_id, user['id']))]
+            recipients = [
+                r['person_id']
+                for r in c.execute('SELECT person_id FROM group_members WHERE group_id=? AND person_id!=?', (chat_id, user['id']))
+                if not blocked_pair(c, user['id'], r['person_id'])
+            ]
         else:
-            recipients = [row['b'] if row['a'] == user['id'] else row['a']]
+            peer_id = row['b'] if row['a'] == user['id'] else row['a']
+            peer_status = c.execute('SELECT active, deleted FROM people WHERE id=?', (peer_id,)).fetchone()
+            if not peer_status or peer_status['deleted'] or not peer_status['active']:
+                fail(403, 'Recipient account is inactive or deleted')
+            if blocked_pair(c, user['id'], peer_id):
+                fail(403, 'User is blocked')
+            recipients = [peer_id]
     set_typing_state(chat_id, user['id'], data.typing)
     publish_users(recipients, 'typing', {'chat_id': chat_id, 'person_id': user['id'], 'typing': data.typing})
     return {'ok': True, 'typing': data.typing}
@@ -3444,16 +3528,20 @@ def chat_activity(chat_id: str, user=Depends(require_onboarded_user)):
     with db() as c:
         kind, row, member = require_conversation(c, chat_id, user)
         if kind == 'group':
-            typing_ids = typing_person_ids(chat_id, user['id'])
+            typing_ids = [pid for pid in typing_person_ids(chat_id, user['id']) if not blocked_pair(c, user['id'], pid)]
             people = []
             if typing_ids:
                 marks = ','.join('?' for _ in typing_ids)
-                for p in c.execute(f'SELECT id,name FROM people WHERE id IN ({marks})', typing_ids):
+                for p in c.execute(f'SELECT id,name FROM people WHERE id IN ({marks}) AND active=1 AND deleted=0', typing_ids):
                     people.append({'id': p['id'], 'name': p['name']})
             return {'kind': 'group', 'online': False, 'last_seen': '', 'typing': bool(people), 'typing_users': people}
         peer_id = row['b'] if row['a'] == user['id'] else row['a']
-        peer = c.execute('SELECT last_seen FROM people WHERE id=?', (peer_id,)).fetchone()
-        last_seen = float(peer['last_seen']) if peer and peer['last_seen'] else 0.0
+        if blocked_pair(c, user['id'], peer_id):
+            fail(403, 'User is blocked')
+        peer = c.execute('SELECT last_seen, active, deleted FROM people WHERE id=?', (peer_id,)).fetchone()
+        if not peer or peer['deleted'] or not peer['active']:
+            return {'kind': 'direct', 'online': False, 'last_seen': '', 'typing': False, 'typing_users': []}
+        last_seen = float(peer['last_seen']) if peer['last_seen'] else 0.0
         return {
             'kind': 'direct',
             'online': _is_online(last_seen, now),
@@ -3550,8 +3638,9 @@ def group_members_with_reads(c, group_id):
 
 def group_unread(c, group_id, member):
     return c.execute(
-        "SELECT COUNT(*) FROM group_messages gm "
-        f"WHERE gm.group_id=? AND gm.kind='message' AND gm.sender_id!=? AND gm.id>? AND gm.id>? AND {_GROUP_INTERVAL_SQL}",
+        "SELECT COUNT(*) FROM group_messages gm LEFT JOIN people p ON p.id=gm.sender_id "
+        f"WHERE gm.group_id=? AND gm.kind='message' AND gm.sender_id!=? AND COALESCE(p.deleted,0)=0 "
+        f"AND gm.id>? AND gm.id>? AND {_GROUP_INTERVAL_SQL}",
         (group_id, member['person_id'], member['last_read'] or 0, member['cleared_before'] or 0, member['person_id']),
     ).fetchone()[0]
 
@@ -3593,15 +3682,38 @@ def group_chat_view(c, group, member, *, person_id: str = ''):
     }
 
 
-def group_message_view(row, members, user_id):
+def group_member_intervals_map(c, group_id: str) -> dict[str, list[tuple[int, int | None]]]:
+    intervals: dict[str, list[tuple[int, int | None]]] = {}
+    for r in c.execute(
+        'SELECT person_id, joined_msg_id, left_msg_id FROM group_membership_intervals WHERE group_id=?',
+        (group_id,),
+    ):
+        left_val = int(r['left_msg_id']) if r['left_msg_id'] is not None else None
+        intervals.setdefault(r['person_id'], []).append((int(r['joined_msg_id'] or 0), left_val))
+    return intervals
+
+
+def _msg_in_intervals(msg_id: int, intervals: list[tuple[int, int | None]] | None) -> bool:
+    if intervals is None:
+        return True
+    for j_id, l_id in intervals:
+        if msg_id >= j_id and (l_id is None or msg_id <= l_id):
+            return True
+    return False
+
+
+def group_message_view(row, members, user_id, member_intervals: dict[str, list[tuple[int, int | None]]] | None = None):
     if row['kind'] == 'system':
         return message_view(row, user_id, read=False, read_by=[], read_count=0)
     if row['sender_id'] != user_id:
         return message_view(row, user_id, read=False, read_by=[], read_count=0)
+    msg_id = int(row['id'])
     readers = [
         {'id': m['person_id'], 'name': m['name'], 'avatar_url': m['avatar_url'] or ''}
         for m in members
-        if m['person_id'] != row['sender_id'] and (m['last_read'] or 0) >= row['id']
+        if m['person_id'] != row['sender_id']
+        and (m['last_read'] or 0) >= msg_id
+        and _msg_in_intervals(msg_id, member_intervals.get(m['person_id'], []) if member_intervals is not None else None)
     ]
     return message_view(row, user_id, read=bool(readers), read_by=readers, read_count=len(readers))
 
@@ -3680,6 +3792,9 @@ def update_chat_state(chat_id: str,data: ChatState,user=Depends(require_onboarde
                     c.execute('UPDATE group_members SET '+key+'=? WHERE group_id=? AND person_id=?', (int(value), chat_id, user['id']))
             fresh = c.execute('SELECT * FROM group_members WHERE group_id=? AND person_id=?', (chat_id, user['id'])).fetchone()
             return group_chat_view(c, row, fresh)
+        peer_id = row['b'] if row['a'] == user['id'] else row['a']
+        if blocked_pair(c, user['id'], peer_id):
+            fail(403, 'User is blocked')
         if data.last_read and not c.execute('SELECT 1 FROM messages WHERE chat_id=? AND id=?',(chat_id,data.last_read)).fetchone():
             fail(422,'Read marker does not belong to this chat')
         c.execute('INSERT OR IGNORE INTO chat_states(chat_id,person_id) VALUES(?,?)',(chat_id,user['id']))
@@ -3728,9 +3843,11 @@ class PersonRef(Model):
 def create_chat(data: PersonRef,user=Depends(require_onboarded_user)):
     if data.person_id == user['id']:
         fail(422,'Cannot create a direct conversation with yourself')
+    if data.person_id in ('admin', VIEWER_ID):
+        fail(404, 'Participant not found')
     a,b = sorted((data.person_id,user['id']))
     with db() as c:
-        if not c.execute('SELECT 1 FROM people WHERE id=? AND active=1',(data.person_id,)).fetchone():
+        if not c.execute("SELECT 1 FROM people WHERE id=? AND active=1 AND deleted=0 AND role!='viewer'",(data.person_id,)).fetchone():
             fail()
         if blocked_pair(c, user['id'], data.person_id):
             fail(403, 'User is blocked')
@@ -3907,14 +4024,21 @@ def add_group_members(group_id: str, data: GroupMembersAdd, user=Depends(require
             seen.add(pid)
             if c.execute('SELECT 1 FROM group_members WHERE group_id=? AND person_id=?', (group_id, pid)).fetchone():
                 continue
-            person = c.execute('SELECT id,name FROM people WHERE id=? AND active=1 AND deleted=0', (pid,)).fetchone()
+            person = c.execute("SELECT id,name FROM people WHERE id=? AND active=1 AND deleted=0 AND id NOT IN ('admin','admin_viewer') AND role!='viewer'", (pid,)).fetchone()
             if not person:
                 fail(404, 'Participant not found')
             if blocked_pair(c, user['id'], pid):
                 fail(403, 'User is blocked')
+            prev_state = c.execute(
+                'SELECT COALESCE(MAX(last_read),0) AS lr, COALESCE(MAX(cleared_before),0) AS cb '
+                'FROM group_membership_intervals WHERE group_id=? AND person_id=?',
+                (group_id, pid),
+            ).fetchone()
+            init_last_read = int(prev_state['lr'] or 0) if prev_state else 0
+            init_cleared = int(prev_state['cb'] or 0) if prev_state else 0
             c.execute(
-                "INSERT INTO group_members(group_id,person_id,role,joined_at,last_read,cleared_before) VALUES(?,?,?,?,0,0)",
-                (group_id, pid, 'member', now),
+                "INSERT INTO group_members(group_id,person_id,role,joined_at,last_read,cleared_before) VALUES(?,?,?,?,?,?)",
+                (group_id, pid, 'member', now, init_last_read, init_cleared),
             )
             open_group_interval(c, group_id, pid, now)
             added_names.append(person['name'])
@@ -3976,7 +4100,11 @@ def remove_group_member(group_id: str, person_id: str, user=Depends(require_onbo
         if member['role'] == 'admin' and target['role'] == 'admin':
             fail(403, 'Only the owner can remove an admin')
         now = datetime.now().astimezone().isoformat()
-        close_group_interval(c, group_id, person_id, now)
+        close_group_interval(
+            c, group_id, person_id, now,
+            last_read=int(target['last_read'] or 0),
+            cleared_before=int(target['cleared_before'] or 0),
+        )
         c.execute('DELETE FROM group_members WHERE group_id=? AND person_id=?', (group_id, person_id))
         verb = actor_verb(c, user['id'], 'исключила', 'исключил')
         add_group_system_message(c, group_id, user['id'], f"{user['name']} {verb} участника: {target['name']}")
@@ -4004,7 +4132,11 @@ def leave_group(group_id: str, user=Depends(require_onboarded_user)):
         now = datetime.now().astimezone().isoformat()
         verb = actor_verb(c, user['id'], 'покинула', 'покинул')
         add_group_system_message(c, group_id, user['id'], f"{user['name']} {verb} группу")
-        close_group_interval(c, group_id, user['id'], now)
+        close_group_interval(
+            c, group_id, user['id'], now,
+            last_read=int(member['last_read'] or 0),
+            cleared_before=int(member['cleared_before'] or 0),
+        )
         c.execute('DELETE FROM group_members WHERE group_id=? AND person_id=?', (group_id, user['id']))
         return {'ok': True, 'deleted': False}
 
@@ -4078,6 +4210,7 @@ def _list_conversation_messages(chat_id: str, limit: int, offset: int, user: dic
         kind, row, member = require_conversation(c, chat_id, user, allow_former_group=True)
         if kind == 'group':
             members = group_members_with_reads(c, chat_id)
+            intervals = group_member_intervals_map(c, chat_id)
             cleared = (member['cleared_before'] or 0) if member is not None else 0
             rows = c.execute(
                 "SELECT gm.*, "
@@ -4087,11 +4220,13 @@ def _list_conversation_messages(chat_id: str, limit: int, offset: int, user: dic
                 f"WHERE gm.group_id=? AND gm.id>? AND {_GROUP_INTERVAL_SQL} ORDER BY gm.id LIMIT ? OFFSET ?",
                 (chat_id, cleared, user['id'], limit, offset),
             ).fetchall()
-            return [group_message_view(r, members, user['id']) for r in rows]
+            return [group_message_view(r, members, user['id'], intervals) for r in rows]
         seen = peer_last_read(c,chat_id,user['id'])
+        my_state = c.execute('SELECT cleared_before FROM chat_states WHERE chat_id=? AND person_id=?', (chat_id, user['id'])).fetchone()
+        cleared = int(my_state['cleared_before'] or 0) if my_state and 'cleared_before' in my_state.keys() else 0
         return [
             message_view(r, user['id'], read=bool(r['sender_id']==user['id'] and r['id']<=seen))
-            for r in c.execute('SELECT * FROM messages WHERE chat_id=? ORDER BY id LIMIT ? OFFSET ?',(chat_id,limit,offset))
+            for r in c.execute('SELECT * FROM messages WHERE chat_id=? AND id>? ORDER BY id LIMIT ? OFFSET ?',(chat_id,cleared,limit,offset))
         ]
 
 
@@ -4200,9 +4335,9 @@ def send_group_message(c, group, member, data, user):
     preview = (data.text or '').strip() or ('Фото' if desired_ids else 'Вложение')
     group_recipients = [target['person_id'] for target in c.execute('SELECT person_id FROM group_members WHERE group_id=? AND person_id!=?', (group_id, user['id'])).fetchall()]
     for target_id in group_recipients:
-        add_notification(c, target_id, 'chat', f"{user['name']} в группе «{group['title']}»", preview, 'group', group_id, actor_id=user['id'])
+        add_notification(c, target_id, 'chat', f"{user['name']} в группе «{group['title']}»", preview, 'group', group_id, actor_id=user['id'], message_id=cursor.lastrowid)
     publish_users(group_recipients + [user['id']], 'message', {'chat_id': group_id})
-    return group_message_view(row, group_members_with_reads(c, group_id), user['id'])
+    return group_message_view(row, group_members_with_reads(c, group_id), user['id'], group_member_intervals_map(c, group_id))
 
 
 @app.post('/api/v1/chats/{chat_id}/messages',status_code=201)
@@ -4217,8 +4352,8 @@ def send_message(chat_id: str,data: Message,request: Request,user=Depends(requir
         chat_row = conversation
         peer_id = chat_row['b'] if chat_row['a']==user['id'] else chat_row['a']
         peer_status = c.execute('SELECT active, deleted FROM people WHERE id=?', (peer_id,)).fetchone()
-        if not peer_status or peer_status['deleted']:
-            fail(403, 'Recipient account has been deleted')
+        if not peer_status or peer_status['deleted'] or not peer_status['active']:
+            fail(403, 'Recipient account is inactive or deleted')
         if blocked_pair(c, user['id'], peer_id):
             fail(403, 'User is blocked')
         desired_ids = list(data.attachment_ids or [])
@@ -4285,7 +4420,7 @@ def send_message(chat_id: str,data: Message,request: Request,user=Depends(requir
             c.execute('UPDATE chat_files SET message_id=? WHERE id=?',(cursor.lastrowid,meta['id']))
         c.execute('UPDATE chat_states SET hidden=0 WHERE chat_id=? AND person_id!=?',(chat_id,user['id']))
         preview = (data.text or '').strip() or ('Фото' if data.attachment_ids or data.attachment_id else 'Вложение')
-        add_notification(c, peer_id, 'chat', f"Новое сообщение от {user['name']}", preview, 'chat', chat_id, actor_id=user['id'])
+        add_notification(c, peer_id, 'chat', f"Новое сообщение от {user['name']}", preview, 'chat', chat_id, actor_id=user['id'], message_id=cursor.lastrowid)
         publish_users([peer_id, user['id']], 'message', {'chat_id': chat_id})
         return message_view(c.execute('SELECT * FROM messages WHERE id=?',(cursor.lastrowid,)).fetchone(),user['id'],read=False)
 
@@ -4313,11 +4448,23 @@ def normalize_chat_image(raw, content_type):
         fail(415,'Invalid image')
 
 
+def _require_writable_conversation(c, chat_id: str, user: dict):
+    kind, conv, member = require_conversation(c, chat_id, user)
+    if kind == 'direct':
+        peer_id = conv['b'] if conv['a'] == user['id'] else conv['a']
+        peer_status = c.execute('SELECT active, deleted FROM people WHERE id=?', (peer_id,)).fetchone()
+        if not peer_status or peer_status['deleted'] or not peer_status['active']:
+            fail(403, 'Recipient account is inactive or deleted')
+        if blocked_pair(c, user['id'], peer_id):
+            fail(403, 'User is blocked')
+    return kind, conv, member
+
+
 @app.post('/api/v1/chats/{chat_id}/attachments', status_code=201)
 async def upload_chat_image(chat_id: str, request: Request, user=Depends(require_onboarded_user)):
     rate_limit(request,'chat-image:'+user['id'],30,60)
     with db() as c:
-        require_conversation(c,chat_id,user)
+        _require_writable_conversation(c,chat_id,user)
         expired=[r['id'] for r in c.execute('SELECT id FROM chat_images WHERE uploader_id=? AND message_id IS NULL AND created<?',(user['id'],time.time()-86400))]
         c.executemany('DELETE FROM chat_images WHERE id=?',[(i,) for i in expired])
         if c.execute('SELECT COUNT(*) FROM chat_images WHERE uploader_id=? AND message_id IS NULL',(user['id'],)).fetchone()[0]>=20:
@@ -4343,7 +4490,7 @@ async def upload_chat_image(chat_id: str, request: Request, user=Depends(require
             os.chmod(path,0o600)
             output.write(encrypted_image)
         with db() as c:
-            require_conversation(c,chat_id,user)
+            _require_writable_conversation(c,chat_id,user)
             c.execute('INSERT INTO chat_images(id,chat_id,uploader_id,created) VALUES(?,?,?,?)',(image_id,chat_id,user['id'],time.time()))
     except Exception:
         path.unlink(missing_ok=True)
@@ -4387,6 +4534,7 @@ def delete_chat_message(chat_id: str, message_id: int, user=Depends(require_onbo
             fail(403, 'Only the sender can delete this message')
         if table == 'group_messages' and row['kind'] == 'system':
             fail(403, 'System messages cannot be deleted')
+        deleted_plain = dec_message_body(row['text']).strip()
         for meta in message_attachments(row)['attachments']:
             if c.execute('SELECT 1 FROM chat_images WHERE id=?', (meta['id'],)).fetchone():
                 (CHAT_IMAGE_DIR / (meta['id'] + '.jpg')).unlink(missing_ok=True)
@@ -4395,6 +4543,20 @@ def delete_chat_message(chat_id: str, message_id: int, user=Depends(require_onbo
                 (CHAT_FILE_DIR / meta['id']).unlink(missing_ok=True)
                 c.execute('DELETE FROM chat_files WHERE id=?', (meta['id'],))
         c.execute(f'DELETE FROM {table} WHERE id=? AND {key}=?', (message_id, chat_id))
+        c.execute(
+            f'UPDATE {table} SET reply_preview=? WHERE {key}=? AND reply_to_id=?',
+            (enc_message_body('Сообщение удалено'), chat_id, message_id),
+        )
+        ntf_target_type = 'group' if kind == 'group' else 'chat'
+        c.execute(
+            "UPDATE notifications SET body='Сообщение удалено' WHERE target_type=? AND target_id=? AND message_id=?",
+            (ntf_target_type, chat_id, message_id),
+        )
+        if deleted_plain:
+            c.execute(
+                "UPDATE notifications SET body='Сообщение удалено' WHERE target_type=? AND target_id=? AND actor_id=? AND message_id IS NULL AND body=?",
+                (ntf_target_type, chat_id, user['id'], deleted_plain[:500]),
+            )
     return {'ok': True}
 
 
@@ -4402,7 +4564,7 @@ def delete_chat_message(chat_id: str, message_id: int, user=Depends(require_onbo
 async def upload_chat_file(chat_id: str, request: Request, user=Depends(require_onboarded_user)):
     rate_limit(request, 'chat-file:' + user['id'], 30, 60)
     with db() as c:
-        require_conversation(c, chat_id, user)
+        _require_writable_conversation(c, chat_id, user)
         expired = [
             r['id'] for r in c.execute(
                 'SELECT id FROM chat_files WHERE uploader_id=? AND message_id IS NULL AND created<?',
@@ -4431,7 +4593,7 @@ async def upload_chat_file(chat_id: str, request: Request, user=Depends(require_
             os.chmod(path, 0o600)
             output.write(encrypted_file)
         with db() as c:
-            require_conversation(c, chat_id, user)
+            _require_writable_conversation(c, chat_id, user)
             c.execute(
                 'INSERT INTO chat_files(id,chat_id,uploader_id,name,mime,size,created) VALUES(?,?,?,?,?,?,?)',
                 (file_id, chat_id, user['id'], name, mime, len(raw), time.time()),
@@ -4475,7 +4637,7 @@ def get_chat_file(chat_id: str, file_id: str, user=Depends(require_onboarded_use
 def clear_chat_messages(chat_id: str, user=Depends(require_onboarded_user)):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        kind, _, _ = require_conversation(c, chat_id, user)
+        kind, conv, _ = require_conversation(c, chat_id, user)
         if kind == 'group':
             last_id = c.execute('SELECT COALESCE(MAX(id),0) FROM group_messages WHERE group_id=?', (chat_id,)).fetchone()[0]
             c.execute(
@@ -4483,15 +4645,28 @@ def clear_chat_messages(chat_id: str, user=Depends(require_onboarded_user)):
                 (last_id, last_id, chat_id, user['id']),
             )
             return {'ok': True}
-        require_chat(c, chat_id, user)
-        c.execute('DELETE FROM messages WHERE chat_id=?', (chat_id,))
-        for row in c.execute('SELECT id FROM chat_images WHERE chat_id=?', (chat_id,)):
-            (CHAT_IMAGE_DIR / (row['id'] + '.jpg')).unlink(missing_ok=True)
-        for row in c.execute('SELECT id FROM chat_files WHERE chat_id=?', (chat_id,)):
-            (CHAT_FILE_DIR / row['id']).unlink(missing_ok=True)
-        c.execute('DELETE FROM chat_images WHERE chat_id=?', (chat_id,))
-        c.execute('DELETE FROM chat_files WHERE chat_id=?', (chat_id,))
-        c.execute('UPDATE chat_states SET last_read=0 WHERE chat_id=?', (chat_id,))
+        chat_row = require_chat(c, chat_id, user)
+        peer_id = chat_row['b'] if chat_row['a'] == user['id'] else chat_row['a']
+        if blocked_pair(c, user['id'], peer_id):
+            fail(403, 'User is blocked')
+        last_id = c.execute('SELECT COALESCE(MAX(id),0) FROM messages WHERE chat_id=?', (chat_id,)).fetchone()[0]
+        c.execute('INSERT OR IGNORE INTO chat_states(chat_id,person_id) VALUES(?,?)', (chat_id, user['id']))
+        c.execute(
+            'UPDATE chat_states SET cleared_before=MAX(cleared_before,?), last_read=MAX(last_read,?) WHERE chat_id=? AND person_id=?',
+            (last_id, last_id, chat_id, user['id']),
+        )
+        # Only physically delete messages/files when BOTH direct chat participants have cleared past them.
+        peer_state = c.execute('SELECT cleared_before FROM chat_states WHERE chat_id=? AND person_id=?', (chat_id, peer_id)).fetchone()
+        peer_cleared = int(peer_state['cleared_before'] or 0) if peer_state else 0
+        both_cleared = min(int(last_id), peer_cleared)
+        if both_cleared > 0:
+            for row in c.execute('SELECT id FROM chat_images WHERE chat_id=? AND message_id IS NOT NULL AND message_id<=?', (chat_id, both_cleared)):
+                (CHAT_IMAGE_DIR / (row['id'] + '.jpg')).unlink(missing_ok=True)
+            for row in c.execute('SELECT id FROM chat_files WHERE chat_id=? AND message_id IS NOT NULL AND message_id<=?', (chat_id, both_cleared)):
+                (CHAT_FILE_DIR / row['id']).unlink(missing_ok=True)
+            c.execute('DELETE FROM chat_images WHERE chat_id=? AND message_id IS NOT NULL AND message_id<=?', (chat_id, both_cleared))
+            c.execute('DELETE FROM chat_files WHERE chat_id=? AND message_id IS NOT NULL AND message_id<=?', (chat_id, both_cleared))
+            c.execute('DELETE FROM messages WHERE chat_id=? AND id<=?', (chat_id, both_cleared))
     return {'ok': True}
 
 
@@ -4649,8 +4824,38 @@ def _booked_tables_for_slot(c, start: datetime, exclude_id: str | None = None) -
     return booked
 
 
-def validate_meeting_slot(c, owner_id, person_id, start, exclude_id=None, table_id='') -> str:
-    """Validate 30-min MSK slot, summit dates, participant availability, overlaps, and atomically allocate a table (Matrix #9)."""
+def _person_available_in_intervals(c, pid: str, start: datetime, end: datetime) -> bool:
+    intervals = available_intervals(c, pid)
+    if not intervals:
+        return True
+    start_utc = start.astimezone(timezone.utc)
+    for iv in intervals:
+        try:
+            iv_start = datetime.fromisoformat(str(iv.get('start', ''))).astimezone(timezone.utc)
+            iv_end = datetime.fromisoformat(str(iv.get('end', ''))).astimezone(timezone.utc)
+            if iv_start <= start_utc <= iv_end:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _next_free_active_table(c, start: datetime, *, exclude_id: str | None = None, skip_tables: set[str] | None = None) -> str | None:
+    booked_tables = _booked_tables_for_slot(c, start, exclude_id=exclude_id)
+    if skip_tables:
+        booked_tables = booked_tables | skip_tables
+    active_tables = c.execute(
+        "SELECT table_id FROM meeting_tables WHERE is_active=1 "
+        "ORDER BY CASE WHEN table_id LIKE 'table-%' THEN CAST(substr(table_id, 7) AS INTEGER) ELSE 999999 END, table_id"
+    ).fetchall()
+    for t in active_tables:
+        if t['table_id'] not in booked_tables:
+            return t['table_id']
+    return None
+
+
+def validate_meeting_slot(c, owner_id, person_id, start, exclude_id=None, table_id='', *, skip_tables: set[str] | None = None) -> str:
+    """Validate 30-min MSK slot, summit dates, future time, participant availability, overlaps, and atomically allocate a table (Matrix #9)."""
     reconcile_meeting_statuses(c)
     start_msk = start.astimezone(MSK)
     if start_msk.minute not in (0, 30) or start_msk.second != 0 or start_msk.microsecond != 0:
@@ -4658,8 +4863,11 @@ def validate_meeting_slot(c, owner_id, person_id, start, exclude_id=None, table_
     min_d, max_d = meeting_date_bounds()
     if not (min_d <= start_msk.date() <= max_d):
         fail(422, f'Meeting date must be within summit dates ({min_d.isoformat()}..{max_d.isoformat()})')
+    if start_msk.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+        fail(422, 'Meeting start time must be in the future')
     slot_date = start_msk.strftime('%Y-%m-%d')
     slot_time = start_msk.strftime('%H:%M')
+    end = start_msk + timedelta(minutes=30)
     for pid in (owner_id, person_id):
         if c.execute('SELECT 1 FROM user_availability_slots WHERE user_id=? LIMIT 1', (pid,)).fetchone():
             avail = c.execute(
@@ -4668,12 +4876,15 @@ def validate_meeting_slot(c, owner_id, person_id, start, exclude_id=None, table_
             ).fetchone()
             if not avail or not avail['is_available']:
                 fail(409, 'Participant is not available in the requested time slot')
-    end = start + timedelta(minutes=30)
+        if not _person_available_in_intervals(c, pid, start_msk, end):
+            fail(409, 'Participant is not available in the requested time slot')
     for row in c.execute("SELECT id,starts_at FROM meetings WHERE status IN ('pending','accepted') AND (owner_id IN (?,?) OR person_id IN (?,?))", (owner_id, person_id, owner_id, person_id)):
         previous = datetime.fromisoformat(row['starts_at'])
-        if row['id'] != exclude_id and start < previous + timedelta(minutes=30) and end > previous:
+        if row['id'] != exclude_id and start_msk < previous + timedelta(minutes=30) and end > previous:
             fail(409, 'Selected time is already booked')
-    booked_tables = _booked_tables_for_slot(c, start, exclude_id=exclude_id)
+    booked_tables = _booked_tables_for_slot(c, start_msk, exclude_id=exclude_id)
+    if skip_tables:
+        booked_tables = booked_tables | skip_tables
     clean_table = (table_id or '').strip()
     if clean_table:
         table_row = c.execute('SELECT is_active FROM meeting_tables WHERE table_id=?', (clean_table,)).fetchone()
@@ -4683,13 +4894,9 @@ def validate_meeting_slot(c, owner_id, person_id, start, exclude_id=None, table_
             fail(409, 'Selected table is already booked for this time slot')
         return clean_table
     # Atomically allocate the first free active server table in meeting_tables.
-    active_tables = c.execute(
-        "SELECT table_id FROM meeting_tables WHERE is_active=1 "
-        "ORDER BY CASE WHEN table_id LIKE 'table-%' THEN CAST(substr(table_id, 7) AS INTEGER) ELSE 999999 END, table_id"
-    ).fetchall()
-    for t in active_tables:
-        if t['table_id'] not in booked_tables:
-            return t['table_id']
+    chosen = _next_free_active_table(c, start_msk, exclude_id=exclude_id, skip_tables=skip_tables)
+    if chosen:
+        return chosen
     fail(409, 'No free meeting tables available for this time slot')
 
 
@@ -4877,7 +5084,7 @@ def meeting_options(person_id: str=Query(min_length=1,max_length=100),user=Depen
             fail(403, 'User is blocked')
         busy=[]
         for row in c.execute("SELECT starts_at FROM meetings WHERE status IN ('pending','accepted') AND (owner_id IN (?,?) OR person_id IN (?,?))",(person_id,user['id'],person_id,user['id'])):
-            start=datetime.fromisoformat(row['starts_at'])
+            start=datetime.fromisoformat(row['starts_at']).astimezone(MSK)
             busy.append({'start':start.isoformat(),'end':(start+timedelta(minutes=30)).isoformat()})
         return {'busy':busy,'available':{'self':available_intervals(c,user['id']),'peer':available_intervals(c,person_id)}}
 
@@ -4887,59 +5094,99 @@ def meetings(user=Depends(require_onboarded_user)):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         reconcile_meeting_statuses(c)
-        return [dict(r) for r in c.execute('SELECT * FROM meetings WHERE owner_id=? OR person_id=? ORDER BY starts_at',(user['id'],user['id']))]
+        rows = [dict(r) for r in c.execute('SELECT * FROM meetings WHERE owner_id=? OR person_id=? ORDER BY starts_at',(user['id'],user['id']))]
+        rows.sort(key=lambda r: datetime.fromisoformat(r['starts_at']).astimezone(timezone.utc) if r.get('starts_at') else datetime.min.replace(tzinfo=timezone.utc))
+        return rows
 
 
 @app.post('/api/v1/meetings',status_code=201)
 def create_meeting(data: Meeting,user=Depends(require_onboarded_user)):
+    canonical_start = _canonical_meeting_start(data.starts_at)
+    explicit_table = (data.table_id or '').strip()
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        if data.person_id==user['id'] or not c.execute('SELECT 1 FROM people WHERE id=? AND active=1 AND deleted=0',(data.person_id,)).fetchone():
+        if data.person_id==user['id'] or not c.execute("SELECT 1 FROM people WHERE id=? AND active=1 AND deleted=0 AND role!='viewer'",(data.person_id,)).fetchone():
             fail(422,'Invalid participant')
         if blocked_pair(c, user['id'], data.person_id):
             fail(403, 'User is blocked')
-        allocated_table = validate_meeting_slot(c, user['id'], data.person_id, data.starts_at, table_id=data.table_id)
+        tried_tables: set[str] = set()
         mid = secrets.token_hex(16)
         now_iso = datetime.now(timezone.utc).isoformat()
-        try:
-            c.execute(
-                'INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message,table_id,created_at,cancel_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                (mid,user['id'],data.person_id,data.starts_at.isoformat(),data.location,data.title,'pending',data.message,allocated_table,now_iso,''),
+        while True:
+            allocated_table = validate_meeting_slot(
+                c, user['id'], data.person_id, data.starts_at, table_id=explicit_table, skip_tables=tried_tables
             )
-        except sqlite3.IntegrityError:
-            fail(409, 'Selected table is already booked for this time slot')
+            try:
+                c.execute(
+                    'INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message,table_id,created_at,cancel_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    (mid,user['id'],data.person_id,canonical_start,data.location,data.title,'pending',data.message,allocated_table,now_iso,''),
+                )
+                break
+            except sqlite3.IntegrityError:
+                if explicit_table:
+                    fail(409, 'Selected table is already booked for this time slot')
+                tried_tables.add(allocated_table)
+                if len(tried_tables) >= 64:
+                    fail(409, 'No free meeting tables available for this time slot')
         add_notification(c, data.person_id, 'meeting', f"Новая встреча от {user['name']}", data.title, 'meeting', mid, actor_id=user['id'])
         return dict(c.execute('SELECT * FROM meetings WHERE id=?',(mid,)).fetchone())
 
 
 @app.post('/api/v1/meetings/{meeting_id}/counter',status_code=201)
 def counter_meeting(meeting_id: str,data: MeetingCounter,user=Depends(require_onboarded_user)):
+    canonical_start = _canonical_meeting_start(data.starts_at)
+    explicit_table = (data.table_id or '').strip()
+    error: tuple[int, str] | None = None
+    result = None
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         reconcile_meeting_statuses(c)
         row = c.execute('SELECT * FROM meetings WHERE id=? AND (owner_id=? OR person_id=?)',(meeting_id,user['id'],user['id'])).fetchone()
         if not row:
-            fail()
-        if row['status'] != 'pending':
-            fail(409,'Only pending meetings can be rescheduled')
-        other = row['person_id'] if row['owner_id'] == user['id'] else row['owner_id']
-        if blocked_pair(c, user['id'], other):
-            fail(403, 'User is blocked')
-        allocated_table = validate_meeting_slot(c, user['id'], other, data.starts_at, meeting_id, table_id=data.table_id)
-        reason = 'Предложено другое время'
-        closed_status = 'cancelled' if row['owner_id'] == user['id'] else 'declined'
-        c.execute('UPDATE meetings SET status=?, reason=?, cancel_reason=? WHERE id=?',(closed_status,reason,reason,meeting_id))
-        mid = secrets.token_hex(16)
-        now_iso = datetime.now(timezone.utc).isoformat()
-        try:
-            c.execute(
-                'INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message,table_id,created_at,cancel_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                (mid,user['id'],other,data.starts_at.isoformat(),data.location,data.title,'pending',data.message,allocated_table,now_iso,''),
-            )
-        except sqlite3.IntegrityError:
-            fail(409, 'Selected table is already booked for this time slot')
-        add_notification(c, other, 'meeting', f"{user['name']} предлагает другое время", data.title, 'meeting', mid, actor_id=user['id'])
-        return dict(c.execute('SELECT * FROM meetings WHERE id=?',(mid,)).fetchone())
+            error = (404, 'Not found')
+        elif row['status'] != 'pending':
+            error = (409, 'Only pending meetings can be rescheduled')
+        else:
+            other = row['person_id'] if row['owner_id'] == user['id'] else row['owner_id']
+            other_row = c.execute("SELECT active, deleted FROM people WHERE id=?", (other,)).fetchone()
+            if not other_row or not other_row['active'] or other_row['deleted']:
+                error = (409, 'Participant account is inactive or deleted')
+            elif blocked_pair(c, user['id'], other):
+                error = (403, 'User is blocked')
+            else:
+                tried_tables: set[str] = set()
+                try:
+                    allocated_table = validate_meeting_slot(
+                        c, user['id'], other, data.starts_at, meeting_id, table_id=explicit_table, skip_tables=tried_tables
+                    )
+                except HTTPException as exc:
+                    error = (exc.status_code, str(exc.detail))
+                else:
+                    reason = 'Предложено другое время'
+                    closed_status = 'cancelled' if row['owner_id'] == user['id'] else 'declined'
+                    c.execute('UPDATE meetings SET status=?, reason=?, cancel_reason=? WHERE id=?',(closed_status,reason,reason,meeting_id))
+                    mid = secrets.token_hex(16)
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    while True:
+                        try:
+                            c.execute(
+                                'INSERT INTO meetings(id,owner_id,person_id,starts_at,location,title,status,message,table_id,created_at,cancel_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                (mid,user['id'],other,canonical_start,data.location,data.title,'pending',data.message,allocated_table,now_iso,''),
+                            )
+                            break
+                        except sqlite3.IntegrityError:
+                            if explicit_table:
+                                fail(409, 'Selected table is already booked for this time slot')
+                            tried_tables.add(allocated_table)
+                            allocated_table = validate_meeting_slot(
+                                c, user['id'], other, data.starts_at, meeting_id, table_id='', skip_tables=tried_tables
+                            )
+                    add_notification(c, other, 'meeting', f"{user['name']} предлагает другое время", data.title, 'meeting', mid, actor_id=user['id'])
+                    result = dict(c.execute('SELECT * FROM meetings WHERE id=?',(mid,)).fetchone())
+    # Raise after commit so reconcile_meeting_statuses expiry updates are NEVER rolled back!
+    if error is not None:
+        fail(*error)
+    return result
 
 
 def _cancel_meeting_clean(meeting_id: str, reason: str | None, user: dict):
@@ -4980,49 +5227,95 @@ def cancel_meeting_delete(meeting_id: str, reason: str | None = Query(default=No
 
 @app.patch('/api/v1/meetings/{meeting_id}')
 def patch_meeting(meeting_id: str,data: MeetingPatch,user=Depends(require_onboarded_user)):
+    error: tuple[int, str] | None = None
+    result = None
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         reconcile_meeting_statuses(c)
         row = c.execute('SELECT * FROM meetings WHERE id=? AND (owner_id=? OR person_id=?)',(meeting_id,user['id'],user['id'])).fetchone()
         if not row:
-            fail()
-        if row['status'] in ('cancelled','declined','expired','completed'):
-            fail(409,'Meeting is closed')
-        is_owner = user['id'] == row['owner_id']
-        desired = data.status
-        if row['status'] == 'pending':
-            if is_owner and desired != 'cancelled':
-                fail(403,'Only invitees accept or decline; only owners can withdraw')
-            if not is_owner and desired == 'cancelled':
-                fail(403,'Invitees can accept or decline; owners withdraw')
-        elif row['status'] == 'accepted':
-            if desired != 'cancelled':
-                fail(409,'Only cancellation is available for an accepted meeting')
-        reason = (data.reason or '').strip()
-        if desired in ('declined','cancelled'):
-            if row['status'] == 'accepted' and not reason:
-                fail(422,'Cancellation reason is required')
-        elif reason:
-            fail(422,'Reason is only allowed when declining or cancelling')
-        allocated_table = row['table_id'] or ''
-        if desired == 'accepted':
-            allocated_table = validate_meeting_slot(c,row['owner_id'],row['person_id'],datetime.fromisoformat(row['starts_at']),row['id'],table_id=allocated_table)
-        try:
-            final_reason = reason if desired in ('declined','cancelled') else ''
-            c.execute(
-                'UPDATE meetings SET status=?, reason=?, cancel_reason=?, table_id=? WHERE id=?',
-                (desired, final_reason, final_reason, allocated_table, meeting_id),
-            )
-        except sqlite3.IntegrityError:
-            fail(409, 'Selected table is already booked for this time slot')
-        other = row['person_id'] if row['owner_id'] == user['id'] else row['owner_id']
-        titles = {
-            'accepted': f"{user['name']} подтвердил(а) встречу",
-            'declined': f"{user['name']} отклонил(а) встречу",
-            'cancelled': f"{user['name']} отменил(а) встречу",
-        }
-        add_notification(c, other, 'meeting', titles.get(desired, 'Статус встречи изменён'), row['title'], 'meeting', meeting_id, actor_id=user['id'])
-        return dict(c.execute('SELECT * FROM meetings WHERE id=?',(meeting_id,)).fetchone())
+            error = (404, 'Not found')
+        elif row['status'] in ('cancelled','declined','expired','completed'):
+            error = (409, 'Meeting is closed')
+        else:
+            is_owner = user['id'] == row['owner_id']
+            desired = data.status
+            if row['status'] == 'pending':
+                if is_owner and desired != 'cancelled':
+                    error = (403, 'Only invitees accept or decline; only owners can withdraw')
+                elif not is_owner and desired == 'cancelled':
+                    error = (403, 'Invitees can accept or decline; owners withdraw')
+            elif row['status'] == 'accepted':
+                if desired != 'cancelled':
+                    error = (409, 'Only cancellation is available for an accepted meeting')
+            reason = (data.reason or '').strip()
+            if error is None:
+                if desired in ('declined','cancelled'):
+                    if row['status'] == 'accepted' and not reason:
+                        error = (422, 'Cancellation reason is required')
+                elif reason:
+                    error = (422, 'Reason is only allowed when declining or cancelling')
+            if error is None:
+                other = row['person_id'] if row['owner_id'] == user['id'] else row['owner_id']
+                canonical_start = row['starts_at']
+                allocated_table = (row['table_id'] or '').strip()
+                if desired == 'accepted':
+                    if blocked_pair(c, row['owner_id'], row['person_id']):
+                        error = (403, 'User is blocked')
+                    else:
+                        other_row = c.execute('SELECT active, deleted FROM people WHERE id=?', (other,)).fetchone()
+                        if not other_row or not other_row['active'] or other_row['deleted']:
+                            error = (409, 'Participant account is inactive or deleted')
+                        else:
+                            start_dt = datetime.fromisoformat(row['starts_at'])
+                            canonical_start = _canonical_meeting_start(start_dt)
+                            # If the pre-allocated table was deactivated or taken, seamlessly reallocate a free active table (or return clean 409).
+                            candidate_table = allocated_table
+                            if candidate_table:
+                                tbl_row = c.execute('SELECT is_active FROM meeting_tables WHERE table_id=?', (candidate_table,)).fetchone()
+                                booked = _booked_tables_for_slot(c, start_dt, exclude_id=row['id'])
+                                if not tbl_row or not tbl_row['is_active'] or candidate_table in booked:
+                                    candidate_table = ''
+                            tried_tables: set[str] = set()
+                            while True:
+                                try:
+                                    allocated_table = validate_meeting_slot(
+                                        c, row['owner_id'], row['person_id'], start_dt, row['id'],
+                                        table_id=candidate_table, skip_tables=tried_tables,
+                                    )
+                                except HTTPException as exc:
+                                    error = (exc.status_code, str(exc.detail))
+                                    break
+                                try:
+                                    c.execute(
+                                        'UPDATE meetings SET status=?, reason=?, cancel_reason=?, table_id=?, starts_at=? WHERE id=?',
+                                        (desired, '', '', allocated_table, canonical_start, meeting_id),
+                                    )
+                                    break
+                                except sqlite3.IntegrityError:
+                                    tried_tables.add(allocated_table)
+                                    candidate_table = ''
+                                    if len(tried_tables) >= 64:
+                                        error = (409, 'No free meeting tables available for this time slot')
+                                        break
+                else:
+                    final_reason = reason if desired in ('declined','cancelled') else ''
+                    c.execute(
+                        'UPDATE meetings SET status=?, reason=?, cancel_reason=?, table_id=? WHERE id=?',
+                        (desired, final_reason, final_reason, allocated_table, meeting_id),
+                    )
+                if error is None:
+                    titles = {
+                        'accepted': f"{user['name']} подтвердил(а) встречу",
+                        'declined': f"{user['name']} отклонил(а) встречу",
+                        'cancelled': f"{user['name']} отменил(а) встречу",
+                    }
+                    add_notification(c, other, 'meeting', titles.get(desired, 'Статус встречи изменён'), row['title'], 'meeting', meeting_id, actor_id=user['id'])
+                    result = dict(c.execute('SELECT * FROM meetings WHERE id=?',(meeting_id,)).fetchone())
+    # Raise after commit so reconcile_meeting_statuses expiry updates are NEVER rolled back!
+    if error is not None:
+        fail(*error)
+    return result
 
 
 class Favorite(Model):
@@ -5037,19 +5330,43 @@ class Favorites(Model):
 @app.get('/api/v1/favorites')
 def favorites(user=Depends(current)):
     with db() as c:
-        return {'items':[dict(r) for r in c.execute('SELECT kind,item_id FROM favorites WHERE person_id=? ORDER BY kind,item_id',(user['id'],))]}
+        rows = c.execute('SELECT kind,item_id FROM favorites WHERE person_id=? ORDER BY kind,item_id',(user['id'],)).fetchall()
+        items = []
+        for r in rows:
+            if r['kind'] == 'people':
+                pid = r['item_id']
+                if pid in ('admin', VIEWER_ID) or pid == user['id']:
+                    continue
+                if blocked_pair(c, user['id'], pid):
+                    continue
+                p_row = c.execute('SELECT active, deleted FROM people WHERE id=?', (pid,)).fetchone()
+                if p_row and (not p_row['active'] or p_row['deleted']):
+                    continue
+            items.append({'kind': r['kind'], 'item_id': r['item_id']})
+        return {'items': items}
 
 
 @app.put('/api/v1/favorites')
 def set_favorites(data: Favorites,user=Depends(current)):
+    published_labels = ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')
     with db() as c:
+        c.execute('BEGIN IMMEDIATE')
         for item in data.items:
             if item.kind=='people':
-                exists = c.execute('SELECT 1 FROM people WHERE id=? AND active=1',(item.item_id,)).fetchone() or c.execute("SELECT 1 FROM content WHERE kind='speakers' AND id=?",(item.item_id,)).fetchone()
+                if item.item_id == user['id'] or item.item_id in ('admin', VIEWER_ID):
+                    fail(422, 'Invalid favorite person')
+                person_row = c.execute("SELECT role FROM people WHERE id=? AND active=1 AND deleted=0 AND role!='viewer'", (item.item_id,)).fetchone()
+                if person_row:
+                    if blocked_pair(c, user['id'], item.item_id):
+                        fail(403, 'User is blocked')
+                else:
+                    spk_row = c.execute("SELECT data FROM content WHERE kind='speakers' AND id=?", (item.item_id,)).fetchone()
+                    if not spk_row or json.loads(spk_row['data']).get('label') not in published_labels:
+                        fail(422, 'Unknown favorite item')
             else:
-                exists = c.execute('SELECT 1 FROM content WHERE kind=? AND id=?',(item.kind,item.item_id)).fetchone()
-            if not exists:
-                fail(422,'Unknown favorite item')
+                row = c.execute('SELECT data FROM content WHERE kind=? AND id=?', (item.kind, item.item_id)).fetchone()
+                if not row or json.loads(row['data']).get('label') not in published_labels:
+                    fail(422, 'Unknown favorite item')
         c.execute('DELETE FROM favorites WHERE person_id=?',(user['id'],))
         c.executemany('INSERT OR IGNORE INTO favorites VALUES(?,?,?)',[(user['id'],i.kind,i.item_id) for i in data.items])
     return favorites(user)
@@ -5103,18 +5420,22 @@ class Rating(Model):
 
 @app.put('/api/v1/sessions/{session_id}/rating')
 def rating(session_id: str,data: Rating,user=Depends(current)):
+    now_iso = datetime.now().astimezone().isoformat()
     with db() as c:
+        c.execute('BEGIN IMMEDIATE')
         require_session(c,session_id)
-        c.execute('INSERT INTO ratings(person_id,session_id,value,updated_at) VALUES(?,?,?,?) ON CONFLICT(person_id,session_id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',(user['id'],session_id,data.value,datetime.now().astimezone().isoformat()))
-    return {'session_id':session_id,'value':data.value}
-
-
-@app.get('/api/v1/sessions/{session_id}/rating')
-def own_rating(session_id: str,user=Depends(current)):
-    with db() as c:
-        require_session(c,session_id)
-        row = c.execute('SELECT session_id,value,updated_at FROM ratings WHERE session_id=? AND person_id=?',(session_id,user['id'])).fetchone()
-        return dict(row) if row else {'session_id':session_id,'value':None,'updated_at':None}
+        c.execute(
+            'INSERT INTO ratings(person_id,session_id,value,updated_at) VALUES(?,?,?,?) '
+            'ON CONFLICT(person_id,session_id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',
+            (user['id'],session_id,data.value,now_iso),
+        )
+        if _table_exists(c, 'session_ratings'):
+            c.execute(
+                "INSERT INTO session_ratings(session_id,person_id,stars,comment,created_at,updated_at) VALUES(?,?,?,'',?,?) "
+                'ON CONFLICT(session_id,person_id) DO UPDATE SET stars=excluded.stars, updated_at=excluded.updated_at',
+                (session_id, user['id'], data.value, now_iso, now_iso),
+            )
+    return {'session_id':session_id,'value':data.value,'user_rating':data.value,'stars':data.value}
 
 
 @app.get('/admin',include_in_schema=False)
@@ -5167,6 +5488,7 @@ class Participant(Model):
     bio: str = Field(default='',max_length=4000)
     role: Literal['attendee','organizer'] = 'attendee'
     avatar_url: str = Field(default='', max_length=128)
+    publish_in_directory: bool | None = None
 
     _avatar = field_validator('avatar_url')(controlled_avatar)
 
@@ -5191,6 +5513,30 @@ class ParticipantPatch(ProfilePatch):
 
     active: bool | None = None
     role: Literal['attendee','organizer'] | None = None
+    publish_in_directory: bool | None = None
+
+
+def _admin_participant_directory_flags(row) -> dict:
+    keys = set(row.keys())
+    email_verified = bool(row['email_verified']) if 'email_verified' in keys else False
+    profile_completed = bool(row['profile_completed']) if 'profile_completed' in keys else False
+    active = bool(row['active']) if 'active' in keys else True
+    deleted = bool(row['deleted']) if 'deleted' in keys else False
+    role = row['role'] if 'role' in keys else ''
+    in_directory = bool(
+        active
+        and not deleted
+        and (
+            not onboarding_gate_enabled()
+            or (email_verified and profile_completed)
+            or role == 'organizer'
+        )
+    )
+    return {
+        'email_verified': email_verified,
+        'profile_completed': profile_completed,
+        'in_directory': in_directory,
+    }
 
 
 def new_code(c):
@@ -5216,13 +5562,14 @@ def admin_revision(user=Depends(admin)):
 def participants(user=Depends(admin)):
     with db() as c:
         c.execute('BEGIN')
-        return admin_response(c, [{**profile(r),'active':bool(r['active']),'last_name':r['last_name'],'recovery_email':r['recovery_email'],'first_name':r['first_name'],'patronymic':r['patronymic'],'code_available':bool(r['access_code_cipher']),'mail_status': dict(mail_row) if (mail_row := c.execute('SELECT id,status,updated_at,last_error FROM mail_outbox WHERE person_id=? ORDER BY created_at DESC LIMIT 1',(r['id'],)).fetchone()) else None} for r in c.execute("SELECT * FROM people WHERE deleted=0 AND id NOT IN ('admin','admin_viewer') ORDER BY name")])
+        return admin_response(c, [{**profile(r), **_admin_participant_directory_flags(r), 'active':bool(r['active']),'last_name':r['last_name'],'recovery_email':r['recovery_email'],'first_name':r['first_name'],'patronymic':r['patronymic'],'code_available':bool(r['access_code_cipher']),'mail_status': dict(mail_row) if (mail_row := c.execute('SELECT id,status,updated_at,last_error FROM mail_outbox WHERE person_id=? ORDER BY created_at DESC LIMIT 1',(r['id'],)).fetchone()) else None} for r in c.execute("SELECT * FROM people WHERE deleted=0 AND id NOT IN ('admin','admin_viewer') ORDER BY name")])
 
 
 @app.post('/admin/api/participants',status_code=201)
 def create_participant(data: Participant, request: Request, user=Depends(admin)):
     if data.role=='organizer' and user['role']!='admin':
         fail(403,'Only admin can grant organizer access')
+    created_pid = None
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         registration_key = str(data.registration_key) if data.registration_key else None
@@ -5235,11 +5582,17 @@ def create_participant(data: Participant, request: Request, user=Depends(admin))
                 if existing['registration_fingerprint'] != fingerprint:
                     fail(409,'Эта регистрация уже сохранена с другими данными. Обновите список участников.')
                 latest = c.execute('SELECT id FROM mail_outbox WHERE person_id=? ORDER BY created_at DESC LIMIT 1',(existing['id'],)).fetchone()
-                return {'profile':profile(existing),'code':mail.unseal(existing['access_code_cipher']),'mail_id':latest['id'] if latest else None}
+                return {'profile':profile(existing),'code':mail.unseal(existing['access_code_cipher']),'mail_id':latest['id'] if latest else None,**_admin_participant_directory_flags(existing)}
         email = ensure_unique_email(c, data.recovery_email)
         pid,code = secrets.token_hex(16),new_code(c)
         c.execute('INSERT INTO people(id,name,role,bio,company,position,avatar_url,code_hash,code_key,last_name,recovery_email) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(pid,data.name,data.role,data.bio,data.company,data.position,data.avatar_url,password_hash(code),credential_key(code),data.last_name,email))
         c.execute('UPDATE people SET first_name=?,patronymic=?,access_code_cipher=?,registration_key=?,registration_fingerprint=? WHERE id=?',(data.first_name,data.patronymic,mail.seal(code),registration_key,fingerprint,pid))
+        if data.publish_in_directory is True:
+            c.execute(
+                "UPDATE people SET email_verified=1, profile_completed=1, "
+                "consent_accepted_at=COALESCE(NULLIF(consent_accepted_at,''), ?) WHERE id=?",
+                (_iso_now_utc(), pid),
+            )
         person = c.execute('SELECT * FROM people WHERE id=?',(pid,)).fetchone()
         mail_id = None
         if data.send_email:
@@ -5249,9 +5602,13 @@ def create_participant(data: Participant, request: Request, user=Depends(admin))
                 fail(422,str(error))
         log_admin_audit(
             c, user['id'], user['role'], 'participant.create', 'participant', pid,
-            request=request, details={'role': data.role, 'send_email': data.send_email},
+            request=request, details={'role': data.role, 'send_email': data.send_email, 'publish_in_directory': bool(data.publish_in_directory)},
         )
-        return {'profile':profile(person),'code':code,'mail_id':mail_id}
+        result = {'profile':profile(person),'code':code,'mail_id':mail_id,**_admin_participant_directory_flags(person)}
+        created_pid = pid
+    if created_pid:
+        publish_all('content_updated', {'kind': 'participants', 'id': created_pid, 'action': 'create'})
+    return result
 
 
 
@@ -5272,6 +5629,7 @@ def patch_participant(pid: str, data: ParticipantPatch, request: Request, user=D
         c.execute('BEGIN IMMEDIATE')
         manageable(c,pid,user)
         changes = data.model_dump(exclude_none=True)
+        publish_flag = changes.pop('publish_in_directory', None)
         if 'recovery_email' in changes:
             changes['recovery_email'] = ensure_unique_email(c, changes['recovery_email'], pid)
         if any(k in data.model_fields_set for k in ('last_name', 'recovery_email', 'active')):
@@ -5279,14 +5637,27 @@ def patch_participant(pid: str, data: ParticipantPatch, request: Request, user=D
             c.execute('DELETE FROM auth_challenges WHERE person_id=?', (pid,))
         for key,value in changes.items():
             c.execute(f'UPDATE people SET {key}=? WHERE id=?',(value,pid))
+        if publish_flag is True:
+            c.execute(
+                "UPDATE people SET email_verified=1, profile_completed=1, "
+                "consent_accepted_at=COALESCE(NULLIF(consent_accepted_at,''), ?) WHERE id=?",
+                (_iso_now_utc(), pid),
+            )
+        elif publish_flag is False:
+            c.execute('UPDATE people SET profile_completed=0 WHERE id=?', (pid,))
+        if changes.get('active') is False:
+            _cancel_meetings_for_person(c, pid, 'account_deactivated')
         c.execute('DELETE FROM tokens WHERE person_id=?',(pid,))
+        audit_fields = sorted(list(changes.keys()) + (['publish_in_directory'] if publish_flag is not None else []))
         action_name = 'participant.deactivate' if changes.get('active') is False else 'participant.update'
         log_admin_audit(
             c, user['id'], user['role'], action_name, 'participant', pid,
-            request=request, details={'fields': sorted(changes.keys()), 'active': changes.get('active')},
+            request=request, details={'fields': audit_fields, 'active': changes.get('active')},
         )
-        result = profile(c.execute('SELECT * FROM people WHERE id=?',(pid,)).fetchone())
+        updated_row = c.execute('SELECT * FROM people WHERE id=?',(pid,)).fetchone()
+        result = {**profile(updated_row), **_admin_participant_directory_flags(updated_row)}
     sse_evict_user_sessions(pid)
+    publish_all('content_updated', {'kind': 'participants', 'id': pid, 'action': 'update'})
     return result
 
 
@@ -5301,6 +5672,7 @@ def delete_participant(pid: str, request: Request, user=Depends(admin)):
         log_admin_audit(c, user['id'], user['role'], 'participant.delete', 'participant', pid, request=request)
     _cleanup_orphan_avatar(old_avatar)
     sse_evict_user_sessions(pid)
+    publish_all('content_updated', {'kind': 'participants', 'id': pid, 'action': 'delete'})
     return {'ok':True}
 
 
@@ -5411,7 +5783,11 @@ def rating_inbox(session_id: str | None=Query(None,max_length=100),limit: int=Qu
 def delete_rating(session_id: str, person_id: str, request: Request, user=Depends(admin)):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        if not c.execute('DELETE FROM ratings WHERE session_id=? AND person_id=?',(session_id,person_id)).rowcount:
+        deleted_legacy = c.execute('DELETE FROM ratings WHERE session_id=? AND person_id=?',(session_id,person_id)).rowcount
+        deleted_modern = 0
+        if _table_exists(c, 'session_ratings'):
+            deleted_modern = c.execute('DELETE FROM session_ratings WHERE session_id=? AND person_id=?', (session_id, person_id)).rowcount
+        if not (deleted_legacy or deleted_modern):
             fail()
         log_admin_audit(c, user['id'], user['role'], 'rating.delete', 'rating', f'{session_id}:{person_id}', request=request)
     return {'ok':True}
@@ -5548,20 +5924,27 @@ def admin_content(kind: str,user=Depends(admin)):
 @app.post('/admin/api/{kind}',status_code=201)
 def add_content(kind: str, data: Entry, request: Request, user=Depends(admin)):
     kind_check(kind)
-    item = {'id':secrets.token_hex(16),**data.model_dump()}
+    now_iso = _iso_now_utc()
+    item = {'id': secrets.token_hex(16), **data.model_dump(), 'created_at': now_iso, 'published_at': ''}
+    if item.get('label') == 'PUBLISHED':
+        item['published_at'] = now_iso
+        if not (item.get('date') or '').strip():
+            item['date'] = datetime.now(MSK).strftime('%Y-%m-%d')
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        c.execute('INSERT INTO content VALUES(?,?,?)',(kind,item['id'],json.dumps(item)))
+        c.execute('INSERT INTO content VALUES(?,?,?)',(kind,item['id'],json.dumps(item, ensure_ascii=False)))
         log_admin_audit(
             c, user['id'], user['role'], f'content.{kind}.create', kind, item['id'],
             request=request, details={'label': item['label'], 'title': item['title'][:80]},
         )
+    publish_all('content_updated', {'kind': kind, 'id': item['id'], 'action': 'create'})
     return item
 
 
 @app.put('/admin/api/{kind}/{item_id}')
 def edit_content(kind: str, item_id: str, data: Entry, request: Request, user=Depends(admin)):
     kind_check(kind)
+    now_iso = _iso_now_utc()
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         row = c.execute('SELECT data FROM content WHERE kind=? AND id=?',(kind,item_id)).fetchone()
@@ -5570,13 +5953,27 @@ def edit_content(kind: str, item_id: str, data: Entry, request: Request, user=De
         old = json.loads(row['data'])
         if old.get('label')=='ARCHIVE2026':
             fail(409,'Archival source records are immutable; create a new draft instead')
-        item = {'id':item_id,**data.model_dump()}
-        c.execute('UPDATE content SET data=? WHERE kind=? AND id=?',(json.dumps(item),kind,item_id))
-        action = f'content.{kind}.publish' if item.get('label') == 'PUBLISHED' and old.get('label') != 'PUBLISHED' else f'content.{kind}.update'
+        item = {
+            'id': item_id,
+            **data.model_dump(),
+            'created_at': old.get('created_at') or now_iso,
+            'published_at': old.get('published_at') or '',
+        }
+        if item.get('label') == 'PUBLISHED':
+            if old.get('label') != 'PUBLISHED' or not old.get('published_at'):
+                item['published_at'] = now_iso
+            if not (item.get('date') or '').strip():
+                item['date'] = (old.get('date') or '').strip() or datetime.now(MSK).strftime('%Y-%m-%d')
+        elif item.get('label') == 'DRAFT':
+            item['published_at'] = ''
+        c.execute('UPDATE content SET data=? WHERE kind=? AND id=?',(json.dumps(item, ensure_ascii=False),kind,item_id))
+        is_publish = item.get('label') == 'PUBLISHED' and old.get('label') != 'PUBLISHED'
+        action = f'content.{kind}.publish' if is_publish else f'content.{kind}.update'
         log_admin_audit(
             c, user['id'], user['role'], action, kind, item_id,
             request=request, details={'label': item['label'], 'title': item['title'][:80]},
         )
+    publish_all('content_updated', {'kind': kind, 'id': item_id, 'action': 'publish' if is_publish else 'update'})
     return item
 
 
@@ -5589,6 +5986,7 @@ def delete_content(kind: str, item_id: str, request: Request, user=Depends(admin
             fail()
         c.execute('DELETE FROM favorites WHERE kind=? AND item_id=?',(kind,item_id))
         log_admin_audit(c, user['id'], user['role'], f'content.{kind}.delete', kind, item_id, request=request)
+    publish_all('content_updated', {'kind': kind, 'id': item_id, 'action': 'delete'})
     return {'ok':True}
 
 

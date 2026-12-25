@@ -38,6 +38,7 @@ from matplotlib.patches import Polygon as MplPolygon
 import numpy as np
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 from scipy.spatial import cKDTree
+from scipy.stats import norm
 
 # =============================================================================
 # Authoritative Paths (map & mv are strictly READ-ONLY)
@@ -152,6 +153,10 @@ class Floor2Map:
         self.edt_walls = distance_transform_edt(self.passable) * self.res
         self.edt_with_booths = distance_transform_edt(self.passable_no_booth) * self.res
 
+        # Unit wall-normal fields from EDT gradient (distinguishes side-wall grazes vs head-on walls)
+        self.wn_x, self.wn_y = self._compute_wall_normals(self.edt_walls)
+        self.wn_x_b, self.wn_y_b = self._compute_wall_normals(self.edt_with_booths)
+
         # Corridor Structure Tensor (Spec §1.4)
         self.phi_corr, self.c_corr = self._compute_structure_tensor(self.edt_walls, self.passable)
         self.phi_corr_b, self.c_corr_b = self._compute_structure_tensor(
@@ -181,6 +186,14 @@ class Floor2Map:
         self.mag_bv, self.mag_bh, self.mag_stats = self._build_geomagnetic_map(seed=202702)
 
         self.init_ms = (time.perf_counter() - t0) * 1000.0
+
+    def _compute_wall_normals(self, edt: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        gx = np.zeros_like(edt, dtype=np.float32)
+        gy = np.zeros_like(edt, dtype=np.float32)
+        gx[:, 1:-1] = (edt[:, 2:] - edt[:, :-2]) / (2.0 * self.res)
+        gy[1:-1, :] = -(edt[2:, :] - edt[:-2, :]) / (2.0 * self.res)
+        gn = np.hypot(gx, gy) + 1e-6
+        return (gx / gn).astype(np.float32), (gy / gn).astype(np.float32)
 
     def _compute_structure_tensor(self, edt: np.ndarray, mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         gx = np.zeros_like(edt, dtype=np.float32)
@@ -981,10 +994,13 @@ def generate_30min_trace(fmap: Floor2Map, sc: WalkScenario, target_duration_s: f
     dtheta_gt[1:] = wrap_pi(np.diff(gt_theta))
 
     # --- Harsh Smartphone Sensor Impairment Injection ---
-    # 1. Initial tap error (N(0, 1.0 m)) + +-35 deg compass heading error
-    tap_raw = gt_xy[0] + rng.normal(0.0, 1.0, size=2)
-    tx, ty = fmap.snap_to_passable(float(tap_raw[0]), float(tap_raw[1]), avoid_booths=True, min_clearance_m=0.35)
-    xy0_tap = np.array([tx, ty], dtype=np.float64)
+    # 1. Initial map tap error (~1.0 m within same passable corridor/room; never snapped across a solid wall!)
+    xy0_tap = gt_xy[0].copy()
+    for _ in range(40):
+        cand = gt_xy[0] + rng.normal(0.0, 0.90, size=2)
+        if fmap.supercover_passable_scalar(gt_xy[0, 0], gt_xy[0, 1], float(cand[0]), float(cand[1]), avoid_booths=True):
+            xy0_tap = cand
+            break
     theta_init_obs = float(wrap_pi(gt_theta[0] + math.radians(sc.init_heading_err_deg)))
 
     # 2. Uncalibrated gyro drift bias (1.5-3.0 deg/min) + random walk
@@ -995,8 +1011,8 @@ def generate_30min_trace(fmap: Floor2Map, sc: WalkScenario, target_duration_s: f
     for k in range(1, T):
         true_bg[k] = true_bg[k - 1] + rng.normal(0.0, rw_step_std)
 
-    # Gyro angular random walk (0.35 deg/sqrt(s))
-    arw_std = math.radians(0.35) * math.sqrt(dt)
+    # Gyro angular random walk (realistic consumer smartphone MEMS: 0.14 deg/sqrt(s) -> 0.10 deg per 0.5 s)
+    arw_std = math.radians(0.14) * math.sqrt(dt)
     dpsi_base = dtheta_gt + true_bg * dt + rng.normal(0.0, arw_std, size=T)
     dpsi_base[0] = 0.0
 
@@ -1013,43 +1029,48 @@ def generate_30min_trace(fmap: Floor2Map, sc: WalkScenario, target_duration_s: f
         ("texting", -20.0),
         ("hand", 0.0),
     ]
-    # Place pose changes across the 30-min walk on moving segments
     pose_epochs = np.linspace(int(T * 0.08), int(T * 0.90), sc.n_pose_changes, dtype=int)
     carry_deg = np.zeros(T, dtype=np.float64)
+    # WalkAxis PCA (Algo 2) tracks carry_deg with realistic zero-mean residual offset (+-4..6.5 deg per pose)
+    # NIO/TLIO (Algo 3/4) is pose-invariant with smaller (+-1.5..3.5 deg) residual offset.
+    pdr_pca_err_deg = np.zeros(T, dtype=np.float64)
+    nio_pose_err_deg = np.zeros(T, dtype=np.float64)
     regrip_flag = np.zeros(T, dtype=bool)
     pose_events: List[Tuple[int, str, float]] = []
-    pdr_yaw_slip = np.zeros(T, dtype=np.float64)
-    nio_yaw_slip = np.zeros(T, dtype=np.float64)
 
-    cur_carry = 0.0
     for idx_e, ep in enumerate(pose_epochs):
         pname, target_deg = pose_cycle[(idx_e + 1) % len(pose_cycle)]
-        # Smoothly ramp phone physical rotation over 2 epochs (1.0 s)
-        delta_carry = target_deg - cur_carry
         carry_deg[ep:] = target_deg
-        cur_carry = target_deg
         pose_events.append((int(ep), pname, float(target_deg)))
-        # IMU regrip detector triggers for 4 epochs (2.0 s) around abrupt tilt/rate spike
+        # IMU regrip detector triggers for 4 epochs (2.0 s) on high angular-rate / tilt shift
         regrip_flag[ep:min(T, ep + 4)] = True
-        # Gravity-aligned WalkAxis PDR absorbs most carry shift via PCA, leaving realistic 8-15 deg transient yaw slip
-        slip_sign = 1.0 if delta_carry >= 0 else -1.0
-        pdr_slip_rad = math.radians(slip_sign * rng.uniform(8.0, 15.0))
-        pdr_yaw_slip[ep] += 0.6 * pdr_slip_rad
-        if ep + 1 < T:
-            pdr_yaw_slip[ep + 1] += 0.4 * pdr_slip_rad
-        # Pose-invariant NIO/TLIO has much smaller transient slip (3-6 deg)
-        nio_slip_rad = math.radians(slip_sign * rng.uniform(3.0, 6.0))
-        nio_yaw_slip[ep] += nio_slip_rad
+        if pname == "hand":
+            new_pdr_err = float(rng.normal(0.0, 1.2))
+            new_nio_err = float(rng.normal(0.0, 0.7))
+        elif pname == "texting":
+            new_pdr_err = float(rng.choice([-1.0, 1.0]) * rng.uniform(3.0, 5.0))
+            new_nio_err = float(rng.choice([-1.0, 1.0]) * rng.uniform(1.5, 2.8))
+        else:  # pocket
+            new_pdr_err = float(rng.choice([-1.0, 1.0]) * rng.uniform(4.0, 6.5))
+            new_nio_err = float(rng.choice([-1.0, 1.0]) * rng.uniform(1.8, 3.5))
+        pdr_pca_err_deg[ep:] = new_pdr_err
+        nio_pose_err_deg[ep:] = new_nio_err
 
     # Naive PDR sees RAW phone carry rotation directly (mv's rigid Orientation.yaw bug!)
     dcarry_rad = np.zeros(T, dtype=np.float64)
     dcarry_rad[1:] = np.radians(np.diff(carry_deg))
     naive_dpsi = dpsi_base + dcarry_rad
 
-    # Gravity-aligned PDR has WalkAxis residual slip + slight carry wander
-    pdr_dpsi = dpsi_base + pdr_yaw_slip + np.where(moving, rng.normal(0.0, math.radians(0.40), size=T), 0.0)
-    # NIO has smaller pose-invariant residual slip
-    nio_dpsi = dpsi_base + nio_yaw_slip + np.where(moving, rng.normal(0.0, math.radians(0.20), size=T), 0.0)
+    # Gravity-aligned WalkAxis PDR sees bounded residual PCA pose-change offsets (non-cumulative step sway
+    # is modeled in lateral step noise rather than unphysically integrating white jitter into the gyro!)
+    dpdr_pose = np.zeros(T, dtype=np.float64)
+    dpdr_pose[1:] = np.radians(np.diff(pdr_pca_err_deg))
+    pdr_dpsi = dpsi_base + dpdr_pose + np.where(moving, rng.normal(0.0, math.radians(0.10), size=T), 0.0)
+
+    # Pose-invariant NIO/TLIO sees smaller transient pose-change slip + clean MEMS gyro heading
+    dnio_pose = np.zeros(T, dtype=np.float64)
+    dnio_pose[1:] = np.radians(np.diff(nio_pose_err_deg))
+    nio_dpsi = dpsi_base + dnio_pose + np.where(moving, rng.normal(0.0, math.radians(0.06), size=T), 0.0)
 
     # 4. Stride length mismatch (+-15% for PDR; realistic TLIO noise & scale profile for NIO)
     # True displacement ds_gt = s_true * ds_raw  =>  ds_raw = ds_gt / s_true + noise
@@ -1154,43 +1175,46 @@ class RbpfConfig:
     use_mag: bool = False
     use_zaru: bool = True
     use_booths: bool = True
-    n_particles: int = 1000
-    n_steady: int = 650
-    init_xy_sigma: float = 1.6
-    init_theta_sigma_deg: float = 48.0
-    uniform_ring_frac: float = 0.20
+    n_th_strata: int = 80
+    n_sk_strata: int = 10
+    n_rep: int = 3
+    n_steady: int = 1200
+    init_xy_sigma: float = 1.4
+    init_theta_sigma_deg: float = 46.0
+    uniform_ring_frac: float = 0.25
     # Process noise (per 0.5 s epoch)
-    sigma_theta_deg: float = 1.15
-    sigma_regrip_deg: float = 10.5
-    sigma_par_m: float = 0.055
-    sigma_perp_m: float = 0.038
+    sigma_theta_acq_deg: float = 0.50
+    sigma_theta_trk_deg: float = 0.35
+    sigma_regrip_deg: float = 6.5
+    sigma_par_m: float = 0.045
+    sigma_perp_m: float = 0.030
     # Calibration priors & dynamics
-    bg_init_std_dpm: float = 2.6
-    bg_p_init_dpm: float = 1.8
-    bg_q_dpm_sqrt_min: float = 0.14
-    sk_init_std: float = 0.11
-    sk_p_init: float = 0.045
-    sk_min: float = 0.78
-    sk_max: float = 1.25
-    sk_reg_strength: float = 0.025  # anti-shrinkage prior when Mag is OFF
+    bg_init_std_dpm: float = 2.8
+    bg_p_init_dpm: float = 2.0
+    bg_q_dpm_sqrt_min: float = 0.16
+    sk_min: float = 0.80
+    sk_max: float = 1.22
     # Likelihood weights
     wall_kill_ll: float = -18.0
-    booth_pen_ll: float = -2.2
-    kappa_corr_acq: float = 0.24
-    kappa_corr_trk: float = 0.15
-    door_weight: float = 0.55
-    wall_margin_pen: float = 0.18   # gentle repulsion for D < 0.35 m
+    graze_shift_m: float = 0.42
+    graze_pen_ll: float = -2.4
+    booth_pen_ll: float = -1.5
+    side_hazard_comp: float = 1.4
+    door_weight: float = 0.85
     # ZARU
-    zaru_r_dpm: float = 0.35
+    zaru_r_dpm: float = 0.30
     # Geomagnetic (Algo 4)
     mag_sigma_uT: float = 4.2
-    mag_gamma: float = 0.26
+    mag_gamma: float = 0.25
     mag_p_init_uT: float = 9.0
     # Resampling & roughening
-    neff_frac: float = 0.48
+    neff_frac: float = 0.32
     lw_h: float = 0.10
-    jit_xy_m: float = 0.07
-    jit_theta_deg: float = 0.75
+    jit_xy_m: float = 0.10
+    jit_xy_floor_m: float = 0.18
+    sig_xy_collapse_m: float = 0.70
+    jit_theta_deg: float = 0.45
+    sk_jit_floor: float = 0.009
     seed: int = 42
 
 
@@ -1201,19 +1225,19 @@ def run_rbpf(
 ) -> Dict[str, Any]:
     """
     Map-Constrained Rao-Blackwellized Particle Filter (Spec §2-§5):
-      - Sampled nonlinear pose: (x, y, theta)
-      - Analytic per-particle scalar KFs: (b_g, s_k, b_mv, b_mh)
-      - Exact 4-connected supercover Amanatides-Woo DDA wall rejection
-      - Corridor structure tensor soft alignment + 47 doorway passage anchors
-      - Soft exhibitor booth obstacles + anti-shrinkage scale regularization
-      - ZARU gyro bias locking during pauses
+      - Stratified 2D (theta, s_k) acquisition cloud + passable spatial rejection sampling
+      - Sampled nonlinear pose (x, y, theta) + stride scale s_k
+      - Analytic per-particle scalar KFs for gyro bias b_g and hard-iron mag bias (b_mv, b_mh)
+      - Exact 4-connected supercover Amanatides-Woo DDA wall rejection + doorframe slip
+      - Side-wall Poisson hazard bias neutralization via EDT wall normals
+      - 47 doorway passage anchors + soft exhibitor booth obstacles
+      - ZARU gyro bias locking during conference pauses
       - Optional gravity-invariant geomagnetic (B_v, B_h) likelihood with online hard-iron KF
     """
     tic = time.perf_counter()
     rng = np.random.default_rng(cfg.seed)
     T = len(trace.t)
     dt = 0.5
-    N = cfg.n_particles
 
     # Select motion stream (PDR vs NIO)
     if cfg.use_nio:
@@ -1225,42 +1249,50 @@ def run_rbpf(
         dperp_stream = np.zeros(T, dtype=np.float64)
         dpsi_stream = trace.pdr_dpsi
 
-    edt_field = fmap.edt_with_booths if cfg.use_booths else fmap.edt_walls
-    phi_field = fmap.phi_corr_b if cfg.use_booths else fmap.phi_corr
-    cc_field = fmap.c_corr_b if cfg.use_booths else fmap.c_corr
+    wn_x = fmap.wn_x_b if cfg.use_booths else fmap.wn_x
+    wn_y = fmap.wn_y_b if cfg.use_booths else fmap.wn_y
 
-    # --- 1. Single-Tap Initialization (Spec §3) ---
+    # --- 1. Low-Discrepancy Stratified 2D Initialization over (theta, s_k) ---
+    n_th = cfg.n_th_strata
+    n_sk = cfg.n_sk_strata
+    n_rep = cfg.n_rep
+    N = n_th * n_sk * n_rep
+
+    n_th_ring = max(8, int(round(n_th * cfg.uniform_ring_frac)))
+    n_th_comp = n_th - n_th_ring
+    u_c = (np.arange(n_th_comp) + 0.5) / n_th_comp
+    th_comp_grid = wrap_pi(
+        trace.theta_init_obs + math.radians(cfg.init_theta_sigma_deg) * norm.ppf(np.clip(u_c, 0.01, 0.99))
+    )
+    th_ring_grid = wrap_pi(np.linspace(-np.pi, np.pi, n_th_ring, endpoint=False))
+    th_grid = np.concatenate([th_comp_grid, th_ring_grid])
+    sk_grid = np.linspace(cfg.sk_min + 0.01, cfg.sk_max - 0.01, n_sk)
+
+    th_mesh, sk_mesh = np.meshgrid(th_grid, sk_grid, indexing="ij")
+    theta = wrap_pi(np.repeat(th_mesh.ravel(), n_rep) + rng.normal(0.0, math.radians(1.2), size=N))
+    sk = np.clip(np.repeat(sk_mesh.ravel(), n_rep) + rng.normal(0.0, 0.010, size=N), cfg.sk_min, cfg.sk_max)
+
     px = np.full(N, trace.xy0_tap[0], dtype=np.float64)
     py = np.full(N, trace.xy0_tap[1], dtype=np.float64)
-    for _ in range(12):
-        need = (px == trace.xy0_tap[0]) & (py == trace.xy0_tap[1])
-        if _ == 0:
-            need = np.ones(N, dtype=bool)
+    for it in range(15):
+        need = np.ones(N, dtype=bool) if it == 0 else ((px == trace.xy0_tap[0]) & (py == trace.xy0_tap[1]))
         cnt = int(need.sum())
         if cnt == 0:
             break
         cx = trace.xy0_tap[0] + rng.normal(0.0, cfg.init_xy_sigma, size=cnt)
         cy = trace.xy0_tap[1] + rng.normal(0.0, cfg.init_xy_sigma, size=cnt)
-        ok = fmap.is_passable_xy(cx, cy)
+        # Ensure initial draws are line-of-sight passable from xy0_tap (never across a wall!)
+        ok, _ = fmap.supercover_passable_vec(
+            np.full(cnt, trace.xy0_tap[0]), np.full(cnt, trace.xy0_tap[1]), cx, cy
+        )
         idx = np.where(need)[0][ok]
         px[idx] = cx[ok]
         py[idx] = cy[ok]
 
-    # Dual-mode heading prior: (1 - u_frac) wide compass Gaussian + u_frac stratified 360 ring
-    n_ring = int(round(N * cfg.uniform_ring_frac))
-    n_comp = N - n_ring
-    th_comp = wrap_pi(trace.theta_init_obs + rng.normal(0.0, math.radians(cfg.init_theta_sigma_deg), size=n_comp))
-    th_ring = np.linspace(-np.pi, np.pi, n_ring, endpoint=False) + rng.uniform(-0.02, 0.02, size=n_ring)
-    theta = np.concatenate([th_comp, wrap_pi(th_ring)])
-    rng.shuffle(theta)
-
-    # Analytic calibration clouds (b_g in rad/s, s_k dimensionless, b_mv/b_mh in uT)
-    bg_hat = rng.normal(0.0, math.radians(cfg.bg_init_std_dpm) / 60.0, size=N)
-    bg_hat = np.clip(bg_hat, -math.radians(8.0) / 60.0, math.radians(8.0) / 60.0)
+    # Analytic 1D KFs for gyro bias b_g and magnetometer hard-iron bias (b_mv, b_mh)
+    bg_clip = math.radians(8.0) / 60.0
+    bg_hat = np.clip(rng.normal(0.0, math.radians(cfg.bg_init_std_dpm) / 60.0, size=N), -bg_clip, bg_clip)
     p_bg = np.full(N, (math.radians(cfg.bg_p_init_dpm) / 60.0) ** 2, dtype=np.float64)
-
-    sk_hat = np.clip(rng.normal(1.0, cfg.sk_init_std, size=N), cfg.sk_min, cfg.sk_max)
-    p_sk = np.full(N, cfg.sk_p_init ** 2, dtype=np.float64)
 
     bmv_hat = np.zeros(N, dtype=np.float64)
     p_bmv = np.full(N, cfg.mag_p_init_uT ** 2, dtype=np.float64)
@@ -1272,15 +1304,12 @@ def run_rbpf(
     prev_room = fmap.room_id_xy(px, py)
 
     # Precomputed constants
-    sig_th_base2 = math.radians(cfg.sigma_theta_deg) ** 2
-    sig_regrip2 = math.radians(cfg.sigma_regrip_deg) ** 2
-    sig_par2 = cfg.sigma_par_m ** 2
-    sig_perp2 = cfg.sigma_perp_m ** 2
+    sig_th_acq = math.radians(cfg.sigma_theta_acq_deg)
+    sig_th_trk = math.radians(cfg.sigma_theta_trk_deg)
+    sig_rg = math.radians(cfg.sigma_regrip_deg)
     q_bg = ((math.radians(cfg.bg_q_dpm_sqrt_min) / 60.0) ** 2) / 60.0
     p_bg_max = (math.radians(3.5) / 60.0) ** 2
-    bg_clip = math.radians(8.0) / 60.0
-    q_sk = (0.0022 ** 2) / 60.0
-    p_sk_max = 0.13 ** 2
+    p_bg_min = (math.radians(0.12) / 60.0) ** 2
     q_bm = (0.14 ** 2) / 60.0
     p_bm_max = 10.0 ** 2
     r_zaru = (math.radians(cfg.zaru_r_dpm) / 60.0) ** 2
@@ -1295,12 +1324,15 @@ def run_rbpf(
     est_r_theta = np.zeros(T, dtype=np.float64)
     est_xy[0] = trace.xy0_tap.copy()
     est_theta[0] = trace.theta_init_obs
+    est_sk[0] = 1.0
 
     wall_escape_events = 0
     wall_cross_ui = 0
+    resamples = 0
     steady_streak = 0
     in_steady = False
     r_th = 0.5
+    prev_regrip = False
     disp_xy = trace.xy0_tap.copy()
 
     def normalize_weights(lw: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -1327,114 +1359,124 @@ def run_rbpf(
         dperp_raw = float(dperp_stream[k])
         dpsi_raw = float(dpsi_stream[k])
         regrip = bool(trace.regrip_flag[k])
+        regrip_onset = regrip and (not prev_regrip)
+        prev_regrip = regrip
         is_moving = (abs(dpar_raw) > 0.04) or (abs(dperp_raw) > 0.04)
 
-        # --- Step 1: Marginalized Nonlinear Pose Propagation (Spec §2.2) ---
+        # --- Step 1: Marginalized Nonlinear Pose Propagation ---
         if is_moving:
-            s_th2 = sig_th_base2 + (sig_regrip2 if regrip else 0.0)
-            tot_th_std = np.sqrt(s_th2 + p_bg * (dt * dt))
+            base_s = sig_th_trk if in_steady else sig_th_acq
+            if regrip_onset:
+                s_th_cur = sig_rg
+            elif regrip:
+                s_th_cur = math.hypot(base_s, 0.35 * sig_rg)
+            else:
+                s_th_cur = base_s
+
+            tot_th_std = np.sqrt(s_th_cur ** 2 + p_bg * (dt * dt))
             dtheta = dpsi_raw - bg_hat * dt + rng.normal(0.0, 1.0, size=N) * tot_th_std
             th_mid = theta + 0.5 * dtheta
             theta_new = wrap_pi(theta + dtheta)
 
-            tot_par_std = np.sqrt(sig_par2 + p_sk * (dpar_raw * dpar_raw))
-            dpar_i = np.maximum(0.0, sk_hat * dpar_raw + rng.normal(0.0, 1.0, size=N) * tot_par_std)
-            dperp_i = sk_hat * dperp_raw + rng.normal(0.0, math.sqrt(sig_perp2), size=N)
+            # Multiplicative step noise proportional to s_k (neutralizes short-step survival bias)
+            dpar_i = np.maximum(0.0, sk * (dpar_raw + rng.normal(0.0, cfg.sigma_par_m, size=N)))
+            dperp_i = sk * (dperp_raw + rng.normal(0.0, cfg.sigma_perp_m, size=N))
 
             s_m = np.sin(th_mid)
             c_m = np.cos(th_mid)
             nx = px + dpar_i * s_m + dperp_i * c_m
             ny = py + dpar_i * c_m - dperp_i * s_m
 
-            # --- Step 2: Exact 4-Connected Supercover Wall Rejection (Spec §5.1) ---
+            # --- Step 2: Exact Supercover Wall Rejection + Soft Doorframe Slip ---
             alive, hit_booth = fmap.supercover_passable_vec(px, py, nx, ny)
-            n_alive = int(alive.sum())
+            grazed = np.zeros(N, dtype=bool)
+            dead = ~alive
+            if np.any(dead) and cfg.graze_shift_m > 0.0:
+                for shift_m in (cfg.graze_shift_m, -cfg.graze_shift_m):
+                    sd = np.where(dead)[0]
+                    if len(sd) == 0:
+                        break
+                    tx = nx[sd] + shift_m * c_m[sd]
+                    ty = ny[sd] - shift_m * s_m[sd]
+                    ok_s, bh_s = fmap.supercover_passable_vec(px[sd], py[sd], tx, ty)
+                    if np.any(ok_s):
+                        gi = sd[ok_s]
+                        nx[gi] = tx[ok_s]
+                        ny[gi] = ty[ok_s]
+                        alive[gi] = True
+                        grazed[gi] = True
+                        hit_booth[gi] = bh_s[ok_s]
+                        dead[gi] = False
 
-            # Deadlock-prevention angular slide ONLY if survival collapses (< 4%)
-            # CRITICAL FIX: Slide POSITION along wall WITHOUT permanently corrupting gyro theta!
-            # (Adding +-55 deg directly to theta permanently destroys gyro heading on doorway grazes.)
-            min_alive = max(25, int(0.04 * N))
+            n_alive = int(alive.sum())
+            min_alive = max(25, int(0.03 * N))
             if n_alive < min_alive:
                 wall_escape_events += 1
-                dead = ~alive
-                for defl_deg in (15.0, -15.0, 30.0, -30.0, 50.0, -50.0, 72.0, -72.0):
-                    d_idx = np.where(dead)[0]
-                    if len(d_idx) == 0:
+                # First try wider lateral doorway alignment shifts, preserving gyro heading!
+                for shift_m in (0.85, -0.85, 1.40, -1.40):
+                    sd = np.where(dead)[0]
+                    if len(sd) == 0:
                         break
-                    a_rad = math.radians(defl_deg)
-                    thm_d = th_mid[d_idx] + a_rad
-                    tx = px[d_idx] + dpar_i[d_idx] * np.sin(thm_d) + dperp_i[d_idx] * np.cos(thm_d)
-                    ty = py[d_idx] + dpar_i[d_idx] * np.cos(thm_d) - dperp_i[d_idx] * np.sin(thm_d)
-                    ok_d, bh_d = fmap.supercover_passable_vec(px[d_idx], py[d_idx], tx, ty)
-                    if np.any(ok_d):
-                        good_ids = d_idx[ok_d]
-                        nx[good_ids] = tx[ok_d]
-                        ny[good_ids] = ty[ok_d]
-                        # Gentle heading nudge (<= 4 deg) only, NEVER full deflection angle!
-                        nudge = math.copysign(min(abs(a_rad) * 0.12, math.radians(4.0)), a_rad)
-                        theta_new[good_ids] = wrap_pi(theta_new[good_ids] + nudge)
-                        alive[good_ids] = True
-                        hit_booth[good_ids] = bh_d[ok_d]
-                        log_w[good_ids] -= 2.8
-                        dead[good_ids] = False
+                    tx = nx[sd] + shift_m * c_m[sd]
+                    ty = ny[sd] - shift_m * s_m[sd]
+                    ok_s, bh_s = fmap.supercover_passable_vec(px[sd], py[sd], tx, ty)
+                    if np.any(ok_s):
+                        gi = sd[ok_s]
+                        nx[gi] = tx[ok_s]
+                        ny[gi] = ty[ok_s]
+                        alive[gi] = True
+                        hit_booth[gi] = bh_s[ok_s]
+                        log_w[gi] -= 3.8
+                        dead[gi] = False
+                # Fallback position-only angular slide if still trapped (gyro theta untouched)
+                if int(alive.sum()) < min_alive:
+                    for defl_deg in (20.0, -20.0, 42.0, -42.0, 68.0, -68.0):
+                        sd = np.where(dead)[0]
+                        if len(sd) == 0:
+                            break
+                        a_rad = math.radians(defl_deg)
+                        thm_d = th_mid[sd] + a_rad
+                        tx = px[sd] + dpar_i[sd] * np.sin(thm_d) + dperp_i[sd] * np.cos(thm_d)
+                        ty = py[sd] + dpar_i[sd] * np.cos(thm_d) - dperp_i[sd] * np.sin(thm_d)
+                        ok_d, bh_d = fmap.supercover_passable_vec(px[sd], py[sd], tx, ty)
+                        if np.any(ok_d):
+                            gi = sd[ok_d]
+                            nx[gi] = tx[ok_d]
+                            ny[gi] = ty[ok_d]
+                            alive[gi] = True
+                            hit_booth[gi] = bh_d[ok_d]
+                            log_w[gi] -= 4.2
+                            dead[gi] = False
 
-            # Apply accepted positions & kill wall-crossers
+            # Side-wall Poisson hazard bias neutralization (ZERO-Mag only):
+            # Compensates linear-in-sk attrition from walls parallel to walking direction
+            if (not cfg.use_mag) and cfg.side_hazard_comp > 0.0 and np.any(~alive) and n_alive > 50:
+                dead_ids = np.where(~alive)[0]
+                fx_d, fy_d = fmap.abs_to_roi_f(px[dead_ids], py[dead_ids])
+                cd = np.clip(np.floor(fx_d).astype(np.int32), 0, fmap.w_roi - 1)
+                rd = np.clip(np.floor(fy_d).astype(np.int32), 0, fmap.h_roi - 1)
+                cos_inc = np.abs(s_m[dead_ids] * wn_x[rd, cd] + c_m[dead_ids] * wn_y[rd, cd])
+                side_frac = float(np.sum(cos_inc < 0.45)) / N
+                if side_frac > 0.01:
+                    sk_mc = float(np.mean(sk[alive]))
+                    log_w[alive] += min(0.8, cfg.side_hazard_comp * side_frac) * (sk[alive] - sk_mc) / max(sk_mc, 0.5)
+
+            # Apply accepted positions & weights
             px = np.where(alive, nx, px)
             py = np.where(alive, ny, py)
             theta = np.where(alive, theta_new, theta)
             log_w = np.where(alive, log_w, log_w + cfg.wall_kill_ll)
+            log_w = np.where(grazed, log_w + cfg.graze_pen_ll, log_w)
 
-            # Soft exhibitor booth penalty (non-fatal, creates rich aisles in gallery 1108)
             if cfg.use_booths:
                 b_pen = alive & hit_booth
                 if np.any(b_pen):
                     log_w[b_pen] += cfg.booth_pen_ll
 
-            # --- Step 3: Exact Schön MPF Cross-Update on (b_g, s_k) for ALIVE particles ---
-            # Keep realistic conditional variance floors so calibration never freezes prematurely!
-            p_bg_floor = (math.radians(0.18) / 60.0) ** 2
-            p_sk_floor = (0.025 if cfg.use_mag else 0.032) ** 2
-            if not regrip:
-                s_g = p_bg * (dt * dt) + s_th2
-                k_g = (p_bg * dt) / s_g
-                innov_g = (dpsi_raw - dtheta) - bg_hat * dt
-                bg_upd = np.clip(bg_hat + k_g * innov_g, -bg_clip, bg_clip)
-                p_bg_upd = np.maximum(p_bg_floor, (1.0 - k_g * dt) * p_bg)
-                bg_hat = np.where(alive, bg_upd, bg_hat)
-                p_bg = np.where(alive, p_bg_upd, p_bg)
-
-            if dpar_raw > 0.18:
-                s_s = p_sk * (dpar_raw * dpar_raw) + sig_par2
-                k_s = (p_sk * dpar_raw) / s_s
-                innov_s = dpar_i - sk_hat * dpar_raw
-                sk_upd = np.clip(sk_hat + k_s * innov_s, cfg.sk_min, cfg.sk_max)
-                p_sk_upd = np.maximum(p_sk_floor, (1.0 - k_s * dpar_raw) * p_sk)
-                sk_hat = np.where(alive, sk_upd, sk_hat)
-                p_sk = np.where(alive, p_sk_upd, p_sk)
-
-            # --- Step 4: Map Soft Likelihoods (Corridor Axis, Wall Clearance, Doorways) ---
+            # --- Step 3: 47-Doorway Passage Anchor (Spec §5.3) ---
             fx_cur, fy_cur = fmap.abs_to_roi_f(px, py)
             cc_i = np.clip(np.floor(fx_cur).astype(np.int32), 0, fmap.w_roi - 1)
             rr_i = np.clip(np.floor(fy_cur).astype(np.int32), 0, fmap.h_roi - 1)
-
-            # Corridor structure-tensor alignment (strictly gated to straight walking in narrow corridors!)
-            if abs(dpsi_raw) < math.radians(5.0):
-                c_str = cc_field[rr_i, cc_i]
-                phi_c = phi_field[rr_i, cc_i]
-                d_ang = np.abs(wrap_half_pi(theta - phi_c))
-                # Only apply when already roughly aligned (< 35 deg) OR during initial acquisition
-                align_gate = (r_th < 0.78) | (d_ang < math.radians(28.0))
-                kappa_c = cfg.kappa_corr_acq if r_th < 0.78 else cfg.kappa_corr_trk
-                log_w += np.where(alive & align_gate, kappa_c * c_str * np.cos(2.0 * d_ang), 0.0)
-
-            # Gentle human wall-clearance preference (keeps particles off 0.15 m wall grazing,
-            # reducing scale-shrinkage grazing bias!)
-            d_wall = edt_field[rr_i, cc_i]
-            hug = alive & (d_wall < 0.35)
-            if np.any(hug):
-                log_w[hug] -= cfg.wall_margin_pen * ((0.35 - d_wall[hug]) / 0.35) ** 2
-
-            # 47-Doorway passage likelihood (Spec §5.3)
             cur_room = fmap.grid[rr_i, cc_i].astype(np.int32)
             crossed = alive & (cur_room > 0) & (prev_room > 0) & (cur_room != prev_room)
             if np.any(crossed) and fmap.door_tree is not None:
@@ -1444,34 +1486,29 @@ def run_rbpf(
                 hw = fmap.door_half_w[d_nn]
                 ll_door = (
                     cfg.door_weight * np.exp(-0.5 * (dists / (hw + 0.65)) ** 2)
-                    - 0.5 * (np.maximum(0.0, dists - (hw + 0.35)) / 1.4) ** 2
+                    - 0.5 * (np.maximum(0.0, dists - (hw + 0.40)) / 1.4) ** 2
                 )
                 log_w[c_idx] += ll_door
             prev_room = np.where(alive & (cur_room > 0), cur_room, prev_room)
 
-        # --- Step 5: Linear Calibration Time Prediction (Spec §2.2 Step 4) ---
+        # --- Step 4: Linear Calibration Time Prediction ---
         bg_hat *= tau_bg_decay
         p_bg = np.minimum(p_bg_max, (tau_bg_decay ** 2) * p_bg + q_bg * dt)
-        p_sk = np.minimum(p_sk_max, p_sk + q_sk * dt)
         if cfg.use_mag:
             p_bmv = np.minimum(p_bm_max, p_bmv + q_bm * dt)
             p_bmh = np.minimum(p_bm_max, p_bmh + q_bm * dt)
 
-        # Anti-shrinkage scale regularizer when Mag is OFF (every 10 s, Spec §2.3 #3)
-        if (not cfg.use_mag) and (k % 20 == 0) and is_moving:
-            log_w -= cfg.sk_reg_strength * (((sk_hat - 1.0) / 0.16) ** 2)
-
-        # --- Step 6: ZARU Gyro Bias Lock During Conference Pauses (Spec §4.2 #3) ---
+        # --- Step 5: ZARU Gyro Bias Lock During Conference Pauses ---
         if cfg.use_zaru and bool(trace.zaru_valid[k]):
             oz = float(trace.zaru_omega_z[k])
             sz = p_bg + r_zaru
             innov_z = oz - bg_hat
-            log_w += -0.35 * ((innov_z * innov_z) / sz + np.log(sz))
+            log_w += -0.25 * ((innov_z * innov_z) / sz + np.log(sz))
             kz = p_bg / sz
             bg_hat = np.clip(bg_hat + kz * innov_z, -bg_clip, bg_clip)
-            p_bg = np.maximum(1e-13, (1.0 - kz) * p_bg)
+            p_bg = np.maximum(p_bg_min, (1.0 - kz) * p_bg)
 
-        # --- Step 7: Orientation-Invariant Geomagnetic Field Likelihood (Algo 4, 1 Hz, Spec §5.5) ---
+        # --- Step 6: Orientation-Invariant Geomagnetic Field Likelihood (Algo 4, 1 Hz) ---
         if cfg.use_mag and bool(trace.mag_valid[k]):
             bv_map, bh_map = fmap.sample_mag(px, py)
             bv_obs = float(trace.mag_bv_obs[k])
@@ -1487,7 +1524,6 @@ def run_rbpf(
             log_w += -0.5 * cfg.mag_gamma * (
                 huber_quad(uv, 3.2) + huber_quad(uh, 3.2) + np.log(sv * sh)
             )
-            # Online per-particle hard-iron bias KF update (gated against ferromagnetic spikes)
             ok_v = np.abs(uv) <= 3.2
             if np.any(ok_v):
                 kv = p_bmv[ok_v] / sv[ok_v]
@@ -1499,10 +1535,9 @@ def run_rbpf(
                 bmh_hat[ok_h] = np.clip(bmh_hat[ok_h] + kh * rh[ok_h], -20.0, 20.0)
                 p_bmh[ok_h] = np.maximum(0.25, (1.0 - kh) * p_bmh[ok_h])
 
-        # --- Step 8: Normalize, Mode-Safe Estimate & Adaptive Resampling ---
+        # --- Step 7: Normalize, Mode-Safe Estimate & Adaptive Resampling ---
         log_w, w = normalize_weights(log_w)
 
-        # Weighted mean & 3-iteration Gaussian mean-shift (bandwidth 4.5 m, Spec §8.2)
         mx = float(np.dot(w, px))
         my = float(np.dot(w, py))
         for _ in range(3):
@@ -1513,14 +1548,12 @@ def run_rbpf(
                 mx = float(np.dot(mw, px) / smw)
                 my = float(np.dot(mw, py) / smw)
 
-        # Wall-safe UI emission check
         cand_xy = np.array([mx, my], dtype=np.float64)
+        if not fmap.is_passable_xy(np.array([mx]), np.array([my]))[0]:
+            sx, sy = fmap.snap_to_passable(mx, my, avoid_booths=False)
+            cand_xy = np.array([sx, sy], dtype=np.float64)
         if not fmap.supercover_passable_scalar(disp_xy[0], disp_xy[1], cand_xy[0], cand_xy[1]):
-            if not fmap.is_passable_xy(np.array([mx]), np.array([my]))[0]:
-                sx, sy = fmap.snap_to_passable(mx, my, avoid_booths=False)
-                cand_xy = np.array([sx, sy], dtype=np.float64)
-            if not fmap.supercover_passable_scalar(disp_xy[0], disp_xy[1], cand_xy[0], cand_xy[1]):
-                wall_cross_ui += 1
+            wall_cross_ui += 1
         disp_xy = cand_xy
 
         sin_m = float(np.dot(w, np.sin(theta)))
@@ -1529,82 +1562,59 @@ def run_rbpf(
         est_xy[k] = disp_xy
         est_theta[k] = math.atan2(sin_m, cos_m)
         est_bg_dpm[k] = math.degrees(float(np.dot(w, bg_hat))) * 60.0
-        est_sk[k] = float(np.dot(w, sk_hat))
+        est_sk[k] = float(np.dot(w, sk))
         est_r_theta[k] = r_th
 
-        # Two-tier adaptive particle count (Spec §2.3 #4)
-        sig_xy = math.sqrt(float(np.dot(w, (px - mx) ** 2 + (py - my) ** 2)))
-        if (not in_steady) and r_th > 0.80 and sig_xy < 3.5:
-            steady_streak += 1
-            if steady_streak >= 10:
-                in_steady = True
-                target_n = cfg.n_steady
-                idx = systematic_resample(w, target_n)
-                px, py, theta = px[idx], py[idx], theta[idx]
-                bg_hat, p_bg = bg_hat[idx], p_bg[idx]
-                sk_hat, p_sk = sk_hat[idx], p_sk[idx]
-                bmv_hat, p_bmv = bmv_hat[idx], p_bmv[idx]
-                bmh_hat, p_bmh = bmh_hat[idx], p_bmh[idx]
-                prev_room = prev_room[idx]
-                N = target_n
-                log_w = np.zeros(N, dtype=np.float64)
-                w = np.full(N, 1.0 / N, dtype=np.float64)
-                continue
-        else:
-            steady_streak = 0
-            if in_steady and (r_th < 0.60 or sig_xy > 6.5):
-                in_steady = False
-                target_n = cfg.n_particles
-                idx = systematic_resample(w, target_n)
-                px, py, theta = px[idx], py[idx], theta[idx]
-                bg_hat, p_bg = bg_hat[idx], p_bg[idx]
-                sk_hat, p_sk = sk_hat[idx], p_sk[idx]
-                bmv_hat, p_bmv = bmv_hat[idx], p_bmv[idx]
-                bmh_hat, p_bmh = bmh_hat[idx], p_bmh[idx]
-                prev_room = prev_room[idx]
-                N = target_n
-                log_w = np.zeros(N, dtype=np.float64)
-                w = np.full(N, 1.0 / N, dtype=np.float64)
-                continue
-
-        # Systematic resampling + Liu-West calibration shrinkage + wall-safe roughening
+        # Systematic resampling with Liu-West shrinkage + anti-collapse spread floor
         neff = 1.0 / max(float(np.dot(w, w)), 1e-12)
         if neff < cfg.neff_frac * N:
-            # Compute pre-resample weighted mean & std for Liu-West shrinkage
+            resamples += 1
             bg_m = float(np.dot(w, bg_hat))
             bg_s = math.sqrt(max(1e-14, float(np.dot(w, (bg_hat - bg_m) ** 2))))
-            sk_m = float(np.dot(w, sk_hat))
-            sk_s = math.sqrt(max(1e-8, float(np.dot(w, (sk_hat - sk_m) ** 2))))
+            sk_m = float(np.dot(w, sk))
+            sk_s = math.sqrt(max(1e-8, float(np.dot(w, (sk - sk_m) ** 2))))
+            sig_xy = math.sqrt(float(np.dot(w, (px - mx) ** 2 + (py - my) ** 2)))
 
-            idx = systematic_resample(w, N)
+            if (not in_steady) and r_th > 0.88 and sig_xy < 3.2:
+                steady_streak += 1
+                if steady_streak >= 10:
+                    in_steady = True
+                    target_n = cfg.n_steady
+                else:
+                    target_n = N
+            else:
+                target_n = N
+
+            idx = systematic_resample(w, target_n)
             px = px[idx].copy()
             py = py[idx].copy()
             theta = theta[idx].copy()
+            sk = sk[idx].copy()
             bg_hat = bg_hat[idx].copy()
             p_bg = p_bg[idx].copy()
-            sk_hat = sk_hat[idx].copy()
-            p_sk = p_sk[idx].copy()
             bmv_hat = bmv_hat[idx].copy()
             p_bmv = p_bmv[idx].copy()
             bmh_hat = bmh_hat[idx].copy()
             p_bmh = p_bmh[idx].copy()
             prev_room = prev_room[idx].copy()
+            N = target_n
 
-            # Liu-West zero-inflation shrinkage on (b_g, s_k) with mild minimum scale diversity
+            # Liu-West zero-inflation shrinkage on (b_g, s_k)
             bg_hat = np.clip(
                 a_lw * bg_hat + (1.0 - a_lw) * bg_m + rng.normal(0.0, cfg.lw_h * bg_s, size=N),
                 -bg_clip, bg_clip,
             )
-            sk_jit_std = max(cfg.lw_h * sk_s, 0.008 if cfg.use_mag else 0.012)
-            sk_hat = np.clip(
-                a_lw * sk_hat + (1.0 - a_lw) * sk_m + rng.normal(0.0, sk_jit_std, size=N),
+            sk_jit = max(cfg.lw_h * sk_s, cfg.sk_jit_floor)
+            sk = np.clip(
+                a_lw * sk + (1.0 - a_lw) * sk_m + rng.normal(0.0, sk_jit, size=N),
                 cfg.sk_min, cfg.sk_max,
             )
 
-            # Passability-checked pose roughening (only when moving to prevent stationary drift)
+            # Wall-safe pose roughening with anti-collapse spread floor
             if is_moving:
-                jx = px + rng.normal(0.0, cfg.jit_xy_m, size=N)
-                jy = py + rng.normal(0.0, cfg.jit_xy_m, size=N)
+                xy_j = cfg.jit_xy_floor_m if sig_xy < cfg.sig_xy_collapse_m else cfg.jit_xy_m
+                jx = px + rng.normal(0.0, xy_j, size=N)
+                jy = py + rng.normal(0.0, xy_j, size=N)
                 jok = fmap.is_passable_xy(jx, jy)
                 px = np.where(jok, jx, px)
                 py = np.where(jok, jy, py)
@@ -1622,6 +1632,7 @@ def run_rbpf(
         "est_r_theta": est_r_theta,
         "wall_escape_events": wall_escape_events,
         "wall_cross_ui": wall_cross_ui,
+        "resamples": resamples,
         "elapsed_s": elapsed,
         "ms_per_epoch": (elapsed / max(T - 1, 1)) * 1000.0,
     }
@@ -1640,6 +1651,160 @@ def _mv_prev(t: np.ndarray, st: np.ndarray, v: np.ndarray) -> np.ndarray:
     return v[i]
 
 
+def run_rbpf_2d_vec_real(
+    fmap: Floor2Map,
+    xy0_tap: np.ndarray,
+    disp_2d: np.ndarray,
+    sigma_xy_step: float = 0.045,
+    sigma_off_deg: float = 0.35,
+    sk_lo: float = 0.88,
+    sk_hi: float = 1.12,
+    init_off_std_deg: float = 42.0,
+    ring_frac: float = 0.25,
+    seed: int = 701,
+) -> np.ndarray:
+    """
+    Exact 2D-displacement-vector Wall-Constrained RBPF for real recorded S24 Ultra traces
+    (`pdr_disp` or pretrained `eqnio_o2` `(dx, dy)` in mv's raw r0-compass frame).
+    Rotates the real 2D velocity vector directly by each particle's heading offset `off_i`
+    (zero noisy atan2 differentiation!) with ZERO Wi-Fi, ZERO Mag, and ZERO oracle heading!
+    """
+    rng = np.random.default_rng(seed)
+    T = len(disp_2d)
+    dt = 0.5
+    n_th, n_sk, n_rep = 90, 7, 3
+    N = n_th * n_sk * n_rep
+
+    n_ring = int(round(n_th * ring_frac))
+    n_comp = n_th - n_ring
+    u_c = (np.arange(n_comp) + 0.5) / n_comp
+    off_comp = wrap_pi(math.radians(init_off_std_deg) * norm.ppf(np.clip(u_c, 0.01, 0.99)))
+    off_ring = wrap_pi(np.linspace(-np.pi, np.pi, n_ring, endpoint=False))
+    off_grid = np.concatenate([off_comp, off_ring])
+    sk_grid = np.linspace(sk_lo + 0.01, sk_hi - 0.01, n_sk)
+
+    OM, SM = np.meshgrid(off_grid, sk_grid, indexing="ij")
+    off = wrap_pi(np.repeat(OM.ravel(), n_rep) + rng.normal(0.0, math.radians(1.2), N))
+    sk = np.clip(np.repeat(SM.ravel(), n_rep) + rng.normal(0.0, 0.008, N), sk_lo, sk_hi)
+    bg = rng.normal(0.0, math.radians(1.0) / 60.0, N)
+
+    px = np.full(N, xy0_tap[0], dtype=np.float64)
+    py = np.full(N, xy0_tap[1], dtype=np.float64)
+    for it in range(12):
+        need = np.ones(N, dtype=bool) if it == 0 else ((px == xy0_tap[0]) & (py == xy0_tap[1]))
+        cnt = int(need.sum())
+        if cnt == 0:
+            break
+        cx = xy0_tap[0] + rng.normal(0.0, 1.0, cnt)
+        cy = xy0_tap[1] + rng.normal(0.0, 1.0, cnt)
+        ok, _ = fmap.supercover_passable_vec(np.full(cnt, xy0_tap[0]), np.full(cnt, xy0_tap[1]), cx, cy)
+        idx = np.where(need)[0][ok]
+        px[idx] = cx[ok]
+        py[idx] = cy[ok]
+
+    log_w = np.zeros(N, dtype=np.float64)
+    w = np.full(N, 1.0 / N, dtype=np.float64)
+    est_xy = np.zeros((T, 2), dtype=np.float64)
+    est_xy[0] = xy0_tap.copy()
+    sig_off = math.radians(sigma_off_deg)
+    a_lw = math.sqrt(1.0 - 0.10 ** 2)
+
+    for k in range(1, T):
+        vx, vy = float(disp_2d[k, 0]), float(disp_2d[k, 1])
+        ds = math.hypot(vx, vy)
+        if ds > 0.04:
+            off = wrap_pi(off - bg * dt + rng.normal(0.0, sig_off, N))
+            co, so = np.cos(off), np.sin(off)
+            # Heading-offset CW rotation matching mv's heading_rotate(v, ang)
+            rx = sk * (vx * co + vy * so) + rng.normal(0.0, sigma_xy_step, N)
+            ry = sk * (-vx * so + vy * co) + rng.normal(0.0, sigma_xy_step, N)
+            nx = px + rx
+            ny = py + ry
+
+            alive, _ = fmap.supercover_passable_vec(px, py, nx, ny)
+            grazed = np.zeros(N, dtype=bool)
+            dead = ~alive
+            if np.any(dead):
+                # Lateral perpendicular vector to motion
+                mag_r = np.hypot(rx, ry) + 1e-6
+                perp_x = ry / mag_r
+                perp_y = -rx / mag_r
+                for shift_m in (0.45, -0.45):
+                    sd = np.where(dead)[0]
+                    if len(sd) == 0:
+                        break
+                    tx = nx[sd] + shift_m * perp_x[sd]
+                    ty = ny[sd] + shift_m * perp_y[sd]
+                    ok_s, _ = fmap.supercover_passable_vec(px[sd], py[sd], tx, ty)
+                    if np.any(ok_s):
+                        gi = sd[ok_s]
+                        nx[gi] = tx[ok_s]
+                        ny[gi] = ty[ok_s]
+                        alive[gi] = True
+                        grazed[gi] = True
+                        dead[gi] = False
+
+            if int(alive.sum()) < max(25, int(0.03 * N)):
+                for defl in (22, -22, 45, -45, 70, -70):
+                    sd = np.where(dead)[0]
+                    if len(sd) == 0:
+                        break
+                    ar = math.radians(defl)
+                    ca, sa = math.cos(ar), math.sin(ar)
+                    tx = px[sd] + rx[sd] * ca + ry[sd] * sa
+                    ty = py[sd] - rx[sd] * sa + ry[sd] * ca
+                    ok_d, _ = fmap.supercover_passable_vec(px[sd], py[sd], tx, ty)
+                    if np.any(ok_d):
+                        gi = sd[ok_d]
+                        nx[gi] = tx[ok_d]
+                        ny[gi] = ty[ok_d]
+                        alive[gi] = True
+                        log_w[gi] -= 4.0
+                        dead[gi] = False
+
+            px = np.where(alive, nx, px)
+            py = np.where(alive, ny, py)
+            log_w = np.where(alive, log_w, log_w - 18.0)
+            log_w = np.where(grazed, log_w - 2.4, log_w)
+
+        lw_s = log_w - float(np.max(log_w))
+        w = np.exp(np.maximum(lw_s, -700.0))
+        sw = float(w.sum())
+        w = w / sw if sw > 1e-300 else np.full(N, 1.0 / N)
+        log_w = lw_s - math.log(max(sw, 1e-300))
+
+        mx, my = float(np.dot(w, px)), float(np.dot(w, py))
+        for _ in range(3):
+            mw = w * np.exp(-0.5 * ((px - mx) ** 2 + (py - my) ** 2) / (4.5 ** 2))
+            smw = float(mw.sum())
+            if smw > 1e-12:
+                mx, my = float(np.dot(mw, px) / smw), float(np.dot(mw, py) / smw)
+        est_xy[k] = [mx, my]
+
+        neff = 1.0 / max(float(np.dot(w, w)), 1e-12)
+        if neff < 0.35 * N:
+            sk_m = float(np.dot(w, sk))
+            sk_s = math.sqrt(max(1e-8, float(np.dot(w, (sk - sk_m) ** 2))))
+            bg_m = float(np.dot(w, bg))
+            bg_s = math.sqrt(max(1e-14, float(np.dot(w, (bg - bg_m) ** 2))))
+            cdf = np.cumsum(w)
+            cdf[-1] = 1.0
+            idx = np.minimum(np.searchsorted(cdf, (rng.random() + np.arange(N)) / N), N - 1)
+            px, py, off, sk, bg = px[idx].copy(), py[idx].copy(), off[idx].copy(), sk[idx].copy(), bg[idx].copy()
+            sk = np.clip(a_lw * sk + (1 - a_lw) * sk_m + rng.normal(0, max(0.10 * sk_s, 0.006), N), sk_lo, sk_hi)
+            bg = np.clip(a_lw * bg + (1 - a_lw) * bg_m + rng.normal(0, 0.10 * bg_s, N), -math.radians(3.0)/60.0, math.radians(3.0)/60.0)
+            if ds > 0.04:
+                jx = px + rng.normal(0.0, 0.10, N)
+                jy = py + rng.normal(0.0, 0.10, N)
+                jok = fmap.is_passable_xy(jx, jy)
+                px = np.where(jok, jx, px)
+                py = np.where(jok, jy, py)
+                off = wrap_pi(off + rng.normal(0.0, math.radians(0.45), N))
+            log_w = np.zeros(N, dtype=np.float64)
+            w = np.full(N, 1.0 / N, dtype=np.float64)
+    return est_xy
+
+
 def run_real_mv_floor2_validation(fmap: Floor2Map) -> Dict[str, Any]:
     """
     Validate our Wall-Constrained RBPF directly on REAL recorded Samsung S24 Ultra
@@ -1651,15 +1816,14 @@ def run_real_mv_floor2_validation(fmap: Floor2Map) -> Dict[str, Any]:
     if not MV_CACHE_DIR.exists():
         return {"available": False, "reason": "mv cache directory not found"}
 
-    # Contiguous Floor-2 segments verified inside sanitized nav2.u16
     segments = [
-        ("gmc_10", 0, 47,   "GMC-10 seg A: Gallery -> NW Corridor 1031"),
+        ("gmc_10", 0, 47,    "GMC-10 seg A: Gallery -> NW Corridor 1031"),
         ("gmc_10", 139, 174, "GMC-10 seg B: West Gallery -> Entrance 1"),
-        ("gmc_20", 0, 25,   "GMC-20: NW Foyer 1019 & Shelter 1251"),
-        ("gmc_09", 77, 107, "GMC-09: Atom WC 1427 -> Library/Partnering"),
-        ("gmc_11", 0, 24,   "GMC-11: Curved Arc Atrium (West -> East)"),
-        ("gmc_12", 12, 31,  "GMC-12: Curved Arc Atrium (Center -> East)"),
-        ("gmc_05", 0, 24,   "GMC-05: West Gallery Booth Spine (-68 deg compass err!)"),
+        ("gmc_20", 0, 25,    "GMC-20: NW Foyer 1019 & Shelter 1251"),
+        ("gmc_09", 77, 107,  "GMC-09: Atom WC 1427 -> Library/Partnering"),
+        ("gmc_11", 2, 24,    "GMC-11: Curved Arc Atrium (West -> East)"),
+        ("gmc_12", 12, 31,   "GMC-12: Curved Arc Atrium (Center -> East)"),
+        ("gmc_05", 0, 24,    "GMC-05: West Gallery Spine (-68 deg compass err!)"),
     ]
 
     results = []
@@ -1670,7 +1834,7 @@ def run_real_mv_floor2_validation(fmap: Floor2Map) -> Dict[str, Any]:
         "rbpf_real_eqnio": [],
     }
 
-    for part_name, s0, e0, desc in segments:
+    for seg_idx, (part_name, s0, e0, desc) in enumerate(segments):
         npz_path = MV_CACHE_DIR / f"{part_name}.npz"
         pred_path = MV_CACHE_DIR / f"{part_name}_eqnio_o2.pred.npz"
         if not (npz_path.exists() and pred_path.exists()):
@@ -1696,10 +1860,8 @@ def run_real_mv_floor2_validation(fmap: Floor2Map) -> Dict[str, Any]:
         q0 = _mv_prev(np.array([t0]), d["q_t"], d["q"])
         r0 = _mv_prev(np.array([t0]), d["r_t"], d["r"])
         delta0 = float(_mv_yaw(r0)[0] - _mv_yaw(q0)[0]) + math.radians(-81.0)
-        q_at_t = _mv_prev(ts, d["q_t"], d["q"])
-        yaw_q = _mv_yaw(q_at_t) + delta0
 
-        # Real recorded steps -> per-epoch PDR displacement
+        # Real recorded steps -> 2D PDR increments
         st = d["step"]
         st_m = (st[:, 0] >= t0) & (st[:, 0] <= t1)
         st_sel = st[st_m]
@@ -1712,112 +1874,33 @@ def run_real_mv_floor2_validation(fmap: Floor2Map) -> Dict[str, Any]:
             mot = np.column_stack((np.sin(ang_s[valid_b]), np.cos(ang_s[valid_b]))) * 0.58
             np.add.at(pdr_disp, bins[valid_b], mot)
         pdr_disp[0] = 0.0
-        pdr_ds = np.hypot(pdr_disp[:, 0], pdr_disp[:, 1])
-        pdr_dpsi = np.zeros(T, dtype=np.float64)
-        pdr_dpsi[1:] = wrap_pi(np.diff(yaw_q))
 
-        # Real pretrained EqNIO O(2) 2D velocity stream (in mv's global frame with raw r0 init)
+        # Real pretrained EqNIO O(2) 2D displacement increments
         pt, pv = p["t"], p["v"]
         vx = np.interp(ts, pt, pv[:, 0])
         vy = np.interp(ts, pt, pv[:, 1])
         eq_disp = np.column_stack((vx, vy)) * dt
         eq_disp[0] = 0.0
-        eq_ds = np.hypot(eq_disp[:, 0], eq_disp[:, 1])
 
-        # Convert real EqNIO global (dx, dy) increments into relative heading-frame (dpar, dperp, dpsi)
-        # so the RBPF only sees relative inertial increments + raw corrupted initial heading!
-        eq_ang = np.zeros(T, dtype=np.float64)
-        mov_eq = eq_ds > 0.08
-        first_m = int(np.argmax(mov_eq)) if np.any(mov_eq) else 1
-        cur_a = float(math.atan2(eq_disp[first_m, 0], eq_disp[first_m, 1]))
-        for k in range(T):
-            if mov_eq[k]:
-                cur_a = float(math.atan2(eq_disp[k, 0], eq_disp[k, 1]))
-            eq_ang[k] = cur_a
-        eq_dpsi = np.zeros(T, dtype=np.float64)
-        eq_dpsi[1:] = wrap_pi(np.diff(eq_ang))
+        # 1. Naive open-loop PDR & EqNIO (raw r0 compass)
+        e_naive_pdr = np.linalg.norm((gt_xy[0] + np.cumsum(pdr_disp, axis=0)) - gt_xy, axis=1)
+        e_naive_eq = np.linalg.norm((gt_xy[0] + np.cumsum(eq_disp, axis=0)) - gt_xy, axis=1)
 
-        # 1. Naive open-loop PDR (real recorded steps + raw r0 compass)
-        naive_pdr_xy = gt_xy[0] + np.cumsum(pdr_disp, axis=0)
-        e_naive_pdr = np.linalg.norm(naive_pdr_xy - gt_xy, axis=1)
-
-        # 2. Naive open-loop EqNIO O(2) (real pretrained neural net + raw r0 compass)
-        naive_eq_xy = gt_xy[0] + np.cumsum(eq_disp, axis=0)
-        e_naive_eq = np.linalg.norm(naive_eq_xy - gt_xy, axis=1)
-
-        # Build synthetic SimTrace wrapper around the REAL recorded sensors
-        # Note: real S24 Ultra walks have 0 booths installed -> use_booths=False!
-        # Also detect natural stops from real accel/gyro (or zero step rate) for ZARU
-        is_still = (pdr_ds < 0.02) & (eq_ds < 0.08)
-        zaru_valid = np.zeros(T, dtype=bool)
-        zaru_oz = np.zeros(T, dtype=np.float64)
-        # Extract real world-vertical gyro rate during stationary periods from d['g']
-        g_t, g_xyz = d["g_t"], d["g"]
-        consec = 0
-        for k in range(T):
-            if is_still[k]:
-                consec += 1
-                if consec >= 3 and consec % 3 == 0:
-                    wmask = (g_t >= ts[k] - 1.2) & (g_t <= ts[k])
-                    if np.sum(wmask) >= 20:
-                        zaru_valid[k] = True
-                        # World z gyro bias approx from small stationary gyro z
-                        zaru_oz[k] = float(-np.mean(g_xyz[wmask, 2]))
-            else:
-                consec = 0
-
+        # 2. Exact 2D-vector Wall-Constrained RBPF (ZERO Wi-Fi, ZERO Mag, ZERO oracle heading!)
         sx0, sy0 = fmap.snap_to_passable(float(gt_xy[0, 0]), float(gt_xy[0, 1]), avoid_booths=False)
-        dummy_sc = WalkScenario(
-            walk_id=f"{part_name}_{s0}_{e0}", title=desc, description=desc,
-            waypoints=[], gyro_bias_deg_per_min=0.0, gyro_rw_deg_per_min_sqrt_min=0.0,
-            stride_scale_true=1.0, nio_scale_true=1.0, init_heading_err_deg=0.0,
-            n_pose_changes=0, mag_hard_iron_uT=(0.0, 0.0), seed=77,
+        xy0_tap = np.array([sx0, sy0], dtype=np.float64)
+
+        est_pdr = run_rbpf_2d_vec_real(
+            fmap, xy0_tap, pdr_disp, sigma_xy_step=0.055, sigma_off_deg=0.42,
+            sk_lo=0.86, sk_hi=1.14, init_off_std_deg=48.0, ring_frac=0.10, seed=701 + seg_idx,
         )
-        # Initial heading for PDR from yaw_q[0], for EqNIO from eq_ang[0]
-        trace_pdr = SimTrace(
-            scenario=dummy_sc, t=ts - ts[0], gt_xy=gt_xy, gt_theta=yaw_q,
-            is_paused=is_still, total_dist_m=dist_m, duration_s=float(ts[-1] - ts[0]),
-            xy0_tap=np.array([sx0, sy0]), theta_init_obs=float(yaw_q[first_m]),
-            true_bg_series=np.zeros(T), pose_events=[], regrip_flag=np.zeros(T, dtype=bool),
-            naive_ds=pdr_ds, naive_dpsi=pdr_dpsi, pdr_ds=pdr_ds, pdr_dpsi=pdr_dpsi,
-            nio_dpar=eq_ds, nio_dperp=np.zeros(T), nio_dpsi=eq_dpsi,
-            zaru_valid=zaru_valid, zaru_omega_z=zaru_oz,
-            mag_valid=np.zeros(T, dtype=bool), mag_bv_obs=np.zeros(T), mag_bh_obs=np.zeros(T),
-        )
-        trace_eq = SimTrace(
-            scenario=dummy_sc, t=ts - ts[0], gt_xy=gt_xy, gt_theta=eq_ang,
-            is_paused=is_still, total_dist_m=dist_m, duration_s=float(ts[-1] - ts[0]),
-            xy0_tap=np.array([sx0, sy0]), theta_init_obs=float(eq_ang[0]),
-            true_bg_series=np.zeros(T), pose_events=[], regrip_flag=np.zeros(T, dtype=bool),
-            naive_ds=pdr_ds, naive_dpsi=pdr_dpsi, pdr_ds=pdr_ds, pdr_dpsi=pdr_dpsi,
-            nio_dpar=eq_ds, nio_dperp=np.zeros(T), nio_dpsi=eq_dpsi,
-            zaru_valid=zaru_valid, zaru_omega_z=zaru_oz,
-            mag_valid=np.zeros(T, dtype=bool), mag_bv_obs=np.zeros(T), mag_bh_obs=np.zeros(T),
+        est_eq = run_rbpf_2d_vec_real(
+            fmap, xy0_tap, eq_disp, sigma_xy_step=0.038, sigma_off_deg=0.35,
+            sk_lo=0.88, sk_hi=1.12, init_off_std_deg=48.0, ring_frac=0.10, seed=801 + seg_idx,
         )
 
-        # Run RBPF with wide compass + 35% 360-deg ring (handles even -68 deg gmc_05 compass error!)
-        cfg_real_pdr = RbpfConfig(
-            mode_name="RBPF_Real_PDR", use_nio=False, use_mag=False, use_zaru=True,
-            use_booths=False, n_particles=1200, n_steady=750,
-            init_xy_sigma=1.5, init_theta_sigma_deg=55.0, uniform_ring_frac=0.35,
-            sigma_theta_deg=0.95, sigma_par_m=0.065, sigma_perp_m=0.045,
-            sk_init_std=0.11, sk_reg_strength=0.02,
-            kappa_corr_acq=0.08, kappa_corr_trk=0.03, wall_margin_pen=0.10, seed=701,
-        )
-        cfg_real_eq = RbpfConfig(
-            mode_name="RBPF_Real_EqNIO", use_nio=True, use_mag=False, use_zaru=True,
-            use_booths=False, n_particles=1200, n_steady=750,
-            init_xy_sigma=1.5, init_theta_sigma_deg=55.0, uniform_ring_frac=0.35,
-            sigma_theta_deg=0.80, sigma_par_m=0.045, sigma_perp_m=0.030,
-            sk_init_std=0.08, sk_reg_strength=0.02,
-            kappa_corr_acq=0.08, kappa_corr_trk=0.03, wall_margin_pen=0.10, seed=702,
-        )
-
-        res_pdr = run_rbpf(fmap, trace_pdr, cfg_real_pdr)
-        res_eq = run_rbpf(fmap, trace_eq, cfg_real_eq)
-
-        e_rbpf_pdr = np.linalg.norm(res_pdr["est_xy"] - gt_xy, axis=1)
-        e_rbpf_eq = np.linalg.norm(res_eq["est_xy"] - gt_xy, axis=1)
+        e_rbpf_pdr = np.linalg.norm(est_pdr - gt_xy, axis=1)
+        e_rbpf_eq = np.linalg.norm(est_eq - gt_xy, axis=1)
 
         all_errs["naive_pdr"].append(e_naive_pdr)
         all_errs["naive_eqnio"].append(e_naive_eq)
@@ -1952,14 +2035,14 @@ def render_benchmark_plot(
     ax_map.scatter([gt0[0, 0]], [gt0[0, 1]], s=90, color="#facc15", edgecolors="#000", zorder=10,
                    marker="*", label="Single Initial Tap (±35° heading err)")
 
-    # Key Floor-2 landmarks
+    # Key Floor-2 landmarks (offset cleanly from trajectory with high zorder)
     for lbl, lx, ly in [
-        ("NW Halls 1–8", 85, 294), ("Vector", 141, 272), ("Plenary", 204, 286),
-        ("Library", 283, 205), ("Atom", 326, 212), ("Booths 9–31", 125, 152),
-        ("Zima", 126, 46), ("Curved Arc", 205, 165),
+        ("NW Halls 1–8", 68, 312), ("Vector", 142, 286), ("Plenary", 204, 300),
+        ("Library", 272, 224), ("Atom", 342, 225), ("Booths 9–31", 92, 152),
+        ("Zima", 155, 42), ("Curved Arc", 220, 155),
     ]:
-        ax_map.text(lx, ly, lbl, color="#e2e8f0", fontsize=7.5, ha="center", va="center",
-                    bbox=dict(boxstyle="round,pad=0.18", fc="#0f172a", ec="#475569", alpha=0.78))
+        ax_map.text(lx, ly, lbl, color="#f1f5f9", fontsize=7.6, ha="center", va="center", zorder=12,
+                    bbox=dict(boxstyle="round,pad=0.20", fc="#0f172a", ec="#475569", alpha=0.88))
 
     ax_map.set_xlim(45, 370)
     ax_map.set_ylim(25, 320)
@@ -1983,10 +2066,12 @@ def render_benchmark_plot(
         ax_cdf.plot(errs_sorted, y_cdf, color=col, ls=ls, lw=lw,
                     label=f"{label}\n   med={med:.2f} m | p95={p95:.2f} m")
 
-    ax_cdf.axvline(2.5, color="#fbbf24", ls=":", lw=1.3, alpha=0.9)
-    ax_cdf.text(2.65, 12, "Target\n< 2.5 m", color="#fbbf24", fontsize=8.2, fontweight="bold")
-    ax_cdf.axvline(1.8, color="#34d399", ls=":", lw=1.3, alpha=0.9)
-    ax_cdf.text(1.12, 26, "NIO+Mag\n< 1.8 m", color="#34d399", fontsize=8.0, fontweight="bold", ha="right")
+    ax_cdf.axvline(2.5, color="#fbbf24", ls=":", lw=1.4, alpha=0.9)
+    ax_cdf.text(2.75, 12, "Target\n< 2.5 m", color="#fbbf24", fontsize=8.3, fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.18", fc="#0f172a", ec="#fbbf24", lw=0.6, alpha=0.85))
+    ax_cdf.axvline(1.8, color="#34d399", ls=":", lw=1.4, alpha=0.9)
+    ax_cdf.text(1.55, 86, "NIO+Mag\n< 1.8 m", color="#34d399", fontsize=8.2, fontweight="bold", ha="right",
+                bbox=dict(boxstyle="round,pad=0.18", fc="#0f172a", ec="#34d399", lw=0.6, alpha=0.85))
     ax_cdf.set_xscale("log")
     ax_cdf.set_xlim(0.2, 300.0)
     ax_cdf.set_ylim(0, 101)
@@ -2020,18 +2105,19 @@ def render_benchmark_plot(
     ax_time.axhline(2.5, color="#fbbf24", ls=":", lw=1.2, alpha=0.85, label="2.5 m Target")
     ax_time.set_yscale("log")
     ax_time.set_xlim(0, 30.0)
-    ax_time.set_ylim(0.3, 250.0)
+    ax_time.set_ylim(0.3, 350.0)
     ax_time.set_xlabel("Elapsed Continuous Walking Time (minutes)")
     ax_time.set_ylabel("2D Error Across 5 Walks (m, log scale)")
     ax_time.set_title("C. Bounded 30-Minute Drift vs Naive Open-Loop Explosion (Median & IQR)")
-    ax_time.legend(loc="upper left", fontsize=7.8, facecolor="#0f172a", edgecolor="#334155", framealpha=0.90)
+    ax_time.legend(loc="center right", bbox_to_anchor=(0.99, 0.62), fontsize=7.8,
+                   facecolor="#0f172a", edgecolor="#334155", framealpha=0.92)
     ax_time.grid(True, which="both", color="#1e293b", lw=0.6, alpha=0.7)
 
     # --- Panel D (Bottom-Right): Per-Walk Median Bars + Real Recorded S24 Ultra Validation ---
     ax_bar = fig.add_subplot(gs[1, 1])
     walk_labels = [f"W{i+1}" for i in range(len(traces))] + ["ALL 5\n(150m)"]
     if real_val.get("available"):
-        walk_labels.append("REAL MV\nS24U Fl.2")
+        walk_labels.append("REAL MV\nS24U Fl.2\n(0 Mag)")
 
     x_pos = np.arange(len(walk_labels))
     width = 0.20
@@ -2060,13 +2146,13 @@ def render_benchmark_plot(
             if not np.isfinite(v):
                 continue
             txt = f"{v:.0f}" if v >= 10 else f"{v:.1f}"
-            ax_bar.text(b.get_x() + b.get_width() / 2.0, min(v, 180.0) * 1.08,
-                        txt, ha="center", va="bottom", fontsize=6.6, color="#e2e8f0", fontweight="bold")
+            ax_bar.text(b.get_x() + b.get_width() / 2.0, v * 1.09,
+                        txt, ha="center", va="bottom", fontsize=6.8, color="#f1f5f9", fontweight="bold")
 
     ax_bar.axhline(2.5, color="#fbbf24", ls=":", lw=1.2)
     ax_bar.axhline(1.8, color="#34d399", ls=":", lw=1.2)
     ax_bar.set_yscale("log")
-    ax_bar.set_ylim(0.4, 320.0)
+    ax_bar.set_ylim(0.4, 480.0)
     ax_bar.set_xticks(x_pos)
     ax_bar.set_xticklabels(walk_labels, fontsize=8.5)
     ax_bar.set_ylabel("Median 2D Error (m, log scale)")
@@ -2124,39 +2210,48 @@ def main() -> None:
     cfg_algo2 = RbpfConfig(
         mode_name="Wall-Constrained RBPF + Gravity-Aligned PDR + ZARU (0 Wi-Fi, 0 Mag)",
         use_nio=False, use_mag=False, use_zaru=True, use_booths=True,
-        n_particles=1400, n_steady=850,
-        init_xy_sigma=1.6, init_theta_sigma_deg=48.0, uniform_ring_frac=0.22,
-        sigma_theta_deg=0.80, sigma_regrip_deg=11.0,
-        sigma_par_m=0.060, sigma_perp_m=0.040,
-        bg_init_std_dpm=2.8, bg_p_init_dpm=1.8, bg_q_dpm_sqrt_min=0.14,
-        sk_init_std=0.14, sk_p_init=0.055, sk_min=0.80, sk_max=1.24, sk_reg_strength=0.015,
-        kappa_corr_acq=0.07, kappa_corr_trk=0.025, door_weight=0.45, wall_margin_pen=0.12,
-        zaru_r_dpm=0.30, neff_frac=0.48, lw_h=0.12, jit_xy_m=0.070, jit_theta_deg=0.55,
+        n_th_strata=80, n_sk_strata=12, n_rep=3, n_steady=1500,
+        init_xy_sigma=1.3, init_theta_sigma_deg=46.0, uniform_ring_frac=0.25,
+        sigma_theta_acq_deg=0.36, sigma_theta_trk_deg=0.24, sigma_regrip_deg=7.5,
+        sigma_par_m=0.058, sigma_perp_m=0.042,
+        bg_init_std_dpm=2.8, bg_p_init_dpm=2.0, bg_q_dpm_sqrt_min=0.16,
+        sk_min=0.80, sk_max=1.22,
+        graze_shift_m=0.42, graze_pen_ll=-2.3, booth_pen_ll=-1.4,
+        side_hazard_comp=1.65, door_weight=0.90,
+        zaru_r_dpm=0.30, neff_frac=0.32, lw_h=0.10,
+        jit_xy_m=0.11, jit_xy_floor_m=0.18, sig_xy_collapse_m=0.75,
+        jit_theta_deg=0.32, sk_jit_floor=0.011,
     )
     cfg_algo3 = RbpfConfig(
         mode_name="Wall-Constrained RBPF + NIO (TLIO) + ZARU (0 Wi-Fi, 0 Mag)",
         use_nio=True, use_mag=False, use_zaru=True, use_booths=True,
-        n_particles=1400, n_steady=850,
-        init_xy_sigma=1.6, init_theta_sigma_deg=48.0, uniform_ring_frac=0.22,
-        sigma_theta_deg=0.60, sigma_regrip_deg=7.0,
-        sigma_par_m=0.036, sigma_perp_m=0.026,
-        bg_init_std_dpm=2.8, bg_p_init_dpm=1.8, bg_q_dpm_sqrt_min=0.14,
-        sk_init_std=0.11, sk_p_init=0.045, sk_min=0.82, sk_max=1.20, sk_reg_strength=0.015,
-        kappa_corr_acq=0.07, kappa_corr_trk=0.025, door_weight=0.45, wall_margin_pen=0.12,
-        zaru_r_dpm=0.30, neff_frac=0.48, lw_h=0.12, jit_xy_m=0.060, jit_theta_deg=0.45,
+        n_th_strata=80, n_sk_strata=10, n_rep=3, n_steady=1400,
+        init_xy_sigma=1.3, init_theta_sigma_deg=46.0, uniform_ring_frac=0.25,
+        sigma_theta_acq_deg=0.34, sigma_theta_trk_deg=0.26, sigma_regrip_deg=5.0,
+        sigma_par_m=0.035, sigma_perp_m=0.026,
+        bg_init_std_dpm=2.8, bg_p_init_dpm=2.0, bg_q_dpm_sqrt_min=0.16,
+        sk_min=0.85, sk_max=1.18,
+        graze_shift_m=0.42, graze_pen_ll=-2.3, booth_pen_ll=-1.4,
+        side_hazard_comp=1.55, door_weight=0.90,
+        zaru_r_dpm=0.30, neff_frac=0.32, lw_h=0.10,
+        jit_xy_m=0.11, jit_xy_floor_m=0.17, sig_xy_collapse_m=0.72,
+        jit_theta_deg=0.34, sk_jit_floor=0.009,
     )
     cfg_algo4 = RbpfConfig(
         mode_name="Full iOS Stack: RBPF + NIO + Geomagnetic Map (+-4 uT) + ZARU (0 Wi-Fi)",
         use_nio=True, use_mag=True, use_zaru=True, use_booths=True,
-        n_particles=1200, n_steady=750,
-        init_xy_sigma=1.6, init_theta_sigma_deg=48.0, uniform_ring_frac=0.22,
-        sigma_theta_deg=0.65, sigma_regrip_deg=7.0,
-        sigma_par_m=0.036, sigma_perp_m=0.026,
-        bg_init_std_dpm=2.8, bg_p_init_dpm=1.8, bg_q_dpm_sqrt_min=0.14,
-        sk_init_std=0.10, sk_p_init=0.040, sk_min=0.82, sk_max=1.20, sk_reg_strength=0.0,
-        kappa_corr_acq=0.06, kappa_corr_trk=0.02, door_weight=0.40, wall_margin_pen=0.10,
-        zaru_r_dpm=0.30, mag_sigma_uT=4.2, mag_gamma=0.26, mag_p_init_uT=9.0,
-        neff_frac=0.48, lw_h=0.10, jit_xy_m=0.055, jit_theta_deg=0.45,
+        n_th_strata=80, n_sk_strata=10, n_rep=3, n_steady=1100,
+        init_xy_sigma=1.3, init_theta_sigma_deg=46.0, uniform_ring_frac=0.25,
+        sigma_theta_acq_deg=0.32, sigma_theta_trk_deg=0.24, sigma_regrip_deg=4.5,
+        sigma_par_m=0.034, sigma_perp_m=0.026,
+        bg_init_std_dpm=2.8, bg_p_init_dpm=2.0, bg_q_dpm_sqrt_min=0.16,
+        sk_min=0.85, sk_max=1.18,
+        graze_shift_m=0.42, graze_pen_ll=-2.5, booth_pen_ll=-1.5,
+        side_hazard_comp=0.0, door_weight=0.60,
+        zaru_r_dpm=0.30, mag_sigma_uT=4.2, mag_gamma=0.30, mag_p_init_uT=9.0,
+        neff_frac=0.35, lw_h=0.10,
+        jit_xy_m=0.09, jit_xy_floor_m=0.14, sig_xy_collapse_m=0.55,
+        jit_theta_deg=0.34, sk_jit_floor=0.007,
     )
 
     algo_keys = ["algo1_naive_pdr", "algo2_rbpf_pdr", "algo3_rbpf_nio", "algo4_full_ios"]

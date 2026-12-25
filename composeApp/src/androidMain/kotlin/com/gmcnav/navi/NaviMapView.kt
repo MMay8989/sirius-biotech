@@ -27,11 +27,18 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
+/** Admin-managed restricted area cover polygon in absolute plan coordinates (x + cx, y + cy). */
+data class MaskedZoneOverlay(
+    val id: String = "",
+    val floor: Int = 2,
+    val polygon: List<Pair<Double, Double>>,
+)
+
 /**
  * Authentic mv/navigator overlay above the GL Floor-2 plan: labels, connectors, routes (active blue with white casing
  * and directional chevrons, alternatives lighter with "+N мин" balloons, passed part grey), start/finish pins, closures,
- * the yellow navigation arrow with accuracy circle, and gestures (pan with fling inertia, pinch-zoom, two-finger rotate,
- * tap, long-press).
+ * masked zones, the yellow navigation arrow with accuracy circle, and gestures (pan with fling inertia, pinch-zoom,
+ * two-finger rotate, tap, long-press).
  */
 class NaviMapView(ctx: Context) : View(ctx) {
     var data: MapData? = null
@@ -45,6 +52,7 @@ class NaviMapView(ctx: Context) : View(ctx) {
     var start: Place? = null
     var goal: Place? = null
     var closures: List<Closure> = emptyList()
+    var maskedZones: List<MaskedZoneOverlay> = emptyList()
     var fix: Fix? = null
     var fixAlpha = 1f
     var arrowX = Double.NaN; var arrowY = Double.NaN; var arrowFloor = 0; var arrowHeading = Double.NaN
@@ -71,6 +79,16 @@ class NaviMapView(ctx: Context) : View(ctx) {
     private val pLabelZone = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11 * dp; color = Color.rgb(100, 108, 120) }
     private val pHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3 * dp; color = Color.argb(230, 255, 255, 255) }
     private val pFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pMaskFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFFDAEEEC.toInt() // #DAEEEC clean opaque pale-mint cover
+    }
+    private val pMaskStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f * dp
+        strokeJoin = Paint.Join.ROUND
+        color = 0xFFC3DFDC.toInt() // #C3DFDC subtle matching shell edge
+    }
     private val pStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val pText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14 * dp; isFakeBoldText = true; textAlign = Paint.Align.CENTER }
     private val icLift: Drawable? = ctx.getDrawable(R.drawable.ya_glyph_lift)
@@ -87,6 +105,9 @@ class NaviMapView(ctx: Context) : View(ctx) {
         val d = data ?: return; val v = vp ?: return; val bb = b
         val f = d.floors.firstOrNull { it.n == floor } ?: return
         placed.clear()
+        // masked zones: opaque pale-mint (#DAEEEC) cover polygons over restricted floor-plan areas
+        val hasMasks = maskedZones.isNotEmpty()
+        if (hasMasks) drawMaskedZones(cv)
         // labels (clean sanitized Floor-2 halls, booths 9-31, entrances, partnering & services)
         var nLab = 0
         for (l in f.labels) {
@@ -94,6 +115,7 @@ class NaviMapView(ctx: Context) : View(ctx) {
             val zone = l.prio >= 2
             if (!zone && v.scale < 5.0f) continue
             if (zone && v.scale < 1.8f) continue
+            if (hasMasks && isPointMasked(l.x + d.cx, l.y + d.cy)) continue
             v.toScreen(l.x, l.y, tmp)
             if (tmp[0] < -50 || tmp[1] < -20 || tmp[0] > width + 50 || tmp[1] > height + 20) continue
             val text = if (!zone && v.scale >= 12f && l.name.isNotEmpty()) "${l.text} ${l.name}" else l.text
@@ -109,6 +131,7 @@ class NaviMapView(ctx: Context) : View(ctx) {
         // connectors (escalators)
         if (bb != null && v.scale >= 2.5f) for (c in bb.conns) {
             val p = c.pos[floor] ?: continue
+            if (hasMasks && isPointMasked(p[0], p[1])) continue
             scr(p[0], p[1])
             if (tmp[0] < -20 || tmp[1] < -20 || tmp[0] > width + 20 || tmp[1] > height + 20) continue
             val s = 9 * dp
@@ -168,6 +191,49 @@ class NaviMapView(ctx: Context) : View(ctx) {
                 pFill.color = Color.rgb(255, 200, 30); cv.drawCircle(cx, cy, 8 * dp, pFill)
             }
         }
+    }
+
+    private fun buildMaskPath(polygon: List<Pair<Double, Double>>) {
+        path.reset()
+        for (i in polygon.indices) {
+            val (ax, ay) = polygon[i]
+            scr(ax, ay)
+            if (i == 0) path.moveTo(tmp[0], tmp[1]) else path.lineTo(tmp[0], tmp[1])
+        }
+        path.close()
+    }
+
+    private fun drawMaskedZones(cv: Canvas) {
+        for (mz in maskedZones) {
+            if (mz.floor != floor || mz.polygon.size < 3) continue
+            buildMaskPath(mz.polygon)
+            cv.drawPath(path, pMaskStroke)
+        }
+        for (mz in maskedZones) {
+            if (mz.floor != floor || mz.polygon.size < 3) continue
+            buildMaskPath(mz.polygon)
+            cv.drawPath(path, pMaskFill)
+        }
+    }
+
+    private fun isPointMasked(absX: Double, absY: Double): Boolean {
+        for (mz in maskedZones) {
+            if (mz.floor != floor || mz.polygon.size < 3) continue
+            val poly = mz.polygon
+            var inside = false
+            var j = poly.size - 1
+            for (i in poly.indices) {
+                val xi = poly[i].first; val yi = poly[i].second
+                val xj = poly[j].first; val yj = poly[j].second
+                val denom = if (yj != yi) (yj - yi) else 1e-12
+                if (((yi > absY) != (yj > absY)) && (absX < (xj - xi) * (absY - yi) / denom + xi)) {
+                    inside = !inside
+                }
+                j = i
+            }
+            if (inside) return true
+        }
+        return false
     }
 
     private fun legPath(r: Route, from: Double, to: Double): Path? {

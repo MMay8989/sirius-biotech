@@ -2913,7 +2913,7 @@ private fun launchMeetingNavigatorRoute(state: AppState, meeting: Meeting) {
         location = meeting.location.ifBlank { meeting.title },
         fallbackKind = "meeting",
     )
-    val tableNumber = parseTableNumber(meeting.location)
+    val tableNumber = parseTableNumber(meeting.tableId) ?: parseTableNumber(meeting.location)
     state.openMapWithRouteTo(
         poiId = poiId,
         title = meeting.title,
@@ -2940,10 +2940,10 @@ private fun resolveTableOptionsForSlot(
         .filter { m ->
             m.id != excludeMeetingId &&
                 m.status in setOf("pending", "accepted", "confirmed") &&
-                m.startsAt.take(10) == date &&
+                m.moscowDate == date &&
                 m.startClock == startClock
         }
-        .mapNotNull { parseTableNumber(it.location) }
+        .mapNotNull { m -> parseTableNumber(m.tableId) ?: parseTableNumber(m.location) }
         .toSet()
 
     val base = if (!serverTables.isNullOrEmpty()) {
@@ -3059,16 +3059,18 @@ fun BookingScreen(
     LaunchedEffect(state.bookingError) {
         val err = state.bookingError.orEmpty()
         if (err.contains("стол", ignoreCase = true) || err.contains("table", ignoreCase = true)) {
-            if (table > 0) {
+            if (table > 0 && !usingCustomLocation) {
                 conflictRejectedTables = conflictRejectedTables + (slotKey to table)
             }
+            state.loadAvailableTables(date, startClock, force = true)
         }
     }
 
     val scrollState = rememberScrollState()
     val scrolled by remember { derivedStateOf { scrollState.value > 4 } }
     val cleanTitle = title.trim().ifBlank { if (ru) "Обсудить сотрудничество" else "Discuss collaboration" }
-    val canSubmit = slotEnabled && resolvedTable > 0 && !state.bookingSubmitting
+    val hasLocation = (usingCustomLocation && customLocation.isNotBlank()) || resolvedTable > 0
+    val canSubmit = slotEnabled && hasLocation && !state.bookingSubmitting
 
     Column(
         modifier = Modifier
@@ -3429,13 +3431,15 @@ fun BookingScreen(
                 }
             },
             onConfirm = {
+                val activeCustomLocation = if (usingCustomLocation) customLocation.trim() else ""
                 state.createBooking(
                     personId = person.id,
                     date = date,
                     slotRange = slot,
-                    table = resolvedTable,
+                    table = if (activeCustomLocation.isNotBlank()) 0 else resolvedTable,
                     title = cleanTitle,
                     message = message,
+                    customLocation = activeCustomLocation,
                 ) { }
             },
         )
@@ -3474,7 +3478,7 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
     val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
     val other = state.people.firstOrNull { it.id == otherId }
     val otherName = other?.name.orEmpty().ifBlank { if (ru) "Участник" else "Participant" }
-    val tableNumber = parseTableNumber(meeting.location)
+    val tableNumber = parseTableNumber(meeting.tableId) ?: parseTableNumber(meeting.location)
     val scrollState = rememberScrollState()
     val scrolled by remember { derivedStateOf { scrollState.value > 4 } }
 
@@ -3543,7 +3547,7 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
                     peerName = otherName,
                     peerAvatarUrl = other?.avatarUrl,
                     subject = meeting.title,
-                    dateTimeText = "${formatDayMonthYear(meeting.startsAt.take(10))}, ${meeting.startClock}–${meeting.endClock}",
+                    dateTimeText = "${formatDayMonthYear(meeting.moscowDate)}, ${meeting.startClock}–${meeting.endClock}",
                     locationText = meeting.location.ifBlank { if (ru) "Партнёринг" else "Partnering" },
                     ru = ru,
                 )
@@ -3618,7 +3622,9 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
     var moreSheetOpen by remember { mutableStateOf(false) }
 
     val actionBusy = state.meetingActionId == meeting.id
-    val tableNumber = remember(meeting.location) { parseTableNumber(meeting.location) }
+    val tableNumber = remember(meeting.tableId, meeting.location) {
+        parseTableNumber(meeting.tableId) ?: parseTableNumber(meeting.location)
+    }
     val canShowRoute = meeting.status in setOf("accepted", "confirmed", "pending")
     val isReconfirm = incoming && meeting.status == "pending" && meeting.reason.contains("время", ignoreCase = true)
     val cardVariant = remember(meeting, me, isReconfirm) {
@@ -3708,15 +3714,12 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                     peerName = otherName,
                     peerAvatarUrl = other?.avatarUrl,
                     subject = meeting.title,
-                    dateTimeText = "${formatDayMonthYear(meeting.startsAt.take(10))}, ${meeting.startClock}–${meeting.endClock}",
+                    dateTimeText = "${formatDayMonthYear(meeting.moscowDate)}, ${meeting.startClock}–${meeting.endClock}",
                     locationText = meeting.location.ifBlank { if (ru) "Партнёринг" else "Partnering" },
                     ru = ru,
                     startTimeChanged = isReconfirm,
                     locationChanged = false,
                     onCardClick = when (cardVariant) {
-                        MssAttendeeMeetingVariant.Confirmed -> {
-                            { state.openCounterOffer(meeting.id) }
-                        }
                         MssAttendeeMeetingVariant.NeedConfirmation,
                         MssAttendeeMeetingVariant.NeedReconfirmation -> {
                             { acceptOpen = true }
@@ -3771,7 +3774,8 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                     )
                 }
 
-                if (meeting.reason.isNotBlank()) {
+                val effectiveReason = meeting.reason.ifBlank { meeting.cancelReason }
+                if (effectiveReason.isNotBlank()) {
                     MssDivider(modifier = Modifier.padding(vertical = 16.dp))
                     WireText(
                         text = if (ru) "Причина" else "Reason",
@@ -3783,7 +3787,7 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                     )
                     Spacer(Modifier.height(4.dp))
                     WireText(
-                        text = meeting.reason,
+                        text = effectiveReason,
                         size = 14.sp,
                         lineHeight = 20.sp,
                         color = SiriusColors.Ink,
@@ -3833,13 +3837,6 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                                 )
                             }
                             meeting.status == "accepted" || meeting.status == "confirmed" -> {
-                                SiriusButton(
-                                    text = if (ru) "Предложить другое время" else "Offer another time",
-                                    onClick = { state.openCounterOffer(meeting.id) },
-                                    enabled = state.meetingActionId == null,
-                                    height = 52.dp,
-                                )
-                                Spacer(Modifier.height(4.dp))
                                 MssBorderlessMeetingButton(
                                     text = if (ru) "Дополнительно" else "More",
                                     onClick = { moreSheetOpen = true },
@@ -3988,9 +3985,9 @@ fun CounterOfferScreen(
     val otherName = other?.name?.ifBlank { null } ?: if (ru) "Участник" else "Participant"
 
     val dates = remember { summitBookingDates() }
-    val initialDateIndex = dates.indexOf(original.startsAt.take(10)).coerceAtLeast(0)
+    val initialDateIndex = dates.indexOf(original.moscowDate).coerceAtLeast(0)
     val initialTimeIndex = BOOKING_TIME_SLOTS.indexOfFirst { it.substringBefore('–') == original.startClock }.coerceAtLeast(0)
-    val parsedTable = parseTableNumber(original.location)
+    val parsedTable = parseTableNumber(original.tableId) ?: parseTableNumber(original.location)
     val initialTable = when {
         parsedTable != null && parsedTable !in BOOKING_UNAVAILABLE_TABLES -> parsedTable
         5 !in BOOKING_UNAVAILABLE_TABLES -> 5
@@ -4036,7 +4033,8 @@ fun CounterOfferScreen(
 
     val dateChanged = dateIndex != initialDateIndex || timeIndex != initialTimeIndex
     val locationChanged = usingCustomLocation || resolvedTable != initialTable
-    val canSubmit = slotEnabled && resolvedTable > 0 && !state.bookingSubmitting
+    val hasLocation = (usingCustomLocation && customLocation.isNotBlank()) || resolvedTable > 0
+    val canSubmit = slotEnabled && hasLocation && !state.bookingSubmitting
 
     LaunchedEffect(meetingId, otherId) {
         state.clearBookingError()
@@ -4054,9 +4052,10 @@ fun CounterOfferScreen(
     LaunchedEffect(state.bookingError) {
         val err = state.bookingError.orEmpty()
         if (err.contains("стол", ignoreCase = true) || err.contains("table", ignoreCase = true)) {
-            if (table > 0) {
+            if (table > 0 && !usingCustomLocation) {
                 conflictRejectedTables = conflictRejectedTables + (slotKey to table)
             }
+            state.loadAvailableTables(date, startClock, force = true)
         }
     }
 
@@ -4324,14 +4323,16 @@ fun CounterOfferScreen(
                 }
             },
             onConfirm = {
-                if (resolvedTable > 0) {
+                val activeCustomLocation = if (usingCustomLocation) customLocation.trim() else ""
+                if (resolvedTable > 0 || activeCustomLocation.isNotBlank()) {
                     state.submitCounterOffer(
                         meetingId = original.id,
                         date = date,
                         slotRange = slot,
-                        table = resolvedTable,
+                        table = if (activeCustomLocation.isNotBlank()) 0 else resolvedTable,
                         title = original.title,
                         message = "",
+                        customLocation = activeCustomLocation,
                     ) { }
                 }
             },
@@ -4385,7 +4386,7 @@ private fun formatShortDayLabel(isoDate: String, ru: Boolean): String {
 }
 
 private fun parseTableNumber(location: String): Int? =
-    Regex("""(?:стол|table)\s*#?\s*(\d+)""", RegexOption.IGNORE_CASE)
+    Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
         .find(location)
         ?.groupValues
         ?.getOrNull(1)

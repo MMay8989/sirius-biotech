@@ -107,7 +107,7 @@ enum class OnboardingPersonaOption(
         hintEn = "Venture capital, grants, and syndicates",
     ),
     ACADEMIA_CAREER(
-        id = "academia_career",
+        id = "academia_talent",
         titleRu = "Наука / Карьера",
         titleEn = "Academia / Career",
         hintRu = "Лаборатории, трансфер технологий, студенты",
@@ -221,9 +221,9 @@ private fun stagesForPersona(persona: OnboardingPersonaOption): List<OnboardingC
     } else {
         listOf(
             OnboardingChipOption("discovery", "Discovery", "Discovery"),
-            OnboardingChipOption("preclinical", "Доклиника", "Preclinical"),
+            OnboardingChipOption("preclinical_ind", "Доклиника", "Preclinical"),
             OnboardingChipOption("phase_1_2", "Клиника I–II", "Clinical Phase I–II"),
-            OnboardingChipOption("phase_3_commercial", "Фаза III и GMP", "Phase III & GMP"),
+            OnboardingChipOption("phase_3_gmp", "Фаза III и GMP", "Phase III & GMP"),
         )
     }
 

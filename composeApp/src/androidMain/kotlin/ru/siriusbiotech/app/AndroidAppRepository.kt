@@ -37,8 +37,10 @@ import java.security.MessageDigest
 import java.util.UUID
 import ru.siriusbiotech.app.ChatCache
 import ru.siriusbiotech.app.NotificationPollWorker
+import ru.siriusbiotech.app.RemoteImageAuth
 import ru.siriusbiotech.app.SecureSessionStore
 import ru.siriusbiotech.app.StoredSession
+import ru.siriusbiotech.app.clearRemoteBitmapCache
 
 /**
  * Android-first data layer over the Sirius.Biotech FastAPI backend.
@@ -89,6 +91,10 @@ class AndroidAppRepository(context: Context) : AppRepository {
             clearLocalSessionState(ChatCache.ANONYMOUS_ACCOUNT_ID)
         }
         chatCache.pruneExpired()
+        RemoteImageAuth.configure(
+            baseUrlProvider = { configuredBaseUrl() },
+            tokenProvider = { token() },
+        )
     }
 
     override fun isDemoBuild(): Boolean = isDebugBuild
@@ -210,6 +216,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
     override fun clearLocalCache() {
         wipeSiriusCache()
         chatCache.clearAll()
+        clearRemoteBitmapCache()
         prefs.edit().remove(KEY_LAST_SYNC).apply()
         cacheFallbackUsed = false
     }
@@ -455,6 +462,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
         wipeSiriusCache()
         chatCache.clearForAccount(accountId)
         chatCache.clearAll()
+        clearRemoteBitmapCache()
         cacheFallbackUsed = false
     }
 
@@ -463,7 +471,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
      * (best-effort with 3s timeout) BEFORE clearing [SecureSessionStore], [ChatCache],
      * and `sirius_cache` (BT-I-011 / BT-I-007).
      */
-    suspend fun logoutRemote(): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun logoutRemote(): Boolean = withContext(Dispatchers.IO) {
         val accountId = currentAccountId()
         val (boundBase, activeToken) = captureRevocableSession()
         stopBackgroundNotifications()
@@ -493,6 +501,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 revokeTokenOnServer(boundBase, activeToken)
             }
         }
+        clearRemoteBitmapCache()
         clearLocalSessionState(accountId)
     }
 
@@ -707,6 +716,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
         }
         patch.emailVisibility?.let { body.put("emailVisibility", it) }
         patch.phoneVisibility?.let { body.put("phoneVisibility", it) }
+        patch.consent?.let { body.put("consent", it) }
         parseAndCacheProfile(request("PATCH", "/api/v1/me/profile", body = body))
     }
 
@@ -860,14 +870,25 @@ class AndroidAppRepository(context: Context) : AppRepository {
         }
     }
 
+    override suspend fun getNews(): List<PostItem> = withContext(Dispatchers.IO) {
+        val raw = request("GET", "/api/v1/news", token = token())
+        parsePublishedPosts(parseJsonItems(raw))
+    }
+
+    private fun parsePublishedPosts(rawPosts: List<JSONObject>): List<PostItem> {
+        val visible = rawPosts.filter { obj ->
+            val label = obj.str("label").trim().uppercase()
+            label.isEmpty() || label in PUBLISHED_POST_LABELS
+        }
+        return (visible.ifEmpty { rawPosts }).map(::parsePost)
+    }
+
     private fun parseBootstrap(root: JSONObject): BootstrapData {
         val rawSessions = root.array("sessions").objects()
         val publishedSessions = rawSessions.filter { it.str("label") == "PUBLISHED" }
         val sessions = (publishedSessions.ifEmpty { rawSessions }).map(::parseSession)
 
-        val rawPosts = root.array("posts").objects()
-        val publishedPosts = rawPosts.filter { it.str("label") == "PUBLISHED" }
-        val posts = (publishedPosts.ifEmpty { rawPosts }).map(::parsePost)
+        val posts = parsePublishedPosts(root.array("posts").objects())
 
         val people = root.array("people").objects()
             .filter { it.str("role") != "speaker_archive2026" && !it.optBoolean("archive", false) }
@@ -994,6 +1015,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
             useCaches = false
             instanceFollowRedirects = false
             setRequestProperty("Accept", "text/event-stream")
+            setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("Authorization", "Bearer $authToken")
             setRequestProperty("X-Device-Name", deviceLabel())
             setRequestProperty("X-Device-Id", deviceId())
@@ -1027,6 +1049,8 @@ class AndroidAppRepository(context: Context) : AppRepository {
                                         "presence", personId = obj.str("id"), online = obj.optBoolean("online", false),
                                     )
                                     "notification" -> RealtimeEvent("notification")
+                                    "ready" -> RealtimeEvent("ready")
+                                    "content_updated" -> RealtimeEvent("content_updated")
                                     else -> null
                                 }
                                 if (event != null) onEvent(event)
@@ -1187,14 +1211,24 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     override suspend fun uploadChatAttachment(chatId: String, bytes: ByteArray, name: String, mime: String): ChatAttachment = withContext(Dispatchers.IO) {
-        val isImage = mime.startsWith("image/")
-        val path = if (isImage) "/api/v1/chats/$chatId/attachments" else "/api/v1/chats/$chatId/files"
-        val safeName = if (isImage) "photo.jpg" else name.ifBlank { "file" }
-        val safeMime = if (isImage) "image/jpeg" else mime.ifBlank { "application/octet-stream" }
+        val normalizedMime = mime.substringBefore(';').trim().lowercase().let {
+            if (it == "image/jpg") "image/jpeg" else it
+        }
+        val isSupportedImage = normalizedMime == "image/jpeg" ||
+            normalizedMime == "image/png" ||
+            normalizedMime == "image/webp"
+        val path = if (isSupportedImage) "/api/v1/chats/$chatId/attachments" else "/api/v1/chats/$chatId/files"
+        val safeMime = if (isSupportedImage) normalizedMime else normalizedMime.ifBlank { "application/octet-stream" }
+        val safeName = when (normalizedMime) {
+            "image/jpeg" -> "photo.jpg"
+            "image/png" -> "photo.png"
+            "image/webp" -> "photo.webp"
+            else -> name.ifBlank { "file" }
+        }
         val root = multipartJson(path, bytes, safeName, safeMime)
         ChatAttachment(
             id = root.str("attachment_id"),
-            name = root.str("name").ifBlank { if (isImage) "Фото" else name.ifBlank { "Файл" } },
+            name = root.str("name").ifBlank { if (isSupportedImage) "Фото" else name.ifBlank { "Файл" } },
             mime = root.str("mime").ifBlank { safeMime },
             size = root.optLong("size", bytes.size.toLong()),
         )
@@ -1215,8 +1249,16 @@ class AndroidAppRepository(context: Context) : AppRepository {
     }
 
     override suspend fun downloadChatAttachment(chatId: String, attachmentId: String, isImage: Boolean): ByteArray = withContext(Dispatchers.IO) {
-        val path = if (isImage) "/api/v1/chats/$chatId/attachments/$attachmentId" else "/api/v1/chats/$chatId/files/$attachmentId"
-        requestBytes(path)
+        val primary = if (isImage) "/api/v1/chats/$chatId/attachments/$attachmentId" else "/api/v1/chats/$chatId/files/$attachmentId"
+        try {
+            requestBytes(primary)
+        } catch (e: ApiException) {
+            if (isImage && e.code == 404) {
+                requestBytes("/api/v1/chats/$chatId/files/$attachmentId")
+            } else {
+                throw e
+            }
+        }
     }
 
     override suspend fun clearChat(chatId: String) = withContext(Dispatchers.IO) {
@@ -1338,22 +1380,56 @@ class AndroidAppRepository(context: Context) : AppRepository {
         )
     }
 
-    override suspend fun createMeeting(personId: String, startsAt: String, location: String, title: String, message: String): Meeting = withContext(Dispatchers.IO) {
+    override suspend fun getAvailableTables(date: String, time: String): List<MeetingTableSlot> = withContext(Dispatchers.IO) {
+        val cleanDate = date.trim()
+        val cleanTime = time.trim().take(5)
+        if (cleanDate.isEmpty() || cleanTime.isEmpty()) return@withContext emptyList()
+        val path = "/api/v1/meetings/tables/available?date=${encodeQuery(cleanDate)}&time=${encodeQuery(cleanTime)}"
+        val raw = request("GET", path)
+        parseJsonItems(raw).mapNotNull { item ->
+            val tableId = item.firstStr("table_id", "tableId", "id")
+            if (tableId.isBlank()) null else MeetingTableSlot(
+                tableId = tableId,
+                label = item.str("label"),
+                zone = item.str("zone").ifBlank { "Партнёринг" },
+                capacity = item.optInt("capacity", 2),
+                available = item.optBoolean("available", true),
+            )
+        }
+    }
+
+    override suspend fun createMeeting(
+        personId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String,
+        tableId: String,
+    ): Meeting = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("person_id", personId)
             .put("starts_at", startsAt)
             .put("location", location)
             .put("title", title)
             .put("message", message)
+        if (tableId.isNotBlank()) body.put("table_id", tableId.trim())
         parseMeeting(JSONObject(request("POST", "/api/v1/meetings", body = body)))
     }
 
-    override suspend fun counterMeeting(meetingId: String, startsAt: String, location: String, title: String, message: String): Meeting = withContext(Dispatchers.IO) {
+    override suspend fun counterMeeting(
+        meetingId: String,
+        startsAt: String,
+        location: String,
+        title: String,
+        message: String,
+        tableId: String,
+    ): Meeting = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("starts_at", startsAt)
             .put("location", location)
             .put("title", title)
             .put("message", message)
+        if (tableId.isNotBlank()) body.put("table_id", tableId.trim())
         parseMeeting(JSONObject(request("POST", "/api/v1/meetings/$meetingId/counter", body = body)))
     }
 
@@ -1543,6 +1619,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                     useCaches = false
                     instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/octet-stream")
+                    setRequestProperty("Cache-Control", "no-cache")
                     setRequestProperty("Authorization", "Bearer $authToken")
                     setRequestProperty("X-Device-Name", deviceLabel())
                     setRequestProperty("X-Device-Id", deviceId())
@@ -1959,6 +2036,9 @@ class AndroidAppRepository(context: Context) : AppRepository {
             useCaches = false
             instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
+            if (method.equals("GET", ignoreCase = true)) {
+                setRequestProperty("Cache-Control", "no-cache")
+            }
             setRequestProperty("X-Device-Name", deviceLabel())
             setRequestProperty("X-Device-Id", deviceId())
             if (token != null) setRequestProperty("Authorization", "Bearer $token")
@@ -1977,7 +2057,9 @@ class AndroidAppRepository(context: Context) : AppRepository {
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { it.readText() }
             }.orEmpty()
             if (code !in 200..299) {
-                if (code == 401 && token != null) unauthorizedListener?.invoke()
+                if (code == 401 && token != null && shouldNotifyUnauthorized(path)) {
+                    unauthorizedListener?.invoke()
+                }
                 throw apiException(code, text)
             }
             val result = text.ifBlank { "{}" }
@@ -1986,6 +2068,11 @@ class AndroidAppRepository(context: Context) : AppRepository {
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun shouldNotifyUnauthorized(path: String): Boolean {
+        val clean = path.substringBefore('?').trimEnd('/')
+        return clean != "/api/v1/me/password/change" && clean != "/api/v1/me/delete-confirm"
     }
 
     private fun apiException(code: Int, text: String): ApiException {
@@ -2104,6 +2191,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
                     readTimeout = 30000
                     useCaches = false
                     instanceFollowRedirects = false
+                    setRequestProperty("Cache-Control", "no-cache")
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("X-Device-Name", deviceLabel())
                     setRequestProperty("X-Device-Id", deviceId())
@@ -2177,6 +2265,9 @@ class AndroidAppRepository(context: Context) : AppRepository {
             phoneVisibility = obj.str("phoneVisibility").ifBlank { "after_meeting" },
             passwordSet = obj.optBoolean("passwordSet", false),
             passwordChangedAt = obj.str("passwordChangedAt"),
+            emailVerified = if (obj.has("email_verified")) obj.optBoolean("email_verified", true) else obj.optBoolean("emailVerified", true),
+            profileCompleted = if (obj.has("profile_completed")) obj.optBoolean("profile_completed", true) else obj.optBoolean("profileCompleted", true),
+            consentAcceptedAt = obj.firstStr("consent_accepted_at", "consentAcceptedAt"),
         )
     }
 
@@ -2364,8 +2455,10 @@ class AndroidAppRepository(context: Context) : AppRepository {
         location = obj.str("location"),
         title = obj.str("title"),
         status = obj.str("status"),
-        reason = obj.str("reason"),
+        reason = obj.str("reason").ifBlank { obj.str("cancel_reason") },
         message = obj.str("message"),
+        tableId = obj.str("table_id"),
+        cancelReason = obj.str("cancel_reason").ifBlank { obj.str("reason") },
     )
 
     private fun encodePathSegment(value: String): String =
@@ -2395,16 +2488,16 @@ class AndroidAppRepository(context: Context) : AppRepository {
         "pharma_bd", "pharma" -> "pharma_bd"
         "biotech_startup", "startup" -> "biotech_startup"
         "investor_vc", "investor", "vc" -> "investor_vc"
-        "academia_talent", "academia", "early_career", "student" -> "academia_talent"
+        "academia_talent", "academia_career", "academia", "early_career", "student" -> "academia_talent"
         "cro_cdmo", "cro", "cdmo" -> "cro_cdmo"
         else -> null
     }
 
     private fun normalizeRecsysStage(raw: String): String? = when (raw.trim().lowercase()) {
-        "discovery" -> "discovery"
-        "preclinical_ind", "preclinical" -> "preclinical_ind"
-        "phase_1_2", "clinical_early" -> "phase_1_2"
-        "phase_3_gmp", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
+        "discovery", "student_phd", "student_phd_cand" -> "discovery"
+        "preclinical_ind", "preclinical", "postdoc_junior" -> "preclinical_ind"
+        "phase_1_2", "clinical_early", "senior_pi" -> "phase_1_2"
+        "phase_3_gmp", "phase_3_commercial", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
         else -> null
     }
 
@@ -2883,6 +2976,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
         private const val DEBUG_LOCALHOST_BASE_URL = "http://127.0.0.1:8080"
         private const val LOGOUT_TIMEOUT_MS = 3000
         private val DEBUG_LOOPBACK_HOSTS = setOf("10.0.2.2", "127.0.0.1", "localhost", "::1")
+        private val PUBLISHED_POST_LABELS = setOf("PUBLISHED", "ADAPTED2027", "ARCHIVE2026")
         private val SENSITIVE_CACHE_PREFIXES = listOf(
             "/api/v1/auth/",
             "/api/v1/me/sessions",

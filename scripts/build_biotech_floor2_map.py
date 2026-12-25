@@ -1501,6 +1501,46 @@ def main() -> None:
             nav[box & (LY < mid)] = id_a
             nav[box & (LY >= mid)] = id_b
 
+    # Carve wide Plenary auditorium & foyer doorways + widen narrow 0.30m doorway pinches
+    # WITHOUT leaking into any masked service room!
+    # 1. Room 1055 (Зал пленарных заседаний): TWO 3.6m (12-cell) internal partition doorways
+    #    connecting the south foyer cleanly into the main plenary auditorium (west & east aisles).
+    nav[728:739, 1133:1145] = 1055  # West aisle: 12 cells = 3.6m (only crosses hollow wall cavity 1188)
+    nav[728:739, 1210:1222] = 1055  # East aisle: 12 cells = 3.6m (only crosses hollow wall cavity 1223; 7 cells west of 1232)
+
+    # 2. Room 1055 south corridor-to-foyer doorways (adjacent to 1108 with zero masked rooms):
+    #    Main doorway widened to 4.2m (14 cells) + symmetric west-side double doorway 3.9m (13 cells).
+    nav[788:792, 1182:1196] = 1055
+    nav[792:798, 1182:1196] = 1108
+    nav[788:792, 1128:1141] = 1055
+    nav[792:798, 1128:1141] = 1108
+
+    # 3. Укрытие (1251): clear 3 threshold specks outside south door 9008 & interior 8-pixel furniture speck
+    #    (zero wall triangles at (-103, 141) in floor2.bin; keeps ukrytie POI coordinate 100% synced).
+    nav[792:794, 826:835] = 1108
+    nav[762:765, 823:826] = 1251
+
+    # 4. Библиотека (1325): widen west doorway from gallery 1108 to 2.7m (9 cells; pure nav_src==0 wall).
+    nav[874:883, 1408:1410] = 1108
+    nav[874:883, 1410:1413] = 1325
+
+    # 5. WC-1 (1031): widen south entrance from gallery 1108 to 2.4m (8 cells; pure wall, east of masked 1283).
+    nav[789:791, 869:877] = 1031
+    nav[791:794, 869:877] = 1108
+
+    # 6. WC-2 (1371) & vestibule 1313: widen 1108<->1313 north entry to 2.1m (7 cells) & 1313<->1371 doorway to 2.4m (8 cells).
+    nav[872:874, 1042:1049] = 1108
+    nav[874:876, 1042:1049] = 1313
+    nav[926:934, 1039:1042] = 1371
+    nav[926:934, 1042:1044] = 1313
+
+    # 7. WC-3 (1434) & corridor 1427: widen 1427<->1434 doorway from 0.6m to 2.4m (8 cells; pure wall).
+    nav[1032:1040, 1648:1649] = 1427
+    nav[1032:1040, 1649:1652] = 1434
+
+    # 8. Вход № 1 (1108): trim 3-row (0.9m) glass-fin tip north of Escalator 31/32 landing so exit clearance >= 1.3m.
+    nav[1179:1182, 972:976] = 1108
+
     # Enforce ONE single 4-connected walkable component (drop detached border slivers)
     labeled, ncomp = ndimage.label(nav > 0)
     comp_sizes = ndimage.sum(nav > 0, labeled, range(1, ncomp + 1))
@@ -1792,11 +1832,25 @@ def main() -> None:
     wc_r = np.clip(np.floor((y1 - (w_cent[:, 1] + cy)) / res).astype(int), 0, rows - 1)
     keep_wall = near_walk[wc_r, wc_c]
 
-    # Remove wall triangles inside the 8 carved doorway openings
+    # Remove wall triangles inside the carved doorway openings (9 NW doorways + 4 wide Plenary doorways)
+    plenary_wall_cutouts = [
+        # (r0, r1_incl, c0, c1_incl) converted to local metres
+        (728, 738, 1133, 1144),  # Plenary internal west aisle (3.6m)
+        (728, 738, 1210, 1221),  # Plenary internal east aisle (3.6m)
+        (788, 797, 1182, 1195),  # Plenary south main doorway (4.2m)
+        (788, 797, 1128, 1140),  # Plenary south west double doorway (3.9m)
+    ]
     for dw in CARVED_DOORWAYS:
         xa, xb, ya, yb = dw["box"]
         in_dw = (w_cent[:, 0] >= xa - 0.15) & (w_cent[:, 0] <= xb + 0.15) & (w_cent[:, 1] >= ya - 0.15) & (w_cent[:, 1] <= yb + 0.15)
         keep_wall &= ~in_dw
+    for r_a, r_b, c_a, c_b in plenary_wall_cutouts:
+        xa = x0 + c_a * res - cx
+        xb = x0 + (c_b + 1) * res - cx
+        ya = y1 - (r_b + 1) * res - cy
+        yb = y1 - r_a * res - cy
+        in_pw = (w_cent[:, 0] >= xa - 0.15) & (w_cent[:, 0] <= xb + 0.15) & (w_cent[:, 1] >= ya - 0.15) & (w_cent[:, 1] <= yb + 0.15)
+        keep_wall &= ~in_pw
 
     # Remove any wall straying far outside public bounds
     keep_wall &= (w_cent[:, 0] >= -142.2) & (w_cent[:, 1] <= 198.6) & (w_cent[:, 1] >= -76.0)
@@ -2602,6 +2656,52 @@ def main() -> None:
     assert reach_1 == len(pois) and reach_2 == len(pois), f"Path verification failed: e1={reach_1}/{len(pois)}, e2={reach_2}/{len(pois)}"
     assert total_intrusions == 0, f"Found {total_intrusions} masked-zone intrusions across 102 paths!"
     print(f"      Shortest-path QA: {len(pois)}/{len(pois)} POIs reachable, {total_verified_paths}/{len(pois)*2} A*/Dijkstra paths verified, {total_intrusions} intrusions")
+
+    # 8a-3. Verify 1 connected 4-conn component, 51/51 POIs & 33/33 rooms reachable, and max-min clearance bounds!
+    lbl_4, ncomp_4 = ndimage.label(nav_clean > 0)
+    assert ncomp_4 == 1, f"Expected 1 4-connected walkable component, got {ncomp_4}!"
+    reach_e1_4 = bfs_reachable_from(nav_clean, tuple(poi_by_id["entrance_1"]["grid"]))
+    reach_e2_4 = bfs_reachable_from(nav_clean, tuple(poi_by_id["entrance_2"]["grid"]))
+    for rm in places_rooms:
+        ar, ac = rm["anchor"]
+        assert reach_e1_4[ar, ac] and reach_e2_4[ar, ac], f"Room {rm['id']} anchor {[ar, ac]} unreachable in 4-conn BFS!"
+    dt_clr = ndimage.distance_transform_edt(nav_clean > 0)
+    rs_c, cs_c = np.where(nav_clean > 0)
+    r_cmin, r_cmax = int(rs_c.min()), int(rs_c.max())
+    c_cmin, c_cmax = int(cs_c.min()), int(cs_c.max())
+    H_c, W_c = r_cmax - r_cmin + 1, c_cmax - c_cmin + 1
+    sub_dt_c = dt_clr[r_cmin : r_cmax + 1, c_cmin : c_cmax + 1]
+    best_clr = np.zeros((H_c, W_c), dtype=np.float32)
+    e1_r0, e1_c0 = poi_by_id["entrance_1"]["grid"][0] - r_cmin, poi_by_id["entrance_1"]["grid"][1] - c_cmin
+    best_clr[e1_r0, e1_c0] = sub_dt_c[e1_r0, e1_c0]
+    pq_c: List[Tuple[float, int, int]] = [(-float(best_clr[e1_r0, e1_c0]), e1_r0, e1_c0)]
+    while pq_c:
+        neg_v, rr, cc = heapq.heappop(pq_c)
+        val = -neg_v
+        if val < best_clr[rr, cc] - 1e-6:
+            continue
+        for dr_c, dc_c in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = rr + dr_c, cc + dc_c
+            if 0 <= nr < H_c and 0 <= nc < W_c and sub_dt_c[nr, nc] > 0:
+                nv = min(val, float(sub_dt_c[nr, nc]))
+                if nv > best_clr[nr, nc] + 1e-6:
+                    best_clr[nr, nc] = nv
+                    heapq.heappush(pq_c, (-nv, nr, nc))
+    clr_targets = [
+        ("plenary", 1.20),
+        ("ukrytie", 0.90),
+        ("library", 0.90),
+        ("wc_1", 0.90),
+        ("wc_2", 0.90),
+        ("wc_3", 0.90),
+    ]
+    clr_report = []
+    for tid_c, min_m in clr_targets:
+        gr_c, gc_c = poi_by_id[tid_c]["grid"]
+        clr_m = float(best_clr[gr_c - r_cmin, gc_c - c_cmin]) * res
+        assert clr_m >= min_m - 1e-6, f"Clearance pinch for {tid_c}: {clr_m:.3f}m < {min_m:.2f}m!"
+        clr_report.append(f"{tid_c}={clr_m:.2f}m")
+    print(f"      Clearance QA (from Вход № 1): {', '.join(clr_report)} | {len(places_rooms)}/{len(places_rooms)} rooms reachable (4-conn)")
 
     # 8b. Verify nav2.u16 and nav2.u16.gz match byte-for-byte
     raw_u16 = (OUT_DIR / "nav2.u16").read_bytes()

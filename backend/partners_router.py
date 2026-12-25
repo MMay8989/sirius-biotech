@@ -698,22 +698,95 @@ def _row_to_profile(row: sqlite3.Row) -> dict:
     }
 
 
-def get_current_user(request: Request) -> dict:
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        ).fetchone()
+    )
+
+
+def _column_exists(conn: sqlite3.Connection, table_name: str, col_name: str) -> bool:
+    return col_name in {r["name"] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _onboarding_gate_enabled() -> bool:
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        fn = getattr(mod, "onboarding_gate_enabled", None) if mod is not None else None
+        if callable(fn):
+            return bool(fn())
+    raw = os.environ.get("SBS_REQUIRE_VERIFIED_ONBOARDING")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() not in ("0", "false", "no", "off")
+    if os.environ.get("SBS_TESTING", "0").strip() == "1":
+        return False
+    return True
+
+
+def _raise_onboarding_required(email_verified: bool, profile_completed: bool) -> None:
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        err_cls = getattr(mod, "OnboardingRequiredError", None) if mod is not None else None
+        if err_cls is not None:
+            raise err_cls(email_verified, profile_completed)
+    raise HTTPException(status_code=403, detail="onboarding_required")
+
+
+def _lookup_api_user(request: Request, *, require_onboarded: bool = False) -> dict:
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Bearer token required")
     token = auth[7:].strip()
     if not token:
         raise HTTPException(status_code=401, detail="Bearer token required")
+    now = time.time()
+    token_h = _digest(token)
+    idle_expired = False
     with _get_db() as conn:
-        row = conn.execute(
-            "SELECT p.* FROM tokens t JOIN people p ON p.id=t.person_id "
-            "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
-            (_digest(token), time.time()),
-        ).fetchone()
-    if not row or ("deleted" in row.keys() and row["deleted"]):
-        raise HTTPException(status_code=401, detail="Session expired or invalid")
+        has_idle = _column_exists(conn, "tokens", "last_activity_at")
+        if has_idle:
+            row = conn.execute(
+                "SELECT p.*, t.last_activity_at, t.last_seen AS token_last_seen, t.created AS token_created "
+                "FROM tokens t JOIN people p ON p.id=t.person_id "
+                "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
+                (token_h, now),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT p.* FROM tokens t JOIN people p ON p.id=t.person_id "
+                "WHERE t.hash=? AND t.kind='api' AND t.expires>? AND p.active=1",
+                (token_h, now),
+            ).fetchone()
+        if not row or ("deleted" in row.keys() and row["deleted"]):
+            raise HTTPException(status_code=401, detail="Session expired or invalid")
+        if has_idle and row["role"] in ("admin", "organizer", "viewer"):
+            idle_sec = float(os.environ.get("SBS_ADMIN_IDLE_SECONDS") or 1800)
+            last_act = row["last_activity_at"]
+            if last_act is None:
+                last_act = row["token_last_seen"] if row["token_last_seen"] is not None else (row["token_created"] or 0.0)
+            if last_act and (now - float(last_act)) > idle_sec:
+                conn.execute("DELETE FROM tokens WHERE hash=?", (token_h,))
+                idle_expired = True
+            else:
+                conn.execute("UPDATE tokens SET last_activity_at=?, last_seen=? WHERE hash=?", (now, now, token_h))
+        if not idle_expired and require_onboarded and _onboarding_gate_enabled() and row["role"] not in ("admin", "organizer"):
+            keys = set(row.keys())
+            if "email_verified" in keys and "profile_completed" in keys:
+                if not row["email_verified"] or not row["profile_completed"]:
+                    _raise_onboarding_required(bool(row["email_verified"]), bool(row["profile_completed"]))
+    if idle_expired:
+        raise HTTPException(status_code=401, detail="Session expired due to inactivity")
     return _row_to_profile(row)
+
+
+def get_current_user(request: Request) -> dict:
+    return _lookup_api_user(request, require_onboarded=False)
+
+
+def require_onboarded_user(request: Request) -> dict:
+    return _lookup_api_user(request, require_onboarded=True)
 
 
 class StrictModel(BaseModel):
@@ -928,15 +1001,34 @@ def toggle_partner_bookmark(
 def book_partner_slot(
     partner_id: str,
     data: PartnerSlotBookRequest,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded_user),
 ):
-    slot_start = data.slot_start
+    slot_start = data.slot_start.astimezone(MSK)
     slot_end = slot_start + timedelta(minutes=SLOT_DURATION_MINUTES)
     matched_specialty = resolve_topic_specialty(data.topic)
 
     with _get_db() as conn:
         _ensure_tables(conn)
         conn.execute("BEGIN IMMEDIATE")
+        # Validate summit date bounds and future start time.
+        if _table_exists(conn, "content"):
+            min_d, max_d = datetime(2027, 5, 20).date(), datetime(2027, 5, 22).date()
+            for mod_name in ("main", "sbs_main"):
+                mod = sys.modules.get(mod_name)
+                bounds_fn = getattr(mod, "meeting_date_bounds", None) if mod is not None else None
+                if callable(bounds_fn):
+                    min_d, max_d = bounds_fn()
+                    break
+        else:
+            min_d, max_d = datetime(2027, 5, 19).date(), datetime(2027, 5, 22).date()
+        if not (min_d <= slot_start.date() <= max_d):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Booking date must be within summit dates ({min_d.isoformat()}..{max_d.isoformat()})",
+            )
+        if slot_start.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=422, detail="Booking slot must be in the future")
+
         row = _find_partner(conn, partner_id)
         if not row:
             raise HTTPException(status_code=404, detail="Partner not found")
@@ -945,17 +1037,17 @@ def book_partner_slot(
         if not reps:
             raise HTTPException(status_code=409, detail="No booth representatives available")
 
-        # Prevent same attendee from booking overlapping slots at the same booth.
+        # Prevent same attendee from booking overlapping slots across ANY booth.
         user_bookings = conn.execute(
-            "SELECT slot_start, slot_end FROM partner_slot_bookings "
-            "WHERE partner_id=? AND person_id=? AND status='confirmed'",
-            (pid, user["id"]),
+            "SELECT partner_id, slot_start, slot_end FROM partner_slot_bookings "
+            "WHERE person_id=? AND status='confirmed'",
+            (user["id"],),
         ).fetchall()
         for existing in user_bookings:
             ex_start = datetime.fromisoformat(existing["slot_start"])
             ex_end = datetime.fromisoformat(existing["slot_end"])
             if slot_start < ex_end and slot_end > ex_start:
-                raise HTTPException(status_code=409, detail="You already have a booking at this booth during this slot")
+                raise HTTPException(status_code=409, detail="You already have a booth booking during this time slot")
 
         # Skill-based candidate filtering (fall back to all reps if no rep matches specialty).
         if matched_specialty:

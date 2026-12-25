@@ -15,6 +15,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 import ru.siriusbiotech.app.PickedPhoto
 import ru.siriusbiotech.app.currentMoscowClock
@@ -625,6 +626,7 @@ class AppState(private val repo: AppRepository) {
     private val typingActive = mutableSetOf<String>()
     private val typingJobs = mutableMapOf<String, Job>()
     private var unauthorizedHandling = false
+    private var loggingOut = false
 
     val threads: SnapshotStateMap<String, List<ChatMessage>> = mutableStateMapOf()
     val attachmentBytes: SnapshotStateMap<String, ByteArray> = mutableStateMapOf()
@@ -660,6 +662,14 @@ class AppState(private val repo: AppRepository) {
     private var flushingOutgoing = false
     val meetingOptions: SnapshotStateMap<String, MeetingOptions> = mutableStateMapOf()
     val meetingOptionsLoading: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    val availableTablesBySlot: SnapshotStateMap<String, List<MeetingTableSlot>> = mutableStateMapOf()
+    val availableTablesLoading: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    var activeAvailableTableNumbers by mutableStateOf<Set<Int>?>(null)
+        private set
+    var newsRefreshing by mutableStateOf(false)
+        private set
+    var checkedInMeetingIds by mutableStateOf<Set<String>>(emptySet())
+        private set
     var creatingChat by mutableStateOf(false)
         private set
     var meetingActionId by mutableStateOf<String?>(null)
@@ -995,6 +1005,14 @@ class AppState(private val repo: AppRepository) {
                     }
                 }
                 "notification" -> refreshServerNotifications()
+                "content_updated" -> {
+                    if (!isGuest && profile != null) {
+                        loadPolls()
+                        loadPartners()
+                        refreshPeopleQuietly()
+                        refreshNews()
+                    }
+                }
             }
         }
     }
@@ -1024,7 +1042,7 @@ class AppState(private val repo: AppRepository) {
                 mutedPeople = if (currentlyMuted) mutedPeople - personId else mutedPeople + personId
                 showToast(if (currentlyMuted) "Беззвучный режим выключен" else "Беззвучный режим включён")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось изменить беззвучный режим")
+                showErrorToast(e, "Не удалось изменить беззвучный режим")
             }
         }
     }
@@ -1072,17 +1090,35 @@ class AppState(private val repo: AppRepository) {
                     isGuest = false
                     outgoingQueue.clear()
                     outgoingQueue.addAll(runCatching { repo.loadCachedOutbox() }.getOrDefault(emptyList()))
+                    if (isProfileMarkedOnboardingRequired(restored)) {
+                        beginServerOnboardingFlow(restored)
+                        return@launch
+                    }
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
                     delay(1500)
-                    load.await()
-                    stage = AppStage.Main
-                    tab = MainTab.Home
-                    stack = emptyList()
-                    flushOutgoingQueue()
+                    try {
+                        load.await()
+                        stage = AppStage.Main
+                        tab = MainTab.Home
+                        stack = emptyList()
+                        flushOutgoingQueue()
+                    } catch (e: Exception) {
+                        if (isOnboardingRequiredError(e)) {
+                            val current = runCatching { repo.getProfile() }.getOrNull() ?: restored
+                            beginServerOnboardingFlow(current)
+                        } else {
+                            stage = AppStage.Welcome
+                        }
+                    }
                 }
-            } catch (_: Exception) {
-                stage = AppStage.Welcome
+            } catch (e: Exception) {
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    stage = AppStage.Welcome
+                }
             }
         }
     }
@@ -1155,6 +1191,9 @@ class AppState(private val repo: AppRepository) {
             groupLoading.clear()
             meetingOptions.clear()
             meetingOptionsLoading.clear()
+            availableTablesBySlot.clear()
+            availableTablesLoading.clear()
+            activeAvailableTableNumbers = null
             lastSyncAt = currentMoscowClock()
             repo.saveLastSyncAt(lastSyncAt)
             warmChatCache()
@@ -1175,11 +1214,14 @@ class AppState(private val repo: AppRepository) {
     }
 
     private suspend fun refreshPeopleQuietly() {
+        if (isGuest || profile == null) return
         try {
             val boot = repo.loadBootstrap()
-            sessions = boot.sessions
-            posts = boot.posts
-            people = boot.people
+            if (!isGuest && profile != null) {
+                sessions = boot.sessions
+                posts = boot.posts
+                people = boot.people
+            }
         } catch (_: Exception) {
             // background refresh error keeps the current snapshot
         }
@@ -1215,19 +1257,27 @@ class AppState(private val repo: AppRepository) {
         return "onboarding_required" in msg ||
             "onboarding required" in msg ||
             "verify_email" in msg ||
-            "email_verification_required" in msg
+            "email_verification_required" in msg ||
+            "profile_completed" in msg ||
+            "email_verified" in msg
     }
 
     private fun isProfileMarkedOnboardingRequired(user: UserProfile): Boolean =
-        user.role.equals("onboarding_required", ignoreCase = true)
+        user.role.equals("onboarding_required", ignoreCase = true) ||
+            !user.profileCompleted ||
+            !user.emailVerified
 
     private fun beginServerOnboardingFlow(user: UserProfile?, notice: String? = null) {
         if (user != null) {
             profile = user
-            initOnboarding(user)
             onboardingRequiresConsent = true
-            onboardingConsentAccepted = false
-            onboardingNotice = notice ?: "Заполните обязательные данные профиля и подтвердите согласие"
+            initOnboarding(user)
+            onboardingConsentAccepted = user.consentAcceptedAt.isNotBlank()
+            onboardingNotice = notice ?: if (!user.emailVerified) {
+                "Подтвердите электронную почту (вход по коду), заполните профиль и подтвердите согласие"
+            } else {
+                "Заполните обязательные данные профиля и подтвердите согласие"
+            }
             onboardingStep = 0
             onboardingError = null
             loginError = null
@@ -1269,7 +1319,8 @@ class AppState(private val repo: AppRepository) {
                     stack = emptyList()
                 } catch (e: Exception) {
                     if (isOnboardingRequiredError(e)) {
-                        beginServerOnboardingFlow(loggedIn)
+                        val current = runCatching { repo.getProfile() }.getOrNull() ?: loggedIn
+                        beginServerOnboardingFlow(current)
                     } else {
                         repo.logout()
                         profile = null
@@ -1397,7 +1448,7 @@ class AppState(private val repo: AppRepository) {
                 otpChallengeId = ""
                 otpEmail = ""
                 otpDemoCode = ""
-                if (profileCompleteForMain(details)) {
+                if (profileCompleteForMain(details) && !isProfileMarkedOnboardingRequired(details)) {
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
                     delay(1500)
@@ -1408,20 +1459,31 @@ class AppState(private val repo: AppRepository) {
                         stack = emptyList()
                         authScreen = AuthScreen.Login
                     } catch (e: Exception) {
-                        repo.logout()
-                        profile = null
-                        stage = AppStage.Login
-                        authScreen = AuthScreen.Login
-                        loginError = e.message ?: "Не удалось загрузить данные"
+                        if (isOnboardingRequiredError(e)) {
+                            beginServerOnboardingFlow(details)
+                        } else {
+                            repo.logout()
+                            profile = null
+                            stage = AppStage.Login
+                            authScreen = AuthScreen.Login
+                            loginError = e.message ?: "Не удалось загрузить данные"
+                        }
                     }
                 } else {
+                    onboardingRequiresConsent = !details.profileCompleted || details.consentAcceptedAt.isBlank()
                     initOnboarding(details)
+                    onboardingConsentAccepted = details.consentAcceptedAt.isNotBlank() || !onboardingRequiresConsent
                     onboardingStep = 0
                     onboardingError = null
                     authScreen = AuthScreen.Onboarding
                 }
             } catch (e: Exception) {
-                loginError = e.message ?: "Неверный или просроченный код"
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    beginServerOnboardingFlow(partial)
+                } else {
+                    loginError = e.message ?: "Неверный или просроченный код"
+                }
             } finally {
                 loginBusy = false
             }
@@ -1429,7 +1491,9 @@ class AppState(private val repo: AppRepository) {
     }
 
     private fun profileCompleteForMain(details: UserProfile): Boolean =
-        details.surname.isNotBlank() &&
+        details.profileCompleted &&
+            details.emailVerified &&
+            details.surname.isNotBlank() &&
             details.givenName.isNotBlank() &&
             details.category.isNotBlank() &&
             details.company.isNotBlank() &&
@@ -1463,7 +1527,8 @@ class AppState(private val repo: AppRepository) {
                     authScreen = AuthScreen.Login
                 } catch (e: Exception) {
                     if (isOnboardingRequiredError(e)) {
-                        beginServerOnboardingFlow(loggedIn)
+                        val current = runCatching { repo.getProfile() }.getOrNull() ?: loggedIn
+                        beginServerOnboardingFlow(current)
                     } else {
                         repo.logout()
                         profile = null
@@ -1506,10 +1571,15 @@ class AppState(private val repo: AppRepository) {
         when {
             onboardingStep > 0 -> onboardingStep -= 1
             else -> {
-                repo.logout()
-                profile = null
-                authScreen = AuthScreen.Login
-                authCandidates = emptyList()
+                scope.launch {
+                    val completed = withTimeoutOrNull(2500L) {
+                        runCatching { repo.logoutRemote() }.isSuccess
+                    } ?: false
+                    if (!completed) runCatching { repo.logout() }
+                    profile = null
+                    authScreen = AuthScreen.Login
+                    authCandidates = emptyList()
+                }
             }
         }
     }
@@ -1540,27 +1610,37 @@ class AppState(private val repo: AppRepository) {
                 onboardingStep = 2
             }
             2 -> onboardingStep = 3
-            3 -> onboardingStep = 4
+            3 -> if (profile?.passwordSet == true) finishOnboarding(null) else onboardingStep = 4
             else -> Unit
         }
     }
 
     fun onboardingStepNext() {
         onboardingError = null
-        if (onboardingStep < 4) onboardingStep += 1
+        when {
+            onboardingStep == 3 && profile?.passwordSet == true -> finishOnboarding(null)
+            onboardingStep < 4 -> onboardingStep += 1
+        }
     }
 
     fun finishOnboarding(password: String?) {
         if (onboardingBusy) return
-        val cleanPassword = password?.trim().orEmpty()
+        val passwordAlreadySet = profile?.passwordSet == true
+        val cleanPassword = if (passwordAlreadySet) "" else password?.trim().orEmpty()
         if (cleanPassword.isNotEmpty() && cleanPassword.length < 12) {
             onboardingError = "Пароль должен быть не короче 12 символов"
+            return
+        }
+        if (onboardingRequiresConsent && !onboardingConsentAccepted) {
+            onboardingStep = 0
+            onboardingError = "Подтвердите согласие на обработку персональных данных"
             return
         }
         scope.launch {
             onboardingBusy = true
             onboardingError = null
             try {
+                val consentFlag = if (onboardingConsentAccepted) true else null
                 var updated = repo.patchOwnProfile(
                     OwnProfilePatch(
                         surname = draftSurname.trim(),
@@ -1572,9 +1652,12 @@ class AppState(private val repo: AppRepository) {
                         phone = draftPhone.trim(),
                         bio = draftBio.trim(),
                         interests = draftInterests,
+                        consent = consentFlag,
                     ),
                 )
-                if (cleanPassword.isNotEmpty()) updated = repo.setPassword(cleanPassword)
+                if (cleanPassword.isNotEmpty() && !updated.passwordSet) {
+                    updated = repo.setPassword(cleanPassword)
+                }
                 profile = updated
                 onboardingDone = true
                 onboardingRequiresConsent = false
@@ -1592,7 +1675,7 @@ class AppState(private val repo: AppRepository) {
                 } catch (e: Exception) {
                     stage = AppStage.Login
                     authScreen = AuthScreen.Onboarding
-                    onboardingStep = 4
+                    onboardingStep = if (updated.passwordSet) 3 else 4
                     onboardingError = e.message ?: "Не удалось загрузить данные"
                 }
             } catch (e: Exception) {
@@ -1713,7 +1796,7 @@ class AppState(private val repo: AppRepository) {
                 selectedMapPoiId = null
                 _pendingAutoRoutePoiId.value = null
                 bookedPartnerSlots = emptyList()
-                loadPolls()
+                polls = emptyList()
                 threads.clear()
                 groupInfo.clear()
                 pendingForwards.clear()
@@ -1737,7 +1820,7 @@ class AppState(private val repo: AppRepository) {
                 stage = AppStage.Main
             } catch (e: Exception) {
                 if (e is ApiException && e.code == 0) isOffline = true
-                showToast(e.message ?: "Не удалось открыть гостевой режим")
+                showErrorToast(e, "Не удалось открыть гостевой режим")
             }
         }
     }
@@ -1867,7 +1950,8 @@ class AppState(private val repo: AppRepository) {
             if (profile == null && stage != AppStage.Main && stage != AppStage.Splash) return@launch
             unauthorizedHandling = true
             try {
-                logout()
+                logoutSuspending()
+                showToast("Сессия завершена. Войдите снова.")
             } finally {
                 unauthorizedHandling = false
             }
@@ -1875,7 +1959,28 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun logout() {
-        repo.logout()
+        if (loggingOut) return
+        scope.launch { logoutSuspending() }
+    }
+
+    suspend fun logoutSuspending() {
+        if (loggingOut) return
+        loggingOut = true
+        stopAllTyping()
+        try {
+            val completed = withTimeoutOrNull(2500L) {
+                runCatching { repo.logoutRemote() }.isSuccess
+            } ?: false
+            if (!completed) {
+                runCatching { repo.logout() }
+            }
+        } finally {
+            resetLocalStateAfterLogout()
+            loggingOut = false
+        }
+    }
+
+    private fun resetLocalStateAfterLogout() {
         profile = null
         isGuest = false
         toastMessage = null
@@ -1930,6 +2035,10 @@ class AppState(private val repo: AppRepository) {
         groupLoading.clear()
         meetingOptions.clear()
         meetingOptionsLoading.clear()
+        availableTablesBySlot.clear()
+        availableTablesLoading.clear()
+        activeAvailableTableNumbers = null
+        checkedInMeetingIds = emptySet()
         meetingActionId = null
         bookingSubmitting = false
         bookingError = null
@@ -2010,6 +2119,27 @@ class AppState(private val repo: AppRepository) {
 
     fun openNewsFeed() {
         stack = stack + Route.NewsFeed
+        refreshNews()
+    }
+
+    fun refreshNews() {
+        if (newsRefreshing) return
+        scope.launch {
+            newsRefreshing = true
+            try {
+                val fresh = runCatching { repo.getNews() }.getOrDefault(emptyList())
+                if (fresh.isNotEmpty()) {
+                    posts = fresh
+                } else {
+                    val boot = if (isGuest || profile == null) repo.loadPublicBootstrap() else repo.loadBootstrap()
+                    posts = boot.posts
+                }
+            } catch (e: Exception) {
+                if (isConnectivityFailure(e)) isOffline = true
+            } finally {
+                newsRefreshing = false
+            }
+        }
     }
 
     fun openMeetingsHub() {
@@ -2151,7 +2281,7 @@ class AppState(private val repo: AppRepository) {
                     otherName?.takeIf { it.isNotBlank() },
                     statusHint.takeIf { it.isNotBlank() },
                 ).joinToString(" · ")
-                val dateIso = meeting.startsAt.take(10)
+                val dateIso = meeting.moscowDate
                 if (dateIso.isNotBlank() && meeting.startClock.isNotBlank()) {
                     coveredSlotKeys += "$poiId|$dateIso|${meeting.startClock}"
                 }
@@ -2286,7 +2416,16 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun openMapForMeeting(meeting: Meeting) {
-        val table = Regex("""стол\s*(\d+)""", RegexOption.IGNORE_CASE).find(meeting.location)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val table = Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(meeting.tableId.ifBlank { meeting.location })
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: Regex("""(?:стол|table)\s*[#-]?\s*(\d+)""", RegexOption.IGNORE_CASE)
+                .find(meeting.location)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
         val resolvedId = MapVenueData.resolvePoiForVenue(
             location = meeting.location.ifBlank { meeting.title },
             fallbackKind = "meeting",
@@ -2370,7 +2509,7 @@ class AppState(private val repo: AppRepository) {
                 refreshPeopleQuietly()
                 showToast("Фото профиля обновлено")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось загрузить фото")
+                showErrorToast(e, "Не удалось загрузить фото")
             } finally {
                 avatarUploading = false
             }
@@ -2411,7 +2550,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Скрыто. Вернуть можно в настройках")
             } catch (e: Exception) {
                 hiddenRecommendations = before
-                showToast(e.message ?: "Не удалось скрыть рекомендацию")
+                showErrorToast(e, "Не удалось скрыть рекомендацию")
             }
         }
     }
@@ -2427,7 +2566,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Участник возвращён в рекомендации")
             } catch (e: Exception) {
                 hiddenRecommendations = before
-                showToast(e.message ?: "Не удалось вернуть рекомендацию")
+                showErrorToast(e, "Не удалось вернуть рекомендацию")
             }
         }
     }
@@ -2444,7 +2583,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Пользователь заблокирован")
                 onBlocked()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось заблокировать пользователя")
+                showErrorToast(e, "Не удалось заблокировать пользователя")
             }
         }
     }
@@ -2457,7 +2596,7 @@ class AppState(private val repo: AppRepository) {
                 refreshPeopleQuietly()
                 showToast("Пользователь разблокирован")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось разблокировать пользователя")
+                showErrorToast(e, "Не удалось разблокировать пользователя")
             }
         }
     }
@@ -2631,7 +2770,7 @@ class AppState(private val repo: AppRepository) {
                 repo.confirmAccountDeletion(code)
                 deleteBusy = false
                 deleteChallenge = null
-                logout()
+                logoutSuspending()
                 showToast("Аккаунт удалён")
             } catch (e: Exception) {
                 deleteBusy = false
@@ -2751,7 +2890,7 @@ class AppState(private val repo: AppRepository) {
                 refreshThread(groupId)
                 showToast("Настройки доступа сохранены")
             } catch (e: Exception) {
-                groupError = e.message ?: "Не удалось сохранить настройки доступа"
+                groupError = userErrorMessage(e, "Не удалось сохранить настройки доступа")
                 showToast(groupError ?: "Не удалось сохранить настройки доступа")
             } finally {
                 groupActionBusy = false
@@ -2773,7 +2912,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Участники добавлены")
                 onUpdated()
             } catch (e: Exception) {
-                groupError = e.message ?: "Не удалось добавить участников"
+                groupError = userErrorMessage(e, "Не удалось добавить участников")
                 showToast(groupError ?: "Не удалось добавить участников")
             } finally {
                 groupActionBusy = false
@@ -2789,7 +2928,7 @@ class AppState(private val repo: AppRepository) {
                 groupInfo[groupId] = repo.updateGroupMemberRole(groupId, personId, role)
                 refreshThread(groupId)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось изменить роль")
+                showErrorToast(e, "Не удалось изменить роль")
             } finally {
                 groupActionBusy = false
             }
@@ -2806,7 +2945,7 @@ class AppState(private val repo: AppRepository) {
                 refreshThread(groupId)
                 showToast("Участник удалён")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось удалить участника")
+                showErrorToast(e, "Не удалось удалить участника")
             } finally {
                 groupActionBusy = false
             }
@@ -2822,7 +2961,7 @@ class AppState(private val repo: AppRepository) {
                 cleanupLeftGroup(groupId)
                 showToast("Вы вышли из группы")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось покинуть группу")
+                showErrorToast(e, "Не удалось покинуть группу")
             } finally {
                 groupActionBusy = false
             }
@@ -2838,7 +2977,7 @@ class AppState(private val repo: AppRepository) {
                 cleanupLeftGroup(groupId)
                 showToast("Группа удалена")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось удалить группу")
+                showErrorToast(e, "Не удалось удалить группу")
             } finally {
                 groupActionBusy = false
             }
@@ -2865,22 +3004,39 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             refreshing = true
             try {
+                if (isGuest || profile == null) {
+                    val boot = repo.loadPublicBootstrap()
+                    if (isGuest || profile == null) {
+                        sessions = boot.sessions
+                        posts = boot.posts
+                        if (boot.partners.isNotEmpty()) partners = boot.partners
+                        loadPartners()
+                        val usedCache = repo.consumeCacheFallback() || !repo.isNetworkAvailable()
+                        isOffline = usedCache
+                        if (!usedCache) {
+                            lastSyncAt = currentMoscowClock()
+                            repo.saveLastSyncAt(lastSyncAt)
+                        }
+                    }
+                    return@launch
+                }
                 val boot = repo.loadBootstrap()
                 val currentProfile = repo.getProfile()
-                val fav = repo.getFavorites()
-                val loadedChats = repo.getChats()
-                val loadedMeetings = repo.getMeetings()
+                val fav = runCatching { repo.getFavorites() }.getOrNull()
+                val loadedChats = runCatching { repo.getChats() }.getOrNull()
+                val loadedMeetings = runCatching { repo.getMeetings() }.getOrNull()
                 val hidden = runCatching { repo.getHiddenRecommendations() }.getOrNull()
                 val blocked = runCatching { repo.getBlockedUsers() }.getOrNull()
                 val sessionsList = runCatching { repo.getSessions() }.getOrNull()
+                if (isGuest || profile == null) return@launch
                 profile = currentProfile
                 sessions = boot.sessions
                 posts = boot.posts
                 people = boot.people
                 if (boot.partners.isNotEmpty()) partners = boot.partners
-                favorites = fav
-                chats = loadedChats.sortedByDescending { it.updatedAt }
-                meetings = loadedMeetings
+                if (fav != null) favorites = fav
+                if (loadedChats != null) chats = loadedChats.sortedByDescending { it.updatedAt }
+                if (loadedMeetings != null) meetings = loadedMeetings
                 if (hidden != null) hiddenRecommendations = hidden
                 if (blocked != null) blockedUsers = blocked
                 if (sessionsList != null) accountSessions = sessionsList
@@ -2903,8 +3059,15 @@ class AppState(private val repo: AppRepository) {
                     flushOutgoingQueue()
                 }
             } catch (e: Exception) {
+                if (e is ApiException && e.code == 401) {
+                    if (!isGuest) {
+                        handleUnauthorizedSession()
+                        if (showToast) showToast("Сессия завершена. Войдите снова.")
+                    }
+                    return@launch
+                }
                 if (e is ApiException && e.code == 0) isOffline = true
-                if (showToast) showToast(e.message ?: "Не удалось обновить данные")
+                if (showToast) showErrorToast(e, "Не удалось обновить данные")
             } finally {
                 refreshing = false
             }
@@ -2989,9 +3152,44 @@ class AppState(private val repo: AppRepository) {
         toastMessage = null
     }
 
+    private fun isAuthRequiredMessage(message: String): Boolean {
+        val lower = message.trim().lowercase()
+        return lower == "bearer token required" ||
+            "bearer token" in lower ||
+            lower == "unauthorized" ||
+            lower == "authentication required" ||
+            lower.startsWith("authentication required") ||
+            lower.startsWith("session expired") ||
+            lower == "invalid or expired token"
+    }
+
+    private fun normalizeToastMessage(message: String): String {
+        val trimmed = message.trim()
+        return if (isAuthRequiredMessage(trimmed)) {
+            "Требуется повторный вход в аккаунт"
+        } else {
+            trimmed
+        }
+    }
+
+    private fun userErrorMessage(e: Throwable, fallback: String): String {
+        if (e is ApiException && e.code == 401) {
+            return "Требуется повторный вход в аккаунт"
+        }
+        val raw = e.message?.trim().orEmpty()
+        if (raw.isBlank()) return fallback
+        return normalizeToastMessage(raw)
+    }
+
     private fun showToast(message: String) {
-        toastMessage = message
+        val normalized = normalizeToastMessage(message)
+        if (normalized.isBlank()) return
+        toastMessage = normalized
         toastId += 1
+    }
+
+    private fun showErrorToast(e: Throwable, fallback: String) {
+        showToast(userErrorMessage(e, fallback))
     }
 
     private fun persistReadNotificationIds() {
@@ -3023,7 +3221,7 @@ class AppState(private val repo: AppRepository) {
             } catch (e: Exception) {
                 favorites = before
                 sessions = beforeSessions
-                showToast(e.message ?: "Не удалось сохранить избранное")
+                showErrorToast(e, "Не удалось сохранить избранное")
             }
         }
     }
@@ -3042,7 +3240,7 @@ class AppState(private val repo: AppRepository) {
                 sessions = sessions.map { if (it.id == sessionId) updated else it }
             } catch (e: Exception) {
                 sessions = before
-                showToast(e.message ?: "Не удалось изменить расписание")
+                showErrorToast(e, "Не удалось изменить расписание")
             }
         }
     }
@@ -3087,7 +3285,7 @@ class AppState(private val repo: AppRepository) {
                 meeting.id != excludeMeetingId &&
                 meeting.status == "accepted" &&
                 (meeting.ownerId == me || meeting.personId == me) &&
-                meeting.startsAt.take(10) == date
+                meeting.moscowDate == date
             ) {
                 val mStart = clockMinutes(meeting.startClock)
                 val mEnd = clockMinutes(meeting.endClock)
@@ -3120,7 +3318,7 @@ class AppState(private val repo: AppRepository) {
                     }
                 )
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось обновить встречу")
+                showErrorToast(e, "Не удалось обновить встречу")
             } finally {
                 meetingActionId = null
             }
@@ -3143,7 +3341,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Встреча отменена")
                 onSuccess()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось отменить встречу")
+                showErrorToast(e, "Не удалось отменить встречу")
             } finally {
                 meetingActionId = null
             }
@@ -3159,17 +3357,89 @@ class AppState(private val repo: AppRepository) {
             try {
                 meetingOptions[personId] = repo.getMeetingOptions(personId)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось загрузить свободные слоты")
+                showErrorToast(e, "Не удалось загрузить свободные слоты")
             } finally {
                 meetingOptionsLoading[personId] = false
             }
         }
     }
 
-    private fun meetingErrorMessage(e: Exception, conflictMessage: String): String = when {
-        e is ApiException && e.code == 409 -> conflictMessage
-        e is ApiException && e.code == 422 -> "Проверьте выбранные данные встречи"
-        else -> e.message ?: "Не удалось отправить встречу"
+    fun availableTablesSlotKey(date: String, time: String): String =
+        "${date.take(10)}|${time.take(5)}"
+
+    fun availableTablesFor(date: String, time: String): List<MeetingTableSlot>? =
+        availableTablesBySlot[availableTablesSlotKey(date, time)]
+
+    fun loadAvailableTables(date: String, time: String, force: Boolean = false) {
+        val cleanDate = date.take(10)
+        val cleanTime = time.take(5)
+        if (cleanDate.length != 10 || cleanTime.length != 5) return
+        val key = availableTablesSlotKey(cleanDate, cleanTime)
+        if (!force && availableTablesBySlot.containsKey(key)) {
+            val cached = availableTablesBySlot[key].orEmpty()
+            activeAvailableTableNumbers = cached
+                .filter { it.available }
+                .mapNotNull { it.tableNumber }
+                .toSet()
+                .takeIf { cached.isNotEmpty() }
+            return
+        }
+        if (availableTablesLoading[key] == true) return
+        scope.launch {
+            availableTablesLoading[key] = true
+            try {
+                val slots = repo.getAvailableTables(cleanDate, cleanTime)
+                if (slots.isNotEmpty()) {
+                    availableTablesBySlot[key] = slots
+                    activeAvailableTableNumbers = slots
+                        .filter { it.available }
+                        .mapNotNull { it.tableNumber }
+                        .toSet()
+                }
+            } catch (_: Exception) {
+                // Gracefully fall back to local meeting table filtering when offline or unsupported
+            } finally {
+                availableTablesLoading[key] = false
+            }
+        }
+    }
+
+    private fun meetingErrorMessage(e: Exception, conflictMessage: String): String {
+        if (e is ApiException && e.code == 401) {
+            return "Требуется повторный вход в аккаунт"
+        }
+        val raw = e.message.orEmpty().trim()
+        val lower = raw.lowercase()
+        return when {
+            isAuthRequiredMessage(raw) -> "Требуется повторный вход в аккаунт"
+            e is ApiException && e.code == 409 -> when {
+                "no free meeting tables" in lower || "нет свободных стол" in lower ->
+                    if (lang == "en") "No free tables available for this time slot. Choose another time or custom location."
+                    else "На это время нет свободных столов. Выберите другой слот или укажите своё место."
+                "table" in lower || "стол" in lower ->
+                    if (lang == "en") "Selected table is already booked for this time slot. Choose another table."
+                    else "Выбранный стол уже занят на это время. Выберите другой стол."
+                "not available" in lower || "недоступен" in lower || "availability" in lower ->
+                    if (lang == "en") "Participant is not available in this time slot. Choose another time."
+                    else "Участник недоступен в выбранное время. Выберите другой слот."
+                "only pending" in lower || "reschedul" in lower || "перенес" in lower ->
+                    if (lang == "en") "Only pending meetings can be rescheduled. Cancel and book a new meeting instead."
+                    else "Перенести можно только ожидающую встречу. Отмените текущую и назначьте новую."
+                "already booked" in lower || "время уже занято" in lower ->
+                    conflictMessage
+                raw.isNotBlank() -> raw
+                else -> conflictMessage
+            }
+            e is ApiException && e.code == 422 ->
+                raw.ifBlank {
+                    if (lang == "en") "Check selected meeting details"
+                    else "Проверьте выбранные данные встречи"
+                }
+            else -> raw.ifBlank {
+                if (lang == "en") "Failed to send meeting request"
+                else "Не удалось отправить встречу"
+            }
+        }
     }
 
     fun createBooking(
@@ -3179,6 +3449,7 @@ class AppState(private val repo: AppRepository) {
         table: Int,
         title: String,
         message: String,
+        customLocation: String = "",
         onSuccess: () -> Unit,
     ) {
         val cleanTitle = title.trim()
@@ -3190,23 +3461,29 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             bookingSubmitting = true
             bookingError = null
+            val startClock = slotRange.substringBefore('–')
+            val cleanCustomLocation = customLocation.trim()
+            val resolvedLocation = cleanCustomLocation.ifBlank { "Стол $table, партнёринг" }
+            val resolvedTableId = if (cleanCustomLocation.isBlank() && table > 0) "table-$table" else ""
             try {
-                val startClock = slotRange.substringBefore('–')
                 val created = repo.createMeeting(
                     personId = personId,
                     startsAt = meetingSlotIso(date, startClock),
-                    location = "Стол $table, партнёринг",
+                    location = resolvedLocation,
                     title = cleanTitle,
                     message = message.trim(),
+                    tableId = resolvedTableId,
                 )
                 meetings = meetings + created
                 meetingOptions.remove(personId)
+                availableTablesBySlot.remove(availableTablesSlotKey(date, startClock))
                 stack = stack.dropLastWhile { it is Route.Booking } + Route.BookingSuccess(created.id, isCounter = false)
                 onSuccess()
             } catch (e: Exception) {
                 bookingError = meetingErrorMessage(e, "Это время уже занято. Выберите другой слот.")
                 showToast(bookingError ?: "Не удалось создать встречу")
                 loadMeetingOptions(personId, force = true)
+                loadAvailableTables(date, startClock, force = true)
             } finally {
                 bookingSubmitting = false
             }
@@ -3220,6 +3497,7 @@ class AppState(private val repo: AppRepository) {
         table: Int,
         title: String,
         message: String,
+        customLocation: String = "",
         onSuccess: () -> Unit,
     ) {
         val original = meetings.firstOrNull { it.id == meetingId }
@@ -3234,19 +3512,24 @@ class AppState(private val repo: AppRepository) {
         scope.launch {
             bookingSubmitting = true
             bookingError = null
+            val startClock = slotRange.substringBefore('–')
+            val cleanCustomLocation = customLocation.trim()
+            val resolvedLocation = cleanCustomLocation.ifBlank { "Стол $table, партнёринг" }
+            val resolvedTableId = if (cleanCustomLocation.isBlank() && table > 0) "table-$table" else ""
             try {
-                val startClock = slotRange.substringBefore('–')
                 val created = repo.counterMeeting(
                     meetingId = meetingId,
                     startsAt = meetingSlotIso(date, startClock),
-                    location = "Стол $table, партнёринг",
+                    location = resolvedLocation,
                     title = cleanTitle,
                     message = message.trim(),
+                    tableId = resolvedTableId,
                 )
                 val closedStatus = if (original.ownerId == me) "cancelled" else "declined"
                 val closed = original.copy(status = closedStatus, reason = "Предложено другое время")
                 meetings = meetings.map { if (it.id == meetingId) closed else it } + created
                 meetingOptions.remove(otherId)
+                availableTablesBySlot.remove(availableTablesSlotKey(date, startClock))
                 stack = stack.dropLastWhile { it is Route.CounterOffer } +
                     Route.BookingSuccess(created.id, isCounter = true)
                 onSuccess()
@@ -3254,6 +3537,7 @@ class AppState(private val repo: AppRepository) {
                 bookingError = meetingErrorMessage(e, "Это время уже занято. Выберите другое время.")
                 showToast(bookingError ?: "Не удалось предложить другое время")
                 loadMeetingOptions(otherId, force = true)
+                loadAvailableTables(date, startClock, force = true)
             } finally {
                 bookingSubmitting = false
             }
@@ -3308,7 +3592,7 @@ class AppState(private val repo: AppRepository) {
                     isOffline = true
                     mergePending(chatId, emptyList())
                 } else {
-                    showToast(e.message ?: "Не удалось загрузить сообщения")
+                    showErrorToast(e, "Не удалось загрузить сообщения")
                 }
             } finally {
                 threadLoading[chatId] = false
@@ -3411,7 +3695,7 @@ class AppState(private val repo: AppRepository) {
                     showToast("Нет соединения. Сообщение отправится позже")
                 } else {
                     threads[chatId] = threads[chatId].orEmpty().filterNot { it.id == tempId }
-                    showToast(e.message ?: "Сообщение не отправлено")
+                    showErrorToast(e, "Сообщение не отправлено")
                 }
             } finally {
                 threadSending[chatId] = false
@@ -3495,7 +3779,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     private fun flushOutgoingQueue() {
-        if (isOffline || flushingOutgoing || outgoingQueue.isEmpty()) return
+        if (isGuest || profile == null || isOffline || flushingOutgoing || outgoingQueue.isEmpty()) return
         scope.launch {
             flushingOutgoing = true
             try {
@@ -3514,7 +3798,7 @@ class AppState(private val repo: AppRepository) {
                             threads[item.chatId] = threads[item.chatId].orEmpty().filterNot { it.id == item.tempId }
                             item.tempAttachmentIds.forEach { attachmentBytes.remove(it) }
                             outgoingQueue.remove(item)
-                            showToast(e.message ?: "Сообщение не отправлено")
+                            showErrorToast(e, "Сообщение не отправлено")
                         }
                     } finally {
                         threadSending[item.chatId] = false
@@ -3569,7 +3853,7 @@ class AppState(private val repo: AppRepository) {
                     isOffline = true
                     queuePendingAttachments(chatId, attachments, text, replyToId, onSent)
                 } else {
-                    showToast(e.message ?: "Не удалось отправить вложения")
+                    showErrorToast(e, "Не удалось отправить вложения")
                 }
             } finally {
                 chatAttachmentSending[chatId] = false
@@ -3585,7 +3869,7 @@ class AppState(private val repo: AppRepository) {
                 refreshChatsQuietly()
                 showToast("Сообщение удалено")
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось удалить сообщение")
+                showErrorToast(e, "Не удалось удалить сообщение")
             }
         }
     }
@@ -3635,7 +3919,7 @@ class AppState(private val repo: AppRepository) {
                 refreshChatsQuietly()
                 onSent()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось переслать сообщение")
+                showErrorToast(e, "Не удалось переслать сообщение")
             } finally {
                 chatAttachmentSending[chatId] = false
             }
@@ -3649,7 +3933,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 attachmentBytes[attachmentId] = repo.downloadChatAttachment(chatId, attachmentId, isImage)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось загрузить вложение")
+                showErrorToast(e, "Не удалось загрузить вложение")
             } finally {
                 attachmentLoading[attachmentId] = false
             }
@@ -3665,7 +3949,7 @@ class AppState(private val repo: AppRepository) {
                 showToast("Чат очищен")
                 onCleared()
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось очистить чат")
+                showErrorToast(e, "Не удалось очистить чат")
             }
         }
     }
@@ -3685,7 +3969,7 @@ class AppState(private val repo: AppRepository) {
                 chats = (chats.filterNot { it.id == chat.id } + chat).sortedByDescending { it.updatedAt }
                 openChat(chat.id)
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось создать диалог")
+                showErrorToast(e, "Не удалось создать диалог")
             } finally {
                 creatingChat = false
             }
@@ -3697,6 +3981,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     private suspend fun refreshChatsQuietly() {
+        if (isGuest || profile == null) return
         try {
             chats = repo.getChats().sortedByDescending { it.updatedAt }
         } catch (e: Exception) {
@@ -3742,6 +4027,71 @@ class AppState(private val repo: AppRepository) {
         }
     }
 
+    private fun normalizeOnboardingPersonaId(raw: String): String = when (raw.trim().lowercase()) {
+        "pharma_bd", "pharma" -> "pharma_bd"
+        "biotech_startup", "startup" -> "biotech_startup"
+        "investor_vc", "investor", "vc" -> "investor_vc"
+        "academia_talent", "academia_career", "academia", "early_career", "student" -> "academia_talent"
+        "cro_cdmo", "cro", "cdmo" -> "cro_cdmo"
+        else -> raw.trim().lowercase()
+    }
+
+    private fun normalizeOnboardingStageId(raw: String): String = when (raw.trim().lowercase()) {
+        "discovery", "student_phd", "student_phd_cand" -> "discovery"
+        "preclinical_ind", "preclinical", "postdoc_junior" -> "preclinical_ind"
+        "phase_1_2", "clinical_early", "senior_pi" -> "phase_1_2"
+        "phase_3_gmp", "phase_3_commercial", "clinical_late", "commercial", "gmp" -> "phase_3_gmp"
+        else -> raw.trim().lowercase()
+    }
+
+    private fun partitionOnboardingTopics(topicIds: List<String>): Pair<List<String>, List<String>> {
+        val therapeuticAreaIds = setOf(
+            "oncology",
+            "immunology",
+            "cns_neuro",
+            "rare_orphan",
+            "metabolic_infectious",
+            "platform_agnostic",
+        )
+        val modalities = mutableListOf<String>()
+        val therapeuticAreas = mutableListOf<String>()
+        topicIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach { id ->
+            if (id.lowercase() in therapeuticAreaIds) {
+                if (therapeuticAreas.size < 5) therapeuticAreas += id
+            } else {
+                if (modalities.size < 5) modalities += id
+            }
+        }
+        return modalities to therapeuticAreas
+    }
+
+    private fun computeLocalEndowedProgress(user: UserProfile?, interest: InterestProfile): Int {
+        var pct = 35
+        if (!user?.company.isNullOrBlank() || !user?.position.isNullOrBlank()) pct += 10
+        if (user?.bio.orEmpty().trim().length >= 15) pct += 10
+        if (interest.personaRole.isNotBlank() && !interest.inferredFromMetadata) pct += 5
+        if (interest.stageFocus.isNotEmpty() && !interest.inferredFromMetadata) pct += 5
+        val userInterests = user?.interests.orEmpty().filter { it.isNotBlank() }
+        if (userInterests.isNotEmpty()) pct += 10
+        if (interest.seekingIntents.isNotEmpty()) pct += 5
+        if (interest.offeringIntents.isNotEmpty()) pct += 5
+        if (interest.modalities.isNotEmpty()) pct += 8
+        if (interest.therapeuticAreas.isNotEmpty()) pct += 7
+
+        val hasAny = userInterests.isNotEmpty() ||
+            interest.modalities.isNotEmpty() ||
+            interest.therapeuticAreas.isNotEmpty() ||
+            interest.seekingIntents.isNotEmpty() ||
+            interest.offeringIntents.isNotEmpty()
+        when {
+            !hasAny -> pct = minOf(pct, 65)
+            userInterests.isEmpty() -> pct = minOf(pct, 90)
+            interest.modalities.isEmpty() && interest.therapeuticAreas.isEmpty() -> pct = minOf(pct, 85)
+            interest.seekingIntents.isEmpty() && interest.offeringIntents.isEmpty() -> pct = minOf(pct, 90)
+        }
+        return pct.coerceIn(35, 100)
+    }
+
     fun completeMicroOnboarding(
         personaId: String,
         intentIds: List<String>,
@@ -3752,17 +4102,29 @@ class AppState(private val repo: AppRepository) {
         if (languageCode == "en" || languageCode == "ru") {
             _lang.value = languageCode
         }
-        val updatedProfile = interestProfile.copy(
-            personaRole = personaId,
+        val normalizedPersona = normalizeOnboardingPersonaId(personaId)
+        val normalizedStage = normalizeOnboardingStageId(stageId)
+        val (selectedModalities, selectedTherapeuticAreas) = partitionOnboardingTopics(topicIds)
+        val offering = intentIds.filter {
+            val l = it.lowercase()
+            l.startsWith("offer_") || l.startsWith("provide_") || l == "mentorship"
+        }
+        val seeking = intentIds.filterNot { it in offering }
+        val draftProfile = interestProfile.copy(
+            personaRole = normalizedPersona,
             goals = intentIds,
-            seekingIntents = intentIds,
-            stageFocus = listOfNotNull(stageId.takeIf { it.isNotBlank() }),
-            modalities = topicIds,
+            seekingIntents = seeking.ifEmpty { intentIds },
+            offeringIntents = offering,
+            stageFocus = listOfNotNull(normalizedStage.takeIf { it.isNotBlank() }),
+            modalities = selectedModalities,
+            therapeuticAreas = selectedTherapeuticAreas,
             interests = topicIds,
             onboardingCompleted = true,
             onboardingSkipped = false,
-            completionPercent = 100,
             inferredFromMetadata = false,
+        )
+        val updatedProfile = draftProfile.copy(
+            completionPercent = computeLocalEndowedProgress(profile, draftProfile),
         )
         interestProfile = updatedProfile
         dismissMicroOnboarding()
@@ -4000,7 +4362,7 @@ class AppState(private val repo: AppRepository) {
                 openChat(chat.id)
                 sendMessage(chat.id, clean) {}
             } catch (e: Exception) {
-                showToast(e.message ?: "Не удалось отправить интро")
+                showErrorToast(e, "Не удалось отправить интро")
             } finally {
                 creatingChat = false
             }
@@ -4009,10 +4371,16 @@ class AppState(private val repo: AppRepository) {
 
     fun loadPolls() {
         scope.launch {
+            if (isGuest || profile == null) {
+                pollsLoading = false
+                return@launch
+            }
             pollsLoading = true
             try {
                 val loaded = repo.getPolls()
-                if (loaded.isNotEmpty()) polls = loaded
+                if (!isGuest && profile != null && (loaded.isNotEmpty() || polls.isNotEmpty())) {
+                    polls = loaded
+                }
             } catch (_: Exception) {
                 // UI gracefully uses defaultSummitPolls() when empty/offline
             } finally {
@@ -4053,7 +4421,7 @@ class AppState(private val repo: AppRepository) {
             } catch (e: Exception) {
                 if (!isConnectivityFailure(e)) {
                     polls = before
-                    showToast(e.message ?: "Не удалось проголосовать")
+                    showErrorToast(e, "Не удалось проголосовать")
                 } else {
                     showToast("Голос сохранён офлайн")
                 }
@@ -4153,7 +4521,7 @@ class AppState(private val repo: AppRepository) {
                     bookedPartnerSlots = bookedPartnerSlots.filterNot { it.id == localSlot.id } + localSlot
                     showToast("Запрос на встречу у стенда сохранён")
                 } else {
-                    showToast(e.message ?: "Не удалось забронировать слот у стенда")
+                    showErrorToast(e, "Не удалось забронировать слот у стенда")
                 }
             }
         }
@@ -4194,13 +4562,35 @@ class AppState(private val repo: AppRepository) {
         meetingId: String? = null,
         onResult: (QrScanResult) -> Unit = {},
     ) {
-        if (!requireAccount() || !ensureWritable()) return
+        if (!requireAccount() || !ensureWritable()) {
+            onResult(
+                QrScanResult(
+                    status = "error",
+                    kind = context,
+                    message = if (lang == "en") "Sign in required to scan QR codes" else "Для сканирования QR-кода требуется вход",
+                ),
+            )
+            return
+        }
         val clean = token.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) {
+            onResult(
+                QrScanResult(
+                    status = "error",
+                    kind = context,
+                    message = if (lang == "en") "Empty QR code" else "Пустой QR-код",
+                ),
+            )
+            return
+        }
         scope.launch {
             try {
                 val result = repo.scanQrToken(clean, context = context, meetingId = meetingId)
                 if (result.isSuccess) {
+                    val confirmedMeetingId = result.meetingId.ifBlank { meetingId.orEmpty() }
+                    if (context == "meeting_checkin" && confirmedMeetingId.isNotBlank()) {
+                        checkedInMeetingIds = checkedInMeetingIds + confirmedMeetingId
+                    }
                     runCatching { repo.getQrContacts() }.getOrNull()?.let { qrContacts = it }
                     showToast(result.message.ifBlank { "QR-код подтверждён" })
                 } else {
@@ -4208,13 +4598,23 @@ class AppState(private val repo: AppRepository) {
                 }
                 onResult(result)
             } catch (e: Exception) {
-                val fallback = QrScanResult(
-                    status = "ok",
+                val errorMessage = when {
+                    e is ApiException && e.code == 401 -> "Требуется повторный вход в аккаунт"
+                    isConnectivityFailure(e) ->
+                        if (lang == "en") "No network connection. Retry QR scan when online."
+                        else "Нет соединения. Повторите сканирование QR-кода при подключении к сети."
+                    !e.message.isNullOrBlank() -> normalizeToastMessage(e.message!!)
+                    else ->
+                        if (lang == "en") "Failed to verify QR code"
+                        else "Не удалось проверить QR-код"
+                }
+                val failure = QrScanResult(
+                    status = "error",
                     kind = context,
-                    message = "Сохранено локально ($clean)",
+                    message = errorMessage,
                 )
-                showToast(if (isConnectivityFailure(e)) "Сохранено локально (офлайн)" else (e.message ?: "Ошибка сканирования"))
-                onResult(fallback)
+                showToast(errorMessage)
+                onResult(failure)
             }
         }
     }
@@ -4242,7 +4642,7 @@ class AppState(private val repo: AppRepository) {
                 if (isConnectivityFailure(e)) {
                     showToast("Слоты сохранены локально (офлайн)")
                 } else {
-                    showToast(e.message ?: "Не удалось сохранить доступность")
+                    showErrorToast(e, "Не удалось сохранить доступность")
                 }
             } finally {
                 availabilitySaving = false
@@ -4255,7 +4655,7 @@ class AppState(private val repo: AppRepository) {
     // ---------------------------------------------------------------------
 
     fun loadSessionEngagement(sessionId: String) {
-        if (sessionId.isBlank()) return
+        if (sessionId.isBlank() || isGuest || profile == null) return
         scope.launch {
             runCatching { repo.getSessionQa(sessionId) }.getOrNull()?.let { loaded ->
                 sessionQaMap[sessionId] = loaded
@@ -4281,7 +4681,11 @@ class AppState(private val repo: AppRepository) {
                 sessionRatingsMap[sessionId] = repo.rateSession(sessionId, bounded, comment.trim())
                 showToast("Спасибо! Оценка $bounded ★ сохранена")
             } catch (e: Exception) {
-                showToast(if (isConnectivityFailure(e)) "Оценка сохранена локально" else (e.message ?: "Не удалось сохранить оценку"))
+                if (isConnectivityFailure(e)) {
+                    showToast("Оценка сохранена локально")
+                } else {
+                    showErrorToast(e, "Не удалось сохранить оценку")
+                }
             }
         }
     }
@@ -4311,7 +4715,7 @@ class AppState(private val repo: AppRepository) {
                     sessionQaMap[sessionId] = listOf(local) + sessionQaMap[sessionId].orEmpty()
                     showToast("Вопрос сохранён локально")
                 } else {
-                    showToast(e.message ?: "Не удалось отправить вопрос")
+                    showErrorToast(e, "Не удалось отправить вопрос")
                 }
             }
         }

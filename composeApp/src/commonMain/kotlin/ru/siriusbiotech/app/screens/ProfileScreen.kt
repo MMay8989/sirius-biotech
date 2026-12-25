@@ -74,6 +74,7 @@ import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.InterestProfile
 import ru.siriusbiotech.app.data.OwnProfilePatch
 import ru.siriusbiotech.app.data.initialsOf
+import ru.siriusbiotech.app.data.localizeTaxonomyTag
 import ru.siriusbiotech.app.design.AppSpacing
 import ru.siriusbiotech.app.design.DialogActionButton
 import ru.siriusbiotech.app.design.MssAnimatedProgressBar
@@ -188,12 +189,35 @@ internal fun collectEffectiveUserInterests(
     .filter { it.isNotBlank() }
     .distinct()
 
+private val CANONICAL_RECSYS_PERSONAS: Set<String> = setOf(
+    "pharma_bd",
+    "biotech_startup",
+    "investor_vc",
+    "academia_talent",
+    "cro_cdmo",
+)
+
 /**
- * Computes profile completion percent across all 7 MSS + Sirius Biotech fields:
- * name (15%), photo/avatar (15%), company (15%), position (10%),
- * bio (15%), contacts (10%), and user + RecSys interests (20%).
+ * Computes interest-aware Endowed Progress percentage in [35, 100], aligned 1:1 with
+ * backend `recsys_engine.compute_endowed_progress`:
+ *   - Base registration endowment:           35%
+ *   - Company or position filled:           +10%
+ *   - Bio (>= 15 chars):                    +10%
+ *   - Explicit persona:                      +5%
+ *   - Explicit dev_stages:                   +5%
+ *   - Profile interests (`user.interests`): +10%
+ *   - Selected `seeking_intents`:            +5%
+ *   - Selected `offering_intents`:           +5%
+ *   - Selected `modalities`:                 +8%
+ *   - Selected `therapeutic_areas`:          +7%
+ *                                  Total = 100%
  *
- * When interests are empty, completion CANNOT exceed 80% (never reaches 100%).
+ * Guardrails strictly mirror backend: without interests filled, completion NEVER reaches 100%
+ * (capped <= 65% with no interests/preferences, <= 90% without profile interests or intents,
+ * <= 85% without modalities/therapeutic areas).
+ * When synced from server (`interestProfile.completionPercent in 35..100`) and there are no
+ * unsaved local edits (`preferServerScore == true`), uses the server value under the same
+ * non-empty-interests guardrail.
  */
 internal fun calculateProfileCompletionPercent(
     name: String,
@@ -204,16 +228,60 @@ internal fun calculateProfileCompletionPercent(
     phone: String,
     email: String,
     interests: List<String>,
+    interestProfile: InterestProfile? = null,
+    rawProfileInterests: List<String>? = null,
+    preferServerScore: Boolean = false,
 ): Int {
-    var score = 0
-    if (name.isNotBlank()) score += 15
-    if (avatarUrl.isNotBlank()) score += 15
-    if (company.isNotBlank()) score += 15
-    if (position.isNotBlank()) score += 10
-    if (bio.isNotBlank()) score += 15
-    if (phone.isNotBlank() || email.isNotBlank()) score += 10
-    if (interests.any { it.isNotBlank() }) score += 20
-    return score.coerceIn(0, 100)
+    val cleanCompany = company.trim()
+    val cleanPosition = position.trim()
+    val cleanBio = bio.trim()
+    val userInterests = (rawProfileInterests ?: interests).map { it.trim() }.filter { it.isNotBlank() }
+
+    val explicit = interestProfile?.takeUnless { it.inferredFromMetadata }
+    val rawPersona = explicit?.personaRole?.trim()?.lowercase().orEmpty()
+    val normalizedPersona = if (rawPersona == "academia_career") "academia_talent" else rawPersona
+    val personaSel = normalizedPersona.takeIf { it in CANONICAL_RECSYS_PERSONAS }.orEmpty()
+    val devStagesSel = explicit?.stageFocus.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+    val seekingSel = explicit?.seekingIntents.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+    val offeringSel = explicit?.offeringIntents.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+    val modalitiesSel = explicit?.modalities.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+    val tasSel = explicit?.therapeuticAreas.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+
+    var pct = 35
+    if (cleanCompany.isNotEmpty() || cleanPosition.isNotEmpty()) pct += 10
+    if (cleanBio.length >= 15) pct += 10
+    if (personaSel.isNotEmpty()) pct += 5
+    if (devStagesSel.isNotEmpty()) pct += 5
+    if (userInterests.isNotEmpty()) pct += 10
+    if (seekingSel.isNotEmpty()) pct += 5
+    if (offeringSel.isNotEmpty()) pct += 5
+    if (modalitiesSel.isNotEmpty()) pct += 8
+    if (tasSel.isNotEmpty()) pct += 7
+
+    val hasAnyInterestSignal = userInterests.isNotEmpty() ||
+        modalitiesSel.isNotEmpty() ||
+        tasSel.isNotEmpty() ||
+        seekingSel.isNotEmpty() ||
+        offeringSel.isNotEmpty()
+
+    when {
+        !hasAnyInterestSignal -> pct = minOf(pct, 65)
+        userInterests.isEmpty() -> pct = minOf(pct, 90)
+        modalitiesSel.isEmpty() && tasSel.isEmpty() -> pct = minOf(pct, 85)
+        seekingSel.isEmpty() && offeringSel.isEmpty() -> pct = minOf(pct, 90)
+    }
+
+    val localComputed = pct.coerceIn(35, 100)
+    val serverPct = interestProfile?.completionPercent ?: 0
+    if (preferServerScore && serverPct in 35..100) {
+        val guardedServer = when {
+            !hasAnyInterestSignal -> minOf(serverPct, 65)
+            userInterests.isEmpty() -> minOf(serverPct, 90)
+            else -> serverPct
+        }
+        return guardedServer.coerceIn(35, 100)
+    }
+    return localComputed
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,6 +1190,10 @@ fun ProfileScreen(state: AppState) {
             val effectiveInterests = remember(interests, state.interestProfile) {
                 collectEffectiveUserInterests(interests, state.interestProfile)
             }
+            val hasLocalProfileEdits = company.trim() != profile.company.trim() ||
+                position.trim() != profile.position.trim() ||
+                bio.trim() != profile.bio.trim() ||
+                interests != profile.interests
             val completionPercent = calculateProfileCompletionPercent(
                 name = fullName,
                 avatarUrl = profile.avatarUrl,
@@ -1131,6 +1203,9 @@ fun ProfileScreen(state: AppState) {
                 phone = contacts,
                 email = profile.email,
                 interests = effectiveInterests,
+                interestProfile = state.interestProfile,
+                rawProfileInterests = interests,
+                preferServerScore = !hasLocalProfileEdits,
             )
 
             // Authentic MSS TopBar: "← Профиль" + edit-all pencil action
@@ -1280,7 +1355,7 @@ fun ProfileScreen(state: AppState) {
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         WireText(
-                                            text = tag,
+                                            text = localizeTaxonomyTag(tag, ru),
                                             size = 13.sp,
                                             lineHeight = 16.sp,
                                             weight = FontWeight.Medium,

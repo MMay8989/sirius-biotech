@@ -82,6 +82,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -177,6 +178,7 @@ class MainActivity : Activity() {
         private const val MAX_CONFIG_BYTES = 2 * 1024 * 1024
         private const val PREF_MAP_CONFIG_JSON = "server_map_config_json"
         private const val PREF_MAP_CONFIG_URL = "server_map_config_url"
+        private const val PREF_MAP_CONFIG_ETAG = "server_map_config_etag"
         private const val SESSION_PREFS = "sirius_demo_session"
         private const val KEY_BASE_URL = "base_url"
         private const val META_API_BASE_URL = "ru.siriusbiotech.app.API_BASE_URL"
@@ -207,8 +209,12 @@ class MainActivity : Activity() {
     private var appliedClosureSignature: String? = null
     private var lastSyncStartedAtMs: Long = 0L
     @Volatile private var syncInFlight: Boolean = false
+    private val syncGen = AtomicInteger(0)
+    @Volatile private var lastConfigEtag: String? = null
+    @Volatile private var lastConfigBaseUrl: String? = null
     private var activeAdminClosureCount: Int = 0
     private val closureDetails = HashMap<Int, AdminClosureInfo>()
+    private var activeMaskedPolygons: List<List<Pair<Double, Double>>> = emptyList()
     private var serverPoiOverrides: List<ServerPoiOverride> = emptyList()
     private val poiOverridesByCanonicalId = HashMap<String, ServerPoiOverride>()
     private var serverCenterX: Double = MapVenueData.CENTER_X
@@ -603,7 +609,9 @@ class MainActivity : Activity() {
         closureDetails.clear()
         activeAdminClosureCount = 0
         appliedClosureSignature = null
+        activeMaskedPolygons = emptyList()
         map.closures = emptyList()
+        map.maskedZones = emptyList()
         val initialCfg = pendingServerConfig.also { pendingServerConfig = null } ?: loadCachedServerConfig()
         if (initialCfg != null) {
             applyServerMapConfig(initialCfg)
@@ -663,15 +671,41 @@ class MainActivity : Activity() {
         return parseServerMapConfig(raw)
     }
 
+    private fun formatIfNoneMatchHeader(rawTagOrRevision: String?): String? {
+        val clean = rawTagOrRevision?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (clean == "*" || clean.startsWith("W/\"") || (clean.startsWith("\"") && clean.endsWith("\"") && clean.length >= 2)) {
+            return clean
+        }
+        val unquoted = clean.trim('"')
+        return if (unquoted.isNotEmpty()) "\"$unquoted\"" else null
+    }
+
+    private fun resolveIfNoneMatch(base: String): String? {
+        if (lastConfigBaseUrl == base) {
+            formatIfNoneMatchHeader(lastConfigEtag)?.let { return it }
+        }
+        val cachedUrl = prefs.getString(PREF_MAP_CONFIG_URL, null)
+        if (cachedUrl == base && !prefs.getString(PREF_MAP_CONFIG_JSON, null).isNullOrBlank()) {
+            formatIfNoneMatchHeader(prefs.getString(PREF_MAP_CONFIG_ETAG, null))?.let { return it }
+            loadCachedServerConfig()?.revision?.let { rev ->
+                formatIfNoneMatchHeader(rev)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun syncMapConfigFromServer(force: Boolean = false) {
+        if (isDestroyed) return
         if (syncInFlight && !force) return
         val base = apiBaseUrl
+        val gen = syncGen.incrementAndGet()
         syncInFlight = true
         lastSyncStartedAtMs = SystemClock.elapsedRealtime()
+        val ifNoneMatch = resolveIfNoneMatch(base)
         ioScope.launch {
             var connection: HttpURLConnection? = null
             try {
-                val url = URL("$base/api/v1/map/config")
+                val url = URL("$base/api/v1/map/config?floor=2")
                 connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = SYNC_TIMEOUT_MS
@@ -680,10 +714,29 @@ class MainActivity : Activity() {
                     instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Cache-Control", "no-cache")
+                    if (ifNoneMatch != null) {
+                        setRequestProperty("If-None-Match", ifNoneMatch)
+                    }
                 }
                 val code = connection.responseCode
+                if (syncGen.get() != gen) return@launch
+                if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                    val serverEtag = formatIfNoneMatchHeader(connection.getHeaderField("ETag"))
+                    if (serverEtag != null) {
+                        main.post {
+                            if (isDestroyed || base != apiBaseUrl || syncGen.get() != gen) return@post
+                            lastConfigBaseUrl = base
+                            lastConfigEtag = serverEtag
+                            prefs.edit()
+                                .putString(PREF_MAP_CONFIG_URL, base)
+                                .putString(PREF_MAP_CONFIG_ETAG, serverEtag)
+                                .apply()
+                        }
+                    }
+                    return@launch
+                }
                 if (code !in 200..299) {
-                    Log.w(TAG, "Map config sync HTTP $code from $base/api/v1/map/config")
+                    Log.w(TAG, "Map config sync HTTP $code from $base/api/v1/map/config?floor=2")
                     return@launch
                 }
                 val raw = connection.inputStream.use { input ->
@@ -702,13 +755,22 @@ class MainActivity : Activity() {
                     }
                     out.toString(Charsets.UTF_8.name())
                 }
+                if (syncGen.get() != gen) return@launch
                 val parsed = parseServerMapConfig(raw) ?: return@launch
-                prefs.edit()
-                    .putString(PREF_MAP_CONFIG_URL, base)
-                    .putString(PREF_MAP_CONFIG_JSON, raw)
-                    .apply()
+                val effectiveEtag = formatIfNoneMatchHeader(connection.getHeaderField("ETag"))
+                    ?: formatIfNoneMatchHeader(parsed.revision)
                 main.post {
-                    if (isDestroyed || base != apiBaseUrl) return@post
+                    if (isDestroyed || base != apiBaseUrl || syncGen.get() != gen) return@post
+                    lastConfigBaseUrl = base
+                    lastConfigEtag = effectiveEtag
+                    prefs.edit()
+                        .putString(PREF_MAP_CONFIG_URL, base)
+                        .putString(PREF_MAP_CONFIG_JSON, raw)
+                        .apply {
+                            if (effectiveEtag != null) putString(PREF_MAP_CONFIG_ETAG, effectiveEtag)
+                            else remove(PREF_MAP_CONFIG_ETAG)
+                        }
+                        .apply()
                     if (Core.ready && mapShown) applyServerMapConfig(parsed)
                     else pendingServerConfig = parsed
                 }
@@ -716,7 +778,7 @@ class MainActivity : Activity() {
                 Log.w(TAG, "Map config sync failed (${e.javaClass.simpleName}: ${e.message})")
             } finally {
                 runCatching { connection?.disconnect() }
-                syncInFlight = false
+                if (syncGen.get() == gen) syncInFlight = false
             }
         }
     }
@@ -895,14 +957,27 @@ class MainActivity : Activity() {
         for ((fl, absPoly) in polygonsToBlock) {
             blockPolygonInRouter(fl, absPoly)
         }
+        val maskedOverlays = ArrayList<MaskedZoneOverlay>(activeMasked.size)
+        val maskedPolys = ArrayList<List<Pair<Double, Double>>>(activeMasked.size)
         for (mz in activeMasked) {
             val absPoly = mz.polygon.map { (lx, ly) -> (lx + cx) to (ly + cy) }
             blockPolygonInRouter(mz.floor, absPoly)
+            maskedOverlays.add(MaskedZoneOverlay(id = mz.id, floor = mz.floor, polygon = absPoly))
+            maskedPolys.add(absPoly)
+        }
+
+        formatIfNoneMatchHeader(cfg.revision)?.let { revTag ->
+            if (lastConfigBaseUrl != apiBaseUrl || lastConfigEtag.isNullOrBlank()) {
+                lastConfigBaseUrl = apiBaseUrl
+                lastConfigEtag = revTag
+            }
         }
 
         activeAdminClosureCount = activeClosures.size
         appliedClosureSignature = newClosureSig
+        activeMaskedPolygons = maskedPolys
         map.closures = Core.planner.closures.toList()
+        map.maskedZones = maskedOverlays
 
         // Merge POI overrides (renamed / moved / added / hidden POIs) into active search & map labels.
         applyPoiOverridesToSearchAndLabels(cfg.poisOverride, cx, cy)
@@ -1347,10 +1422,78 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun snapMetaFallback(b: Building, fi: Int, canonicalId: String): Place? {
+        val meta = MapVenueData.poiMetaById(canonicalId) ?: return null
+        val zone = MapVenueData.zoneById(canonicalId)
+        val targetRow = b.row(meta.absY)
+        val targetCol = b.col(meta.absX)
+        var cell = if (meta.roomId != 0 && meta.roomId != 1108) {
+            b.snap(fi, targetRow, targetCol, 35, meta.roomId)
+        } else {
+            -1
+        }
+        if (cell < 0) cell = b.snap(fi, targetRow, targetCol, 45)
+        if (cell < 0) cell = b.snap(fi, targetRow, targetCol, 120)
+        if (cell < 0) return null
+        val sx = b.xOf(cell % b.cols)
+        val sy = b.yOf(cell / b.cols)
+        val title = when {
+            zone?.category == "stand" && zone.number != null -> "Стенд ${zone.number} · ${meta.shortName}"
+            meta.shortName.isNotBlank() -> meta.shortName
+            else -> zone?.name ?: canonicalId
+        }
+        val sub = Building.floorName(FLOOR_2) + if (meta.subtitle.isNotBlank()) " · ${meta.subtitle}" else ""
+        return Place(
+            kind = "room",
+            title = title,
+            sub = sub,
+            floor = FLOOR_2,
+            x = sx,
+            y = sy,
+            goals = listOf(GridPt(fi, cell)),
+            roomId = meta.roomId,
+        )
+    }
+
+    private fun ensurePlaceGoals(p: Place): Place {
+        if (!Core.ready || p.goals.isNotEmpty()) return p
+        val b = Core.b
+        val fi = b.fi(p.floor).takeIf { it >= 0 } ?: b.fi(FLOOR_2).takeIf { it >= 0 } ?: 0
+        val targetRow = b.row(p.y)
+        val targetCol = b.col(p.x)
+        var cell = if (p.roomId != 0 && p.roomId != 1108) {
+            b.snap(fi, targetRow, targetCol, 35, p.roomId)
+        } else {
+            -1
+        }
+        if (cell < 0) cell = b.snap(fi, targetRow, targetCol, 45)
+        if (cell < 0) cell = b.snap(fi, targetRow, targetCol, 120)
+        if (cell < 0) return p
+        val sx = b.xOf(cell % b.cols)
+        val sy = b.yOf(cell / b.cols)
+        return Place(
+            kind = p.kind,
+            title = p.title,
+            sub = p.sub,
+            floor = p.floor,
+            x = sx,
+            y = sy,
+            goals = listOf(GridPt(fi, cell)),
+            roomId = if (p.roomId != 0) p.roomId else b.roomIdAt(fi, sx, sy),
+            connId = p.connId,
+            approx = p.approx,
+        )
+    }
+
     private fun defaultEntranceFor(dest: Place): Place? {
         val isEntrance1 = dest.title.contains("Вход № 1", ignoreCase = true) || dest.title.contains("Вход 1", ignoreCase = true)
         val id = if (isEntrance1) MapVenueData.ENTRANCE_2_ID else MapVenueData.ENTRANCE_1_ID
-        return placeForPoiId(id)
+        val fallbackId = if (isEntrance1) MapVenueData.ENTRANCE_1_ID else MapVenueData.ENTRANCE_2_ID
+        placeForPoiId(id)?.let { return ensurePlaceGoals(it) }
+        if (!Core.ready) return null
+        val b = Core.b
+        val fi = b.fi(FLOOR_2).takeIf { it >= 0 } ?: 0
+        return snapMetaFallback(b, fi, id) ?: snapMetaFallback(b, fi, fallbackId)
     }
 
     private fun routeToPoi(rawPoiId: String, fromQuery: String? = null, autoGo: Boolean = false) {
@@ -1358,11 +1501,17 @@ class MainActivity : Activity() {
             whenReady { routeToPoi(rawPoiId, fromQuery, autoGo) }
             return
         }
-        val dest = placeForPoiId(rawPoiId) ?: run {
+        val rawDest = placeForPoiId(rawPoiId) ?: run {
             toast("Точка «$rawPoiId» не найдена на 2 этаже")
             return
         }
-        from = if (!fromQuery.isNullOrBlank()) placeForPoiId(fromQuery) else (from ?: defaultEntranceFor(dest))
+        val dest = ensurePlaceGoals(rawDest)
+        val resolvedFrom = if (!fromQuery.isNullOrBlank()) {
+            placeForPoiId(fromQuery) ?: if (lastFix == null) defaultEntranceFor(dest) else null
+        } else {
+            from ?: if (lastFix == null) defaultEntranceFor(dest) else null
+        }
+        from = resolvedFrom?.let { ensurePlaceGoals(it) }
         to = dest
         pendingGo = autoGo
         closeSheet()
@@ -1409,6 +1558,7 @@ class MainActivity : Activity() {
             -1
         }
         if (cell < 0) cell = b.snap(fi, targetRow, targetCol, 45)
+        if (cell < 0) cell = b.snap(fi, targetRow, targetCol, 120)
         if (cell < 0) return null
         val sx = b.xOf(cell % b.cols)
         val sy = b.yOf(cell / b.cols)
@@ -1429,35 +1579,7 @@ class MainActivity : Activity() {
         poiOverridesByCanonicalId[canonicalId]?.let { ov ->
             return if (ov.hidden) null else placeFromOverride(b, fi, ov)
         }
-        val meta = MapVenueData.poiMetaById(canonicalId) ?: return null
-        val zone = MapVenueData.zoneById(canonicalId)
-        val targetRow = b.row(meta.absY)
-        val targetCol = b.col(meta.absX)
-        var cell = if (meta.roomId != 0 && meta.roomId != 1108) {
-            b.snap(fi, targetRow, targetCol, 35, meta.roomId)
-        } else {
-            -1
-        }
-        if (cell < 0) cell = b.snap(fi, targetRow, targetCol, 45)
-        if (cell < 0) return null
-        val sx = b.xOf(cell % b.cols)
-        val sy = b.yOf(cell / b.cols)
-        val title = when {
-            zone?.category == "stand" && zone.number != null -> "Стенд ${zone.number} · ${meta.shortName}"
-            meta.shortName.isNotBlank() -> meta.shortName
-            else -> zone?.name ?: canonicalId
-        }
-        val sub = Building.floorName(FLOOR_2) + if (meta.subtitle.isNotBlank()) " · ${meta.subtitle}" else ""
-        return Place(
-            kind = "room",
-            title = title,
-            sub = sub,
-            floor = FLOOR_2,
-            x = sx,
-            y = sy,
-            goals = listOf(GridPt(fi, cell)),
-            roomId = meta.roomId,
-        )
+        return snapMetaFallback(b, fi, canonicalId)
     }
 
     private fun compactTime(time: String): String {
@@ -1792,19 +1914,28 @@ class MainActivity : Activity() {
     private var planMsg = ""
 
     private fun setTo(p: Place) {
-        to = p
+        val resolved = ensurePlaceGoals(p)
+        to = resolved
         if (from == null && lastFix == null) {
-            from = defaultEntranceFor(p)
+            from = defaultEntranceFor(resolved)
         }
         plan()
     }
 
-    private fun setFrom(p: Place?) { from = p; plan() }
+    private fun setFrom(p: Place?) {
+        from = p?.let { ensurePlaceGoals(it) }
+        plan()
+    }
 
     private fun plan() {
         val token = planGate.begin()
-        val z = to
-        val a = from ?: lastFix?.let { Core.planner.placeFromFix(it.floor, it.x, it.y) }
+        val z = to?.let { ensurePlaceGoals(it) }?.also { to = it }
+        var a = (from ?: lastFix?.let { Core.planner.placeFromFix(it.floor, it.x, it.y) })
+            ?.let { ensurePlaceGoals(it) }
+        if (a == null && z != null && lastFix == null) {
+            a = defaultEntranceFor(z)?.let { ensurePlaceGoals(it) }
+            if (a != null) from = a
+        }
         routes = emptyList(); active = 0
         map.routes = emptyList(); map.active = 0; map.start = a; map.goal = z; map.guiding = false; map.progress = -1.0
         if (mode != Mode.PLAN) setMode(Mode.PLAN)
@@ -1855,6 +1986,10 @@ class MainActivity : Activity() {
     private fun onMapTap(f: Int, x: Double, y: Double, long: Boolean) {
         if (!Core.ready) return
         if (mode == Mode.GUIDE && !long) return
+        if (activeMaskedPolygons.any { pointInPolygon(x, y, it) }) {
+            closeSheet()
+            return
+        }
         val b = Core.b; val fi = b.fi(FLOOR_2).takeIf { it >= 0 } ?: 0
         val id = b.roomIdAt(fi, x, y)
         val q = b.rooms[id]
