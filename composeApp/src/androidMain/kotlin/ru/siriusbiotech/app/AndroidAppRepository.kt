@@ -76,6 +76,10 @@ class AndroidAppRepository(context: Context) : AppRepository {
         get() = File(appContext.filesDir, "sirius_cache")
 
     init {
+        val legacySavedUrl = prefs.getString(KEY_BASE_URL, null)?.let(::normalizeBaseUrl)
+        if (legacySavedUrl != null && isLegacyDevLoopbackUrl(legacySavedUrl)) {
+            prefs.edit().remove(KEY_BASE_URL).apply()
+        }
         val activeBaseUrl = configuredBaseUrl()
         // BT-I-007: Purge any legacy backup-eligible sirius_cache in filesDir
         if (legacyCacheDir.absolutePath != cacheDir.absolutePath) {
@@ -374,9 +378,15 @@ class AndroidAppRepository(context: Context) : AppRepository {
         }
     }
 
+    private fun isLegacyDevLoopbackUrl(url: String): Boolean {
+        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
+        return parsed.protocol.lowercase() == "http" && isLoopbackDebugHost(parsed.host.orEmpty())
+    }
+
     private fun configuredBaseUrl(): String {
         val saved = prefs.getString(KEY_BASE_URL, null)?.let(::normalizeBaseUrl)
-        return if (saved != null && isAllowedBaseUrl(saved)) saved else defaultBaseUrl
+        if (saved != null && isAllowedBaseUrl(saved) && !isLegacyDevLoopbackUrl(saved)) return saved
+        return defaultBaseUrl
     }
 
     private fun candidateBaseUrls(authenticated: Boolean = false): List<String> {

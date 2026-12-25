@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Debug builds talk to the local full backend over loopback cleartext only. -->
+    <!-- Debug and release builds both use the production HTTPS backend by default.
+         Loopback cleartext remains permitted only for local development overrides. -->
     <application
         android:usesCleartextTraffic="false"
-        android:networkSecurityConfig="@xml/network_security_config">
-        <meta-data
-            android:name="ru.siriusbiotech.app.API_BASE_URL"
-            android:value="http://10.0.2.2:8080" />
-    </application>
+        android:networkSecurityConfig="@xml/network_security_config" />
 
 </manifest>
