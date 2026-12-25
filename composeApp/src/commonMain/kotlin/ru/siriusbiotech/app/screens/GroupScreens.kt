@@ -81,6 +81,7 @@ import ru.siriusbiotech.app.design.SearchField
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.WireBottomSheet
@@ -205,7 +206,7 @@ fun GroupEditorScreen(state: AppState, groupId: String?) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .imePadding(),
     ) {
         DetailTopBar(
@@ -337,7 +338,7 @@ fun GroupInfoScreen(state: AppState, groupId: String) {
     var reportSent by remember { mutableStateOf(false) }
     LaunchedEffect(groupId) { state.loadGroup(groupId) }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(
             title = "",
             onBack = { state.handleBack() },
@@ -634,7 +635,7 @@ fun GroupAddMembersScreen(state: AppState, groupId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .imePadding(),
     ) {
         DetailTopBar(title = "Добавить участников", onBack = { state.handleBack() })
@@ -795,7 +796,7 @@ fun GroupSettingsScreen(state: AppState, groupId: String) {
     LaunchedEffect(groupId) {
         if (state.groupInfo[groupId] == null) state.loadGroup(groupId)
     }
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Настроить", onBack = { state.handleBack() })
         if (group == null) {
             if (state.groupLoading[groupId] == true) LoadingBlock("Загружаем группу…", modifier = Modifier.fillMaxSize())
@@ -1022,7 +1023,7 @@ fun GroupChatScreen(state: AppState, groupId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .imePadding(),
     ) {
         Column(Modifier.fillMaxWidth().background(SiriusColors.Background)) {

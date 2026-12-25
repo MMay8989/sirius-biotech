@@ -4,10 +4,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The 100% baseline is intentionally a little larger than the old fixed
- * scale; users can still reduce or increase the whole interface from Settings.
+ * 100% default now matches the previous 95% interface scale (1.06 * 0.95).
  */
-const val UI_SCALE_BASE = 1.06f
+const val UI_SCALE_BASE = 1.007f
 const val UI_SCALE_MIN = 0.90f
 const val UI_SCALE_MAX = 1.15f
 const val UI_SCALE_DEFAULT = 1.00f

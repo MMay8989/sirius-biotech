@@ -65,6 +65,7 @@ import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireIcons
@@ -77,7 +78,7 @@ fun PostDetailScreen(state: AppState, postId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         DetailTopBar(title = "Новости", onBack = { state.handleBack() }, applyStatusBarsPadding = false)
@@ -179,7 +180,7 @@ fun NotificationsScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         DetailTopBar(

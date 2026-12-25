@@ -2989,7 +2989,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
         private const val PREFS = "sirius_demo_session"
         private const val KEY_TOKEN = "api_token"
         private const val KEY_BASE_URL = "base_url"
-        private const val KEY_UI_SCALE = "ui_scale"
+        private const val KEY_UI_SCALE = "ui_scale_v2"
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_LAST_SYNC = "last_sync_at"
         private const val KEY_DEVICE_ID = "install_device_id"

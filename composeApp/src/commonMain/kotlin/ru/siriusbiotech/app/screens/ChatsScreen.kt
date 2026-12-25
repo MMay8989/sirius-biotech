@@ -105,6 +105,7 @@ import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.SearchField
 import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SwipeRefreshBox
 import ru.siriusbiotech.app.design.SiriusTextField
@@ -136,7 +137,7 @@ fun ChatsScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         SwipeRefreshBox(
@@ -400,7 +401,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .imePadding(),
     ) {
         val activity = state.chatActivities[chatId]

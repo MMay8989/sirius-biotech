@@ -35,6 +35,7 @@ import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusTheme
 import ru.siriusbiotech.app.design.InAppNotificationBanner
 import ru.siriusbiotech.app.design.Toast
@@ -91,15 +92,17 @@ fun App(repository: AppRepository) {
     }
 
     val gradientAuth = state.stage == AppStage.Login && state.authScreen == AuthScreen.Login
+    val onboardingAuth = state.authScreen == AuthScreen.Onboarding
+    val passwordSetup = state.currentRoute == Route.PasswordSetup
     val lightStatusBars = when (state.stage) {
         AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
-        AppStage.Login -> gradientAuth
-        AppStage.Main -> false
+        AppStage.Login -> gradientAuth || onboardingAuth || state.darkTheme
+        AppStage.Main -> state.currentRoute == null || passwordSetup || state.darkTheme
     }
     val lightNavigationBars = when (state.stage) {
         AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
-        AppStage.Login -> gradientAuth
-        AppStage.Main -> false
+        AppStage.Login -> gradientAuth || onboardingAuth || state.darkTheme
+        AppStage.Main -> passwordSetup || state.darkTheme
     }
     PlatformSystemBars(lightStatusBars, lightNavigationBars)
     PlatformBackHandler(enabled = state.canHandleBack()) {
@@ -112,7 +115,7 @@ fun App(repository: AppRepository) {
         fontScale = baseDensity.fontScale,
     )
     CompositionLocalProvider(LocalDensity provides scaledDensity) {
-    SiriusTheme {
+    SiriusTheme(darkTheme = state.darkTheme) {
         if (state.maintenance) {
             MaintenanceScreen(onRetry = { state.retrySystemConfig() })
             return@SiriusTheme
@@ -174,7 +177,7 @@ fun App(repository: AppRepository) {
 @Composable
 private fun MainShell(state: AppState) {
     val route = state.currentRoute
-    Box(modifier = Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Box(modifier = Modifier.fillMaxSize().siriusBackground()) {
         if (route == null) {
             MainTabs(state)
             BottomTabBar(

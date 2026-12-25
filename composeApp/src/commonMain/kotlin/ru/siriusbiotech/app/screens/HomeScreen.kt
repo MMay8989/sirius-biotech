@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -74,6 +75,7 @@ import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SwipeRefreshBox
 import ru.siriusbiotech.app.design.StatusPill
@@ -84,12 +86,14 @@ import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.MainTabBottomSpacer
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.brandGradientMesh
+import ru.siriusbiotech.app.design.homeHeroBackdrop
 
 @Composable
 fun HomeScreen(state: AppState) {
     var filterOpen by remember { mutableStateOf(false) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var openRecId by remember { mutableStateOf<String?>(null) }
+    var heroHeightPx by remember { mutableStateOf(0) }
 
     val categories = remember(state.posts) {
         state.posts.map { it.category }.filter { it.isNotBlank() }.distinct()
@@ -120,7 +124,7 @@ fun HomeScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         Box(
@@ -128,13 +132,6 @@ fun HomeScreen(state: AppState) {
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            // Gradient + mesh starts below the white header. The opaque news
-            // surface below covers it as the page scrolls.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .brandGradientMesh(),
-            )
             SwipeRefreshBox(
                 refreshing = state.refreshing,
                 onRefresh = { state.refreshAll() },
@@ -151,6 +148,8 @@ fun HomeScreen(state: AppState) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .homeHeroBackdrop()
+                                .onSizeChanged { heroHeightPx = it.height }
                                 .padding(horizontal = 17.dp),
                         ) {
                             Spacer(Modifier.height(28.dp))
@@ -212,7 +211,7 @@ fun HomeScreen(state: AppState) {
                                             }
                                         },
                                     )
-                                    Spacer(Modifier.height(14.dp))
+                                    Spacer(Modifier.height(22.dp))
                                 }
 
                                 if (recommendations.isNotEmpty()) {
@@ -241,7 +240,7 @@ fun HomeScreen(state: AppState) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = viewportHeight)
-                                .background(SiriusColors.Background)
+                                .siriusBackground(meshOffsetY = heroHeightPx.toFloat())
                                 .padding(horizontal = 17.dp),
                         ) {
                             Spacer(Modifier.height(20.dp))

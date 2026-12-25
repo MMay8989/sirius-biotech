@@ -28,6 +28,7 @@ import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.DetailTopBar
 import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireText
 
@@ -59,7 +60,7 @@ fun SpeakerScreen(state: AppState, name: String, personId: String? = null) {
         }.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Спикер", onBack = { state.handleBack() })
         Column(
             modifier = Modifier

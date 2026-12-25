@@ -69,6 +69,7 @@ import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireCheckbox
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.brandGradientMesh
+import ru.siriusbiotech.app.design.yearUnderline
 
 @Composable
 fun WelcomeScreen(state: AppState) {
@@ -118,17 +119,10 @@ fun WelcomeScreen(state: AppState) {
                             color = Color.White,
                             letterSpacing = (-0.6).sp,
                             softWrap = false,
-                            modifier = Modifier.drawBehind {
-                                val stroke = 1.5.dp.toPx()
-                                val lineY = size.height - 3.dp.toPx()
-                                drawLine(
-                                    color = Color.White.copy(alpha = 0.94f),
-                                    start = Offset(0f, lineY),
-                                    end = Offset(size.width, lineY),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                            },
+                            modifier = Modifier.yearUnderline(
+                                color = Color.White.copy(alpha = 0.94f),
+                                lineYFraction = 0.792f,
+                            ),
                         )
                     }
                     WireText(
@@ -291,6 +285,10 @@ fun SplashScreen(progress: Float = 0f) {
                     color = Color.White,
                     letterSpacing = (-0.5).sp,
                     softWrap = false,
+                    modifier = Modifier.yearUnderline(
+                        color = Color.White.copy(alpha = 0.94f),
+                        lineYFraction = 0.800f,
+                    ),
                 )
             }
             WireText(
@@ -354,10 +352,11 @@ fun SplashScreen(progress: Float = 0f) {
 fun LoginScreen(state: AppState) {
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
-    var participantCode by rememberSaveable { mutableStateOf("") }
     var consentChecked by rememberSaveable { mutableStateOf(false) }
     var showConsent by remember { mutableStateOf(false) }
-    val selectedIndex = LoginMethod.entries.indexOf(state.loginMethod)
+    val visibleLoginMethods = listOf(LoginMethod.EmailCode, LoginMethod.Password)
+    val activeLoginMethod = state.loginMethod.takeIf { it in visibleLoginMethods } ?: LoginMethod.EmailCode
+    val selectedIndex = visibleLoginMethods.indexOf(activeLoginMethod)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -394,17 +393,13 @@ fun LoginScreen(state: AppState) {
             )
             Spacer(Modifier.height(22.dp))
             SegmentedTabs(
-                options = if (compact) {
-                    listOf("По коду", "По паролю", "Участник")
-                } else {
-                    LoginMethod.entries.map { it.label }
-                },
+                options = visibleLoginMethods.map { it.label },
                 selectedIndex = selectedIndex,
-                onSelect = { state.selectLoginMethod(LoginMethod.entries[it]) },
+                onSelect = { state.selectLoginMethod(visibleLoginMethods[it]) },
                 onDark = true,
             )
 
-            when (state.loginMethod) {
+            when (activeLoginMethod) {
                 LoginMethod.EmailCode -> {
                     Spacer(Modifier.height(18.dp))
                     WireText(
@@ -416,7 +411,7 @@ fun LoginScreen(state: AppState) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(20.dp))
                     SiriusTextField(
                         label = "Электронная почта",
                         value = email,
@@ -434,6 +429,7 @@ fun LoginScreen(state: AppState) {
                         onOpenConsent = { showConsent = true },
                         onDark = true,
                     )
+                    Spacer(Modifier.height(8.dp))
                     SiriusButton(
                         text = "Получить код",
                         onClick = { state.startEmailCode(email) },
@@ -505,7 +501,7 @@ fun LoginScreen(state: AppState) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(20.dp))
                     SiriusTextField(
                         label = "Электронная почта",
                         value = email,
@@ -517,7 +513,7 @@ fun LoginScreen(state: AppState) {
                         keyboardType = KeyboardType.Email,
                         onDark = true,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                     SiriusTextField(
                         label = "Пароль",
                         value = password,
@@ -530,7 +526,7 @@ fun LoginScreen(state: AppState) {
                         isPassword = true,
                         onDark = true,
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(24.dp))
                     SiriusButton(
                         text = "Войти",
                         onClick = { state.passwordLogin(email, password) },
@@ -553,50 +549,7 @@ fun LoginScreen(state: AppState) {
                     LoginLink("Забыли пароль?", topPadding = 6.dp, onDark = true, onClick = { state.openRecovery() })
                 }
 
-                LoginMethod.ParticipantCode -> {
-                    Spacer(Modifier.height(18.dp))
-                    WireText(
-                        text = "Введите шестизначный код доступа из письма, отправленного организатором.",
-                        size = 14.sp,
-                        lineHeight = 20.sp,
-                        weight = FontWeight.Medium,
-                        color = Color.White.copy(alpha = 0.95f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    SiriusTextField(
-                        label = "Код участника",
-                        value = participantCode,
-                        onValueChange = { value ->
-                            participantCode = value.filter { it.isDigit() }.take(6)
-                            state.forgetLoginError()
-                        },
-                        placeholder = "6 цифр",
-                        keyboardType = KeyboardType.NumberPassword,
-                        onDark = true,
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    SiriusButton(
-                        text = "Войти",
-                        onClick = { state.login(participantCode) },
-                        enabled = participantCode.length == 6,
-                        loading = state.loginBusy,
-                        onDark = true,
-                    )
-                    if (!state.loginError.isNullOrBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        WireText(
-                            text = state.loginError.orEmpty(),
-                            size = 12.sp,
-                            lineHeight = 16.sp,
-                            weight = FontWeight.Medium,
-                            color = Color(0xFFFFD8D8),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+                else -> Unit
             }
 
             }

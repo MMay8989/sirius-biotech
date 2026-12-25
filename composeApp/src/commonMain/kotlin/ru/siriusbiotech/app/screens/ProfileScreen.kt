@@ -57,6 +57,7 @@ import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireIcons
@@ -76,7 +77,7 @@ fun ProfileScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         if (profile == null) {
             EmptyState(title = "Профиль недоступен", text = "Войдите в аккаунт ещё раз.")
@@ -257,7 +258,7 @@ fun ProfileScreen(state: AppState) {
             title = { WireText("Выйти из аккаунта?", size = 19.sp, lineHeight = 23.sp, weight = FontWeight.Bold, color = SiriusColors.Ink) },
             text = {
                 WireText(
-                    "Сохранённый токен будет удалён с устройства. Для входа снова понадобится код участника.",
+                    "Сохранённый токен будет удалён с устройства. Для входа снова понадобится код из письма или пароль.",
                     size = 14.sp,
                     lineHeight = 20.sp,
                     color = SiriusColors.Muted,
@@ -489,7 +490,7 @@ private fun OwnHeroButton(
 
 @Composable
 private fun GuestProfileScreen(state: AppState) {
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "", onBack = { state.handleBack() })
         Column(
             modifier = Modifier

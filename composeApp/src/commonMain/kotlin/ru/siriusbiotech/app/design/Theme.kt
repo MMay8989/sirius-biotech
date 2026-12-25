@@ -3,17 +3,22 @@ package ru.siriusbiotech.app.design
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -22,60 +27,169 @@ import ru.siriusbiotech.app.AppFontFamily
 
 val SiriusShape = RoundedCornerShape(10.dp)
 
+val LocalSiriusColors = staticCompositionLocalOf<SiriusColorTokens> {
+    GeneratedTokens.LightColorTokens
+}
+
 /**
- * Tokens copied from design/wireframes/index.html (the approved visual source
- * for the working APK until hi-fi is complete).
+ * Semantic color facade backed by [GeneratedTokens] Light & Dark palettes.
+ * Snapshot-state backed so both `@Composable` scopes and non-composable
+ * `DrawScope` / `Canvas` callers react cleanly when switching themes.
+ */
+private val OurLightTokens = GeneratedTokens.LightColorTokens.copy(
+    canvas = Color(0xFFFBFCFC),
+    surface = Color(0xFFFFFFFF),
+    surfaceElevated = Color(0xFFEEF2F2),
+    surfaceMuted = Color(0xFFF8FAFA),
+    card = Color(0xFFFFFFFF),
+    cardHover = Color(0xFFF7FBFB),
+    border = Color(0xFFCFD8D9),
+    borderStrong = Color(0xFFB8C4C5),
+    divider = Color(0xFFCFD8D9),
+    ink = Color(0xFF1F2A2C),
+    inkSecondary = Color(0xFF2A3A3D),
+    muted = Color(0xFF748184),
+    placeholder = Color(0xFF9AA6A8),
+    primary = Color(0xFF009DA1),
+    primaryDark = Color(0xFF007377),
+    primaryDeep = Color(0xFF005E62),
+    primarySoft = Color(0xFFE7F6F6),
+    primarySoftStrong = Color(0xFFCFEDEE),
+    onPrimary = Color(0xFFFFFFFF),
+    onPrimarySoft = Color(0xFF005E62),
+    ctaBg = Color(0xFF2A3A3D),
+    ctaText = Color(0xFFFFFFFF),
+    success = Color(0xFF4CBF64),
+    successSoft = Color(0xFFE5EFEA),
+    onSuccess = Color(0xFFFFFFFF),
+    onSuccessSoft = Color(0xFF3F6651),
+    warning = Color(0xFF8A6A2F),
+    warningSoft = Color(0xFFF4EDDE),
+    onWarning = Color(0xFFFFFFFF),
+    onWarningSoft = Color(0xFF8A6A2F),
+    danger = Color(0xFF8B4343),
+    dangerSoft = Color(0xFFF1E3E3),
+    onDanger = Color(0xFFFFFFFF),
+    onDangerSoft = Color(0xFF8B4343),
+    info = Color(0xFF007D9D),
+    infoSoft = Color(0xFFE7F6F6),
+    onInfoSoft = Color(0xFF007377),
+    navBarBg = Color(0xFFFFFFFF),
+    navBarBorder = Color(0xFFCFD8D9),
+    navActiveIndicator = Color(0xFFDFE8E9),
+    navActiveIcon = Color(0xFF1F2A2C),
+    navInactiveIcon = Color(0xFF748184),
+    inputBg = Color(0xFFFFFFFF),
+    inputBorder = Color(0xFFCFD8D9),
+    inputFocusBorder = Color(0xFF009DA1),
+    chipBg = Color(0xFFFFFFFF),
+    chipBorder = Color(0xFFCFD8D9),
+    chipText = Color(0xFF748184),
+    chipSelectedBg = Color(0xFF2A3A3D),
+    chipSelectedText = Color(0xFFFFFFFF),
+    chatBubbleMineBg = Color(0xFF007377),
+    chatBubbleMineText = Color(0xFFFFFFFF),
+    chatBubblePeerBg = Color(0xFFFFFFFF),
+    chatBubblePeerText = Color(0xFF1F2A2C),
+    qrQuietZoneBg = Color(0xFFFFFFFF),
+    qrInk = Color(0xFF1F2A2C),
+    heroGradientStart = Color(0xFF007D9D),
+    heroGradientMid = Color(0xFF00A39E),
+    heroGradientEnd = Color(0xFF00AF92),
+    scrim = Color(0x2E0F1F21),
+)
+
+/**
+ * Semantic color facade backed by generated Light/Dark palettes. Light keeps
+ * the approved wireframe palette; dark uses the unified 2027 dark tokens.
  */
 object SiriusColors {
-    val isDark = false
-    val Ink = Color(0xFF1F2A2C)
-    val Muted = Color(0xFF748184)
-    val SoftBg = Color(0xFFEEF2F2)
-    val Soft = Color(0xFF9AA6A8)
-    val Line = Color(0xFFCFD8D9)
-    val LineStrong = Color(0xFFB8C4C5)
-    val Surface = Color(0xFFFFFFFF)
-    val SurfaceAlt = Color(0xFFEEF2F2)
-    val Background = Color(0xFFFBFCFC)
-    val Dark = Color(0xFF2A3A3D)
-    val Accent = Color(0xFF3E5C61)
-    val AccentSoft = Color(0xFFDFE8E9)
-    val Teal = Color(0xFF009DA1)
-    val TealDark = Color(0xFF007377)
-    val TealDeep = Color(0xFF005E62)
-    val TealTint = Color(0xFFE7F6F6)
-    val TealTintStrong = Color(0xFFCFEDEE)
-    val Blue = Color(0xFF007D9D)
-    val Green = Color(0xFF00AF92)
-    val Warn = Color(0xFF8A6A2F)
-    val WarnBg = Color(0xFFF4EDDE)
-    val Danger = Color(0xFF8B4343)
-    val DangerBg = Color(0xFFFDF4F4)
-    val DangerTint = Color(0xFFF1E3E3)
-    val DangerLine = Color(0xFFD9BCBC)
-    val OkBg = Color(0xFFE5EFEA)
-    val OkInk = Color(0xFF3F6651)
-    val TickGreen = Color(0xFF4CBF64)
-    val GrayBlock = Color(0xFFE5EAEB)
-    val Placeholder = Color(0xFF9AA6A8)
+    private var appliedDarkTheme: Boolean = false
+    private var activeTokens by mutableStateOf(OurLightTokens)
+    private var darkModeState by mutableStateOf(false)
 
-    // Compatibility aliases for screens that are migrated in the next packages.
-    val HeaderTeal = Color(0xFF009DA1)
-    val GreenDark = OkInk
-    val GreenTint = OkBg
-    val Amber = Warn
-    val AmberTint = WarnBg
-    val Red = Danger
-    val RedTint = DangerTint
-    val White = Color.White
+    fun applyTheme(darkTheme: Boolean) {
+        if (appliedDarkTheme != darkTheme) {
+            appliedDarkTheme = darkTheme
+            darkModeState = darkTheme
+            activeTokens = if (darkTheme) GeneratedTokens.DarkColorTokens else OurLightTokens
+        }
+    }
 
-    // Theme-aware glass tint for the floating bottom tab bar. The dark theme
-    // will switch this token to black/neutral once it is implemented.
-    val TabBarGlass = Color.White
+    val isDark: Boolean get() = darkModeState
+    val tokens: SiriusColorTokens get() = activeTokens
 
-    val HeroGradient = Brush.linearGradient(listOf(Blue, Color(0xFF00A39E), Green))
-    val HeroGradientColors = listOf(Blue, Color(0xFF00A39E), Green)
-    val SoftGradient = Brush.verticalGradient(listOf(TealTint, Background))
+    val Ink: Color get() = activeTokens.ink
+    val Muted: Color get() = activeTokens.muted
+    val SoftBg: Color get() = activeTokens.surfaceElevated
+    val Soft: Color get() = activeTokens.placeholder
+    val Line: Color get() = activeTokens.border
+    val LineStrong: Color get() = activeTokens.borderStrong
+    val Surface: Color get() = activeTokens.surface
+    val SurfaceAlt: Color get() = activeTokens.surfaceElevated
+    val Background: Color get() = activeTokens.canvas
+    val Dark: Color get() = activeTokens.ctaBg
+    val Accent: Color get() = if (darkModeState) activeTokens.primary else Color(0xFF3E5C61)
+    val AccentSoft: Color get() = if (darkModeState) activeTokens.primarySoft else Color(0xFFDFE8E9)
+    val Teal: Color get() = activeTokens.primary
+    val TealDark: Color get() = activeTokens.primaryDark
+    val TealDeep: Color get() = activeTokens.primaryDeep
+    val TealTint: Color get() = activeTokens.primarySoft
+    val TealTintStrong: Color get() = activeTokens.primarySoftStrong
+    val Blue: Color get() = activeTokens.heroGradientStart
+    val Green: Color get() = activeTokens.heroGradientEnd
+    val Warn: Color get() = activeTokens.onWarningSoft
+    val WarnBg: Color get() = activeTokens.warningSoft
+    val Danger: Color get() = activeTokens.danger
+    val DangerBg: Color get() = activeTokens.dangerSoft
+    val DangerTint: Color get() = activeTokens.dangerSoft
+    val DangerLine: Color get() = if (darkModeState) Color(0xFF7F1D1D) else Color(0xFFD9BCBC)
+    val OkBg: Color get() = activeTokens.successSoft
+    val OkInk: Color get() = activeTokens.onSuccessSoft
+    val TickGreen: Color get() = activeTokens.success
+    val GrayBlock: Color get() = activeTokens.surfaceElevated
+    val Placeholder: Color get() = activeTokens.placeholder
+
+    // Extended 2027 semantic tokens
+    val AccentPurple: Color get() = activeTokens.accentPurple
+    val AccentPurpleSoft: Color get() = activeTokens.accentPurpleSoft
+    val OnAccentPurpleSoft: Color get() = activeTokens.onAccentPurpleSoft
+    val Info: Color get() = activeTokens.info
+    val InfoSoft: Color get() = activeTokens.infoSoft
+    val OnInfoSoft: Color get() = activeTokens.onInfoSoft
+    val Scrim: Color get() = activeTokens.scrim
+    val NavBarBg: Color get() = activeTokens.navBarBg
+    val NavBarBorder: Color get() = activeTokens.navBarBorder
+
+    // Compatibility aliases preserved for all existing screens.
+    val HeaderTeal: Color get() = activeTokens.primary
+    val GreenDark: Color get() = OkInk
+    val GreenTint: Color get() = OkBg
+    val Amber: Color get() = Warn
+    val AmberTint: Color get() = WarnBg
+    val Red: Color get() = Danger
+    val RedTint: Color get() = DangerTint
+    val White: Color = Color.White
+
+    // Theme-aware glass tint for the floating bottom tab bar.
+    val TabBarGlass: Color get() = if (darkModeState) Color(0xFF070C10) else Color.White
+
+    val HeroGradient: Brush get() = Brush.linearGradient(HeroGradientColors)
+    val HeroGradientColors: List<Color>
+        get() = listOf(
+            activeTokens.heroGradientStart,
+            activeTokens.heroGradientMid,
+            activeTokens.heroGradientEnd,
+        )
+    val HeaderGradientColors: List<Color>
+        get() = if (darkModeState) {
+            listOf(Color(0xFF00535A), Color(0xFF006C85))
+        } else {
+            listOf(Color(0xFF007377), Color(0xFF007D9D))
+        }
+    val HeaderGradient: Brush get() = Brush.linearGradient(HeaderGradientColors)
+    val SoftGradient: Brush get() = Brush.verticalGradient(listOf(activeTokens.primarySoft, activeTokens.canvas))
+
     val AvatarPalettes = listOf(
         listOf(Color(0xFF007D9D), Color(0xFF00AF92)),
         listOf(Color(0xFF00696D), Color(0xFF00A39E)),
@@ -86,30 +200,60 @@ object SiriusColors {
     )
 }
 
-private val AppColorScheme = lightColorScheme(
-    primary = SiriusColors.Dark,
-    onPrimary = Color.White,
-    primaryContainer = SiriusColors.TealTint,
-    onPrimaryContainer = SiriusColors.TealDeep,
-    secondary = SiriusColors.TealDark,
-    onSecondary = Color.White,
-    secondaryContainer = SiriusColors.TealTint,
-    onSecondaryContainer = SiriusColors.TealDeep,
-    tertiary = SiriusColors.Accent,
-    onTertiary = Color.White,
-    background = SiriusColors.Background,
-    onBackground = SiriusColors.Ink,
-    surface = SiriusColors.Surface,
-    onSurface = SiriusColors.Ink,
-    surfaceVariant = SiriusColors.SoftBg,
-    onSurfaceVariant = SiriusColors.Muted,
-    outline = SiriusColors.Line,
-    outlineVariant = SiriusColors.Line,
-    error = SiriusColors.Danger,
-    onError = Color.White,
-    errorContainer = SiriusColors.DangerTint,
-    onErrorContainer = SiriusColors.Danger,
-    scrim = Color(0x99000000),
+private val LightAppColorScheme = lightColorScheme(
+    primary = OurLightTokens.ctaBg,
+    onPrimary = OurLightTokens.ctaText,
+    primaryContainer = OurLightTokens.primarySoft,
+    onPrimaryContainer = OurLightTokens.onPrimarySoft,
+    secondary = OurLightTokens.primary,
+    onSecondary = OurLightTokens.onPrimary,
+    secondaryContainer = OurLightTokens.primarySoftStrong,
+    onSecondaryContainer = OurLightTokens.primaryDeep,
+    tertiary = OurLightTokens.accentPurple,
+    onTertiary = OurLightTokens.onAccentPurple,
+    tertiaryContainer = OurLightTokens.accentPurpleSoft,
+    onTertiaryContainer = OurLightTokens.onAccentPurpleSoft,
+    background = OurLightTokens.canvas,
+    onBackground = OurLightTokens.ink,
+    surface = OurLightTokens.surface,
+    onSurface = OurLightTokens.ink,
+    surfaceVariant = OurLightTokens.surfaceElevated,
+    onSurfaceVariant = OurLightTokens.muted,
+    outline = OurLightTokens.border,
+    outlineVariant = OurLightTokens.divider,
+    error = OurLightTokens.danger,
+    onError = OurLightTokens.onDanger,
+    errorContainer = OurLightTokens.dangerSoft,
+    onErrorContainer = OurLightTokens.onDangerSoft,
+    scrim = OurLightTokens.scrim,
+)
+
+private val DarkAppColorScheme = darkColorScheme(
+    primary = GeneratedTokens.Dark.CtaBg,
+    onPrimary = GeneratedTokens.Dark.CtaText,
+    primaryContainer = GeneratedTokens.Dark.PrimarySoft,
+    onPrimaryContainer = GeneratedTokens.Dark.OnPrimarySoft,
+    secondary = GeneratedTokens.Dark.Primary,
+    onSecondary = GeneratedTokens.Dark.OnPrimary,
+    secondaryContainer = GeneratedTokens.Dark.PrimarySoftStrong,
+    onSecondaryContainer = GeneratedTokens.Dark.OnPrimarySoft,
+    tertiary = GeneratedTokens.Dark.AccentPurple,
+    onTertiary = GeneratedTokens.Dark.OnAccentPurple,
+    tertiaryContainer = GeneratedTokens.Dark.AccentPurpleSoft,
+    onTertiaryContainer = GeneratedTokens.Dark.OnAccentPurpleSoft,
+    background = GeneratedTokens.Dark.Canvas,
+    onBackground = GeneratedTokens.Dark.Ink,
+    surface = GeneratedTokens.Dark.Surface,
+    onSurface = GeneratedTokens.Dark.Ink,
+    surfaceVariant = GeneratedTokens.Dark.SurfaceElevated,
+    onSurfaceVariant = GeneratedTokens.Dark.Muted,
+    outline = GeneratedTokens.Dark.Border,
+    outlineVariant = GeneratedTokens.Dark.Divider,
+    error = GeneratedTokens.Dark.Danger,
+    onError = GeneratedTokens.Dark.OnDanger,
+    errorContainer = GeneratedTokens.Dark.DangerSoft,
+    onErrorContainer = GeneratedTokens.Dark.OnDangerSoft,
+    scrim = GeneratedTokens.Dark.Scrim,
 )
 
 private fun appTypography(): Typography = Typography(
@@ -185,10 +329,6 @@ private val AppShapes = Shapes(
 
 private class NoIndicationNode : Modifier.Node()
 
-/**
- * The prototype intentionally has no Material ripple/press fill. A custom
- * press feedback can be added later in one place on top of this.
- */
 private object NoIndication : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode = NoIndicationNode()
     override fun hashCode(): Int = 0
@@ -196,13 +336,23 @@ private object NoIndication : IndicationNodeFactory {
 }
 
 @Composable
-fun SiriusTheme(content: @Composable () -> Unit) {
+fun SiriusTheme(
+    darkTheme: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    SiriusColors.applyTheme(darkTheme)
+    val tokens = if (darkTheme) GeneratedTokens.DarkColorTokens else OurLightTokens
+    val colorScheme = if (darkTheme) DarkAppColorScheme else LightAppColorScheme
     MaterialTheme(
-        colorScheme = AppColorScheme,
+        colorScheme = colorScheme,
         typography = appTypography(),
         shapes = AppShapes,
     ) {
-        CompositionLocalProvider(LocalIndication provides NoIndication, content = content)
+        CompositionLocalProvider(
+            LocalSiriusColors provides tokens,
+            LocalIndication provides NoIndication,
+            content = content,
+        )
     }
 }
 

@@ -52,13 +52,16 @@ import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.Tag
+import ru.siriusbiotech.app.design.siriusBackground
+import ru.siriusbiotech.app.design.onboardingGradientColors
+import ru.siriusbiotech.app.design.brandGradientMesh
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.formatUiScale
 
 @Composable
 fun SettingsScreen(state: AppState) {
     if (state.isGuest) {
-        Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+        Column(Modifier.fillMaxSize().siriusBackground()) {
             DetailTopBar(title = "Настройки", onBack = { state.handleBack() })
             Column(
                 modifier = Modifier
@@ -78,6 +81,8 @@ fun SettingsScreen(state: AppState) {
                         subtitle = formatUiScale(state.uiScale),
                         onClick = { state.openUiScale() },
                     )
+                        SettingsDivider()
+                        ThemeSettingRow(state)
                 }
                 SettingsSectionTitle("О приложении")
                 SettingsCardGroup {
@@ -89,7 +94,7 @@ fun SettingsScreen(state: AppState) {
         return
     }
     val profile = state.profile
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Настройки", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -167,6 +172,8 @@ fun SettingsScreen(state: AppState) {
                     subtitle = formatUiScale(state.uiScale),
                     onClick = { state.openUiScale() },
                 )
+                    SettingsDivider()
+                    ThemeSettingRow(state)
             }
 
             SettingsSectionTitle("О приложении")
@@ -209,6 +216,36 @@ private fun SettingsDivider() {
 }
 
 @Composable
+private fun ThemeSettingRow(state: AppState) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { state.toggleDarkTheme() }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            WireText(
+                text = "Тёмная тема",
+                size = 14.5.sp,
+                lineHeight = 19.sp,
+                weight = FontWeight.Medium,
+                color = SiriusColors.Ink,
+            )
+            WireText(
+                text = if (state.darkTheme) "Включена" else "Выключена",
+                size = 11.5.sp,
+                lineHeight = 15.sp,
+                color = SiriusColors.Muted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        WireSwitch(checked = state.darkTheme, onCheckedChange = { state.setDarkTheme(it) })
+    }
+}
+
+@Composable
 private fun SettingsRow(
     title: String,
     onClick: () -> Unit,
@@ -247,7 +284,7 @@ private fun SettingsRow(
 
 @Composable
 fun BlockedUsersScreen(state: AppState) {
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Заблокированные", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -287,7 +324,7 @@ fun BlockedUsersScreen(state: AppState) {
 
 @Composable
 fun HiddenRecommendationsScreen(state: AppState) {
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Скрытые рекомендации", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -351,7 +388,7 @@ fun HiddenRecommendationsScreen(state: AppState) {
 
 @Composable
 fun PrivacyPolicyScreen(state: AppState) {
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Конфиденциальность", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -400,7 +437,7 @@ fun PrivacyPolicyScreen(state: AppState) {
 @Composable
 fun SupportScreen(state: AppState) {
     val uriHandler = LocalUriHandler.current
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Помощь", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -472,7 +509,7 @@ fun SupportScreen(state: AppState) {
 }
 
 @Composable
-private fun WireSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun WireSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Box(
         modifier = Modifier
             .width(44.dp)
@@ -496,7 +533,7 @@ private fun WireSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 @Composable
 fun NotificationSettingsScreen(state: AppState) {
     val current = state.notificationSettings
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Уведомления", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -543,7 +580,7 @@ private fun NotificationToggleRow(label: String, checked: Boolean, onChange: (Bo
 
 @Composable
 fun AboutAppScreen(state: AppState) {
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "О приложении", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -597,7 +634,7 @@ fun AboutAppScreen(state: AppState) {
 
 @Composable
 fun SessionsScreen(state: AppState) {
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Сеансы", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -692,7 +729,7 @@ fun DeleteAccountScreen(state: AppState) {
     val profile = state.profile
     val challenge = state.deleteChallenge
     var code by rememberSaveable { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Удаление аккаунта", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -835,8 +872,16 @@ fun PasswordSetupScreen(state: AppState) {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
-        DetailTopBar(title = "Пароль", onBack = { state.handleBack() })
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .brandGradientMesh(
+                colors = onboardingGradientColors(6),
+                meshAlpha = 0.075f,
+                meshVariant = 5,
+            ),
+    ) {
+        DetailTopBar(title = "Пароль", onBack = { state.handleBack() }, onDark = true)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -850,7 +895,7 @@ fun PasswordSetupScreen(state: AppState) {
                 size = 26.sp,
                 lineHeight = 30.sp,
                 weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
+                color = Color.White,
                 letterSpacing = (-0.5).sp,
             )
             Spacer(Modifier.height(6.dp))
@@ -864,7 +909,8 @@ fun PasswordSetupScreen(state: AppState) {
                 },
                 size = 14.sp,
                 lineHeight = 20.sp,
-                color = SiriusColors.Muted,
+                weight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.86f),
             )
             Spacer(Modifier.height(16.dp))
             SiriusTextField(
@@ -872,6 +918,7 @@ fun PasswordSetupScreen(state: AppState) {
                 value = password,
                 onValueChange = { password = it; localError = null; state.clearPasswordSetupError() },
                 placeholder = "12–128 символов",
+                onDark = true,
                 keyboardType = KeyboardType.Password,
                 isPassword = true,
             )
@@ -881,6 +928,7 @@ fun PasswordSetupScreen(state: AppState) {
                 value = repeatPassword,
                 onValueChange = { repeatPassword = it; localError = null; state.clearPasswordSetupError() },
                 placeholder = "Повторите пароль",
+                onDark = true,
                 keyboardType = KeyboardType.Password,
                 isPassword = true,
             )
@@ -891,7 +939,8 @@ fun PasswordSetupScreen(state: AppState) {
                     "Код из письма",
                     size = 11.sp,
                     lineHeight = 14.sp,
-                    color = SiriusColors.Muted,
+                    weight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.92f),
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
                 Box(Modifier.fillMaxWidth()) {
@@ -900,6 +949,7 @@ fun PasswordSetupScreen(state: AppState) {
                         value = code,
                         onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6); localError = null; state.clearPasswordSetupError() },
                         placeholder = "6 цифр",
+                        onDark = true,
                         keyboardType = KeyboardType.NumberPassword,
                     )
                     val resendAllowed = !state.passwordSetupBusy && (!codeSent || secondsLeft == 0)
@@ -925,7 +975,7 @@ fun PasswordSetupScreen(state: AppState) {
                             size = 12.5.sp,
                             lineHeight = 16.sp,
                             weight = FontWeight.SemiBold,
-                            color = if (resendAllowed) SiriusColors.TealDark else SiriusColors.Muted,
+                            color = if (resendAllowed) Color.White else Color.White.copy(alpha = 0.55f),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -937,7 +987,8 @@ fun PasswordSetupScreen(state: AppState) {
                         text = "Код отправлен на ${challenge?.contact.orEmpty()}",
                         size = 12.5.sp,
                         lineHeight = 17.sp,
-                        color = SiriusColors.TealDark,
+                        weight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.86f),
                     )
                 }
             }
@@ -945,7 +996,7 @@ fun PasswordSetupScreen(state: AppState) {
             val error = localError ?: state.passwordSetupError
             if (!error.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))
-                WireText(error, size = 12.5.sp, lineHeight = 17.sp, color = SiriusColors.Danger)
+                WireText(error, size = 12.5.sp, lineHeight = 17.sp, weight = FontWeight.Medium, color = Color(0xFFFFD8D8))
             }
             Spacer(Modifier.height(16.dp))
             SiriusButton(
@@ -965,6 +1016,7 @@ fun PasswordSetupScreen(state: AppState) {
                 enabled = !state.passwordSetupBusy,
                 loading = state.passwordSetupBusy,
                 height = 52.dp,
+                onDark = true,
             )
             Box(
                 modifier = Modifier
@@ -974,7 +1026,7 @@ fun PasswordSetupScreen(state: AppState) {
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                WireText("Отмена", size = 13.5.sp, lineHeight = 17.sp, weight = FontWeight.SemiBold, color = SiriusColors.Accent)
+                WireText("Отмена", size = 13.5.sp, lineHeight = 17.sp, weight = FontWeight.SemiBold, color = Color.White)
             }
             Spacer(Modifier.height(28.dp))
         }

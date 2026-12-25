@@ -50,6 +50,7 @@ import ru.siriusbiotech.app.design.PillButton
 import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.WireBottomSheet
@@ -62,7 +63,7 @@ import ru.siriusbiotech.app.rememberPhotoPicker
 fun EditProfileScreen(state: AppState) {
     val profile = state.profile
     if (profile == null) {
-        Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+        Column(Modifier.fillMaxSize().siriusBackground()) {
             DetailTopBar(title = "Редактировать", onBack = { state.handleBack() })
             EmptyState("Профиль недоступен", "Войдите в аккаунт ещё раз.")
         }
@@ -84,7 +85,7 @@ fun EditProfileScreen(state: AppState) {
         if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Редактировать", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -391,7 +392,7 @@ fun ContactVisibilityScreen(state: AppState) {
     var phoneVisibility by rememberSaveable { mutableStateOf(profile?.phoneVisibility ?: "after_meeting") }
     val options = listOf("all" to "Всем", "after_meeting" to "После встречи", "nobody" to "Никому")
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Видимость контактов", onBack = { state.handleBack() })
         Column(
             modifier = Modifier

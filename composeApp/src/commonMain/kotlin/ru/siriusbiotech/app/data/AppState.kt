@@ -522,7 +522,7 @@ class AppState(private val repo: AppRepository) {
 
     var stage by mutableStateOf(AppStage.Loading)
         private set
-    var loginMethod by mutableStateOf(LoginMethod.ParticipantCode)
+    var loginMethod by mutableStateOf(LoginMethod.EmailCode)
         private set
     var loginBusy by mutableStateOf(false)
         private set
@@ -725,8 +725,11 @@ class AppState(private val repo: AppRepository) {
 
     var uiScale by mutableStateOf(normalizeUiScale(repo.getUiScale()))
         private set
-    var splashProgress by mutableStateOf(0f)
+    var splashProgress by mutableStateOf(0.04f)
         private set
+    private fun updateSplashProgress(value: Float) {
+        splashProgress = value.coerceIn(0f, 1f)
+    }
     private val _darkTheme = mutableStateOf(repo.getDarkTheme())
     val darkTheme: Boolean
         get() = _darkTheme.value
@@ -1055,6 +1058,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     init {
+        updateSplashProgress(0.04f)
         lastSyncAt = repo.getLastSyncAt()
         repo.setCacheFallbackListener {
             scope.launch { isOffline = true }
@@ -1086,7 +1090,9 @@ class AppState(private val repo: AppRepository) {
 
     private fun restoreSession() {
         scope.launch {
+            updateSplashProgress(0.08f)
             refreshSystemConfig()
+            updateSplashProgress(0.16f)
             if (maintenance) return@launch
             try {
                 val restored = repo.restoreSession()
@@ -1103,9 +1109,10 @@ class AppState(private val repo: AppRepository) {
                     }
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
-                    delay(1500)
                     try {
                         load.await()
+                        updateSplashProgress(1f)
+                        delay(280)
                         stage = AppStage.Main
                         tab = MainTab.Home
                         stack = emptyList()
@@ -1147,9 +1154,13 @@ class AppState(private val repo: AppRepository) {
     }
 
     private suspend fun loadRemoteData() {
+        updateSplashProgress(0.20f)
         refreshSystemConfig()
+        updateSplashProgress(0.28f)
         val boot = repo.loadBootstrap()
+        updateSplashProgress(0.42f)
         val currentProfile = repo.getProfile()
+        updateSplashProgress(0.50f)
         val fav = repo.getFavorites()
         val loadedChats = repo.getChats()
         val loadedMeetings = repo.getMeetings()
@@ -1157,6 +1168,7 @@ class AppState(private val repo: AppRepository) {
         blockedUsers = runCatching { repo.getBlockedUsers() }.getOrDefault(emptyList())
         accountSessions = runCatching { repo.getSessions() }.getOrDefault(emptyList())
         notificationSettings = repo.getNotificationSettings()
+        updateSplashProgress(0.62f)
         profile = currentProfile
         readNotificationIds = runCatching { repo.getReadNotificationIds(currentProfile.id) }.getOrDefault(emptySet())
         dismissedNotificationIds = runCatching { repo.getDismissedNotificationIds(currentProfile.id) }.getOrDefault(emptySet())
@@ -1178,13 +1190,16 @@ class AppState(private val repo: AppRepository) {
         favorites = fav
         chats = loadedChats
         meetings = loadedMeetings
+        updateSplashProgress(0.74f)
         loadRecommendations(force = true)
         loadPolls()
         loadPartners()
         loadAvailability()
+        updateSplashProgress(0.86f)
         serverNotifications = runCatching { repo.getServerNotifications() }.getOrDefault(emptyList())
         notifiedServerIds = (repo.getSeenNotificationIds(currentProfile.id) + serverNotifications.map { it.id }).toSet()
         repo.saveSeenNotificationIds(currentProfile.id, notifiedServerIds)
+        updateSplashProgress(0.95f)
         val usedCache = repo.consumeCacheFallback() || !repo.isNetworkAvailable() || isOffline
         if (usedCache) {
             isOffline = true
@@ -1205,6 +1220,7 @@ class AppState(private val repo: AppRepository) {
             repo.saveLastSyncAt(lastSyncAt)
             warmChatCache()
         }
+        updateSplashProgress(0.98f)
     }
 
     private fun warmChatCache() {
@@ -1235,7 +1251,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun showLogin() {
-        loginMethod = LoginMethod.ParticipantCode
+        loginMethod = LoginMethod.EmailCode
         loginError = null
         authScreen = AuthScreen.Login
         authCandidates = emptyList()
@@ -1318,9 +1334,10 @@ class AppState(private val repo: AppRepository) {
                 }
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1400)
                 try {
                     load.await()
+                    updateSplashProgress(1f)
+                    delay(280)
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
@@ -1458,9 +1475,10 @@ class AppState(private val repo: AppRepository) {
                 if (profileCompleteForMain(details) && !isProfileMarkedOnboardingRequired(details)) {
                     stage = AppStage.Splash
                     val load = async { loadRemoteData() }
-                    delay(1500)
                     try {
                         load.await()
+                        updateSplashProgress(1f)
+                        delay(280)
                         stage = AppStage.Main
                         tab = MainTab.Home
                         stack = emptyList()
@@ -1525,9 +1543,10 @@ class AppState(private val repo: AppRepository) {
                 }
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1400)
                 try {
                     load.await()
+                    updateSplashProgress(1f)
+                    delay(280)
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
@@ -1672,9 +1691,10 @@ class AppState(private val repo: AppRepository) {
                 onboardingBusy = false
                 stage = AppStage.Splash
                 val load = async { loadRemoteData() }
-                delay(1600)
                 try {
                     load.await()
+                    updateSplashProgress(1f)
+                    delay(280)
                     stage = AppStage.Main
                     tab = MainTab.Home
                     stack = emptyList()
@@ -1766,7 +1786,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun showAuthUnavailableHint() {
-        showToast("Этот способ входа пока недоступен. Используйте «Код участника».")
+        showToast("Этот способ входа пока недоступен. Войдите по коду из письма.")
     }
 
     fun enterGuest() {
@@ -1823,7 +1843,14 @@ class AppState(private val repo: AppRepository) {
                 stack = emptyList()
                 tab = MainTab.Home
                 stage = AppStage.Splash
-                delay(1200)
+                updateSplashProgress(0.25f)
+                delay(160)
+                updateSplashProgress(0.60f)
+                delay(180)
+                updateSplashProgress(0.88f)
+                delay(180)
+                updateSplashProgress(1f)
+                delay(240)
                 stage = AppStage.Main
             } catch (e: Exception) {
                 if (e is ApiException && e.code == 0) isOffline = true
@@ -1847,7 +1874,7 @@ class AppState(private val repo: AppRepository) {
     fun openGuestLogin() {
         guestPrompt = null
         isGuest = false
-        loginMethod = LoginMethod.ParticipantCode
+        loginMethod = LoginMethod.EmailCode
         loginBusy = false
         loginError = null
         authCandidates = emptyList()
@@ -2089,7 +2116,7 @@ class AppState(private val repo: AppRepository) {
         onboardingRequiresConsent = false
         onboardingNotice = null
         draftEmail = ""
-        loginMethod = LoginMethod.ParticipantCode
+        loginMethod = LoginMethod.EmailCode
         recoveryBusy = false
         recoveryError = null
         resetRecoveryState()
@@ -4077,7 +4104,7 @@ class AppState(private val repo: AppRepository) {
     }
 
     fun toggleDarkTheme() {
-        _darkTheme.value = !_darkTheme.value
+        setDarkTheme(!_darkTheme.value)
     }
 
     fun setLang(code: String) {
