@@ -92,6 +92,9 @@ import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.NativeNavigatorMapView
+import ru.siriusbiotech.app.NavigatorCameraAction
+import ru.siriusbiotech.app.NavigatorCameraCommand
 import ru.siriusbiotech.app.rememberMapBaseBitmap
 
 private data class MapRect(val left: Float, val top: Float, val width: Float, val height: Float)
@@ -248,44 +251,30 @@ private fun hitTest(
 
 @Composable
 fun MapScreen(state: AppState) {
-    val bitmap = rememberMapBaseBitmap()
-    val density = LocalDensity.current
-    val cardBottomPadding = mainTabBottomClearance(extra = 10.dp)
-    val scope = rememberCoroutineScope()
-    val textMeasurer = rememberTextMeasurer()
     var query by rememberSaveable { mutableStateOf("") }
     var legendOpen by rememberSaveable { mutableStateOf(false) }
     var legendQuery by rememberSaveable { mutableStateOf("") }
-    var viewport by remember { mutableStateOf(IntSize.Zero) }
-    val zoom = remember { mutableFloatStateOf(1f) }
-    val centerU = remember { mutableFloatStateOf(0.5f) }
-    val centerV = remember { mutableFloatStateOf(0.5f) }
-    val rotation = remember { mutableFloatStateOf(0f) }
     var selectedZoneId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTable by rememberSaveable { mutableStateOf<Int?>(null) }
-    var cardHeightPx by remember { mutableStateOf(0) }
-    var cameraRequest by remember { mutableStateOf(0) }
-    var lastCameraKey by remember { mutableStateOf("") }
+    var cameraNonce by remember { mutableStateOf(0L) }
+    var cameraCommand by remember { mutableStateOf<NavigatorCameraCommand?>(null) }
     val focus = state.mapFocus
-    val pulse by rememberInfiniteTransition(label = "mapPulse").animateFloat(
-        initialValue = 0.24f,
-        targetValue = 0.58f,
-        animationSpec = infiniteRepeatable(animation = tween(850), repeatMode = RepeatMode.Reverse),
-        label = "mapPulseAlpha",
-    )
     val selectedZone = selectedZoneId?.let(MapVenueData::zoneById)
-    val pointRadius = with(density) { 25.dp.toPx() }
+    val cardBottomPadding = mainTabBottomClearance(extra = 10.dp)
+
+    fun issueCamera(action: NavigatorCameraAction) {
+        cameraNonce += 1L
+        cameraCommand = NavigatorCameraCommand(action, cameraNonce)
+    }
 
     fun selectZone(zone: MapZone) {
         selectedZoneId = zone.id
         selectedTable = null
-        cameraRequest += 1
     }
 
     fun closeSelection() {
         selectedZoneId = null
         selectedTable = null
-        cardHeightPx = 0
     }
 
     LaunchedEffect(focus?.nonce) {
@@ -293,52 +282,6 @@ fun MapScreen(state: AppState) {
         val zone = MapVenueData.zoneById(target.zoneId) ?: return@LaunchedEffect
         selectedZoneId = zone.id
         selectedTable = target.tableNumber
-        cameraRequest += 1
-    }
-
-    val cardTopPx = if (cardHeightPx > 0 && viewport.height > 0) {
-        (viewport.height - cardHeightPx - with(density) { cardBottomPadding.toPx() }).coerceAtLeast(0f)
-    } else 0f
-
-    LaunchedEffect(selectedZoneId, selectedTable, cameraRequest, cardTopPx, viewport, bitmap) {
-        val zone = selectedZoneId?.let(MapVenueData::zoneById) ?: return@LaunchedEffect
-        val bmp = bitmap ?: return@LaunchedEffect
-        if (viewport.width <= 0 || viewport.height <= 0 || cardTopPx <= 0f) return@LaunchedEffect
-        val key = "$selectedZoneId:$selectedTable:$cameraRequest:${cardTopPx.toInt()}:${viewport.width}x${viewport.height}"
-        if (key == lastCameraKey) return@LaunchedEffect
-        lastCameraKey = key
-        val targetZoom = zoomForZone(zone)
-        val targetY = (cardTopPx * 0.5f).coerceAtLeast(36f)
-        val (targetU, targetV) = centerForTarget(
-            point = zone.center,
-            zoom = targetZoom,
-            viewport = viewport,
-            bitmap = bmp,
-            targetX = viewport.width / 2f,
-            targetY = targetY,
-        )
-        coroutineScope {
-            launch {
-                animate(zoom.floatValue, targetZoom, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    zoom.floatValue = value
-                }
-            }
-            launch {
-                animate(centerU.floatValue, targetU, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    centerU.floatValue = value
-                }
-            }
-            launch {
-                animate(centerV.floatValue, targetV, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    centerV.floatValue = value
-                }
-            }
-            launch {
-                animate(rotation.floatValue, 0f, animationSpec = tween(320, easing = FastOutSlowInEasing)) { value, _ ->
-                    rotation.floatValue = value
-                }
-            }
-        }
     }
 
     val searchMatches = remember(query) {
@@ -380,122 +323,23 @@ fun MapScreen(state: AppState) {
                 .fillMaxWidth()
                 .clipToBounds(),
         ) {
-            if (bitmap == null) {
-                WireText(
-                    "Карта недоступна",
-                    size = 15.sp,
-                    lineHeight = 19.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            } else {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onSizeChanged { viewport = it }
-                        .pointerInput(viewport, bitmap) {
-                            detectTapGestures(
-                                onTap = { pos ->
-                                    val hit = hitTest(
-                                        pos.x, pos.y, viewport, bitmap,
-                                        zoom.floatValue, centerU.floatValue, centerV.floatValue,
-                                        pointRadius, rotation.floatValue,
-                                    )
-                                    if (hit != null) selectZone(hit.zone) else closeSelection()
-                                },
-                                onDoubleTap = { pos ->
-                                    val rect = mapRect(viewport, bitmap, zoom.floatValue, centerU.floatValue, centerV.floatValue)
-                                    if (rect.width <= 0f) return@detectTapGestures
-                                    val pivot = Offset(viewport.width / 2f, viewport.height / 2f)
-                                    val local = rotateAround(pos, -rotation.floatValue, pivot)
-                                    val u = ((local.x - rect.left) / rect.width).coerceIn(0f, 1f)
-                                    val v = ((local.y - rect.top) / rect.height).coerceIn(0f, 1f)
-                                    val target = if (zoom.floatValue < 1.5f) 2.0f else 1f
-                                    val (cu, cv) = if (target > 1f) {
-                                        clampCenter(u, v, target, viewport, bitmap)
-                                    } else 0.5f to 0.5f
-                                    zoom.floatValue = target
-                                    centerU.floatValue = cu
-                                    centerV.floatValue = cv
-                                    if (target == 1f) rotation.floatValue = 0f
-                                },
-                            )
-                        }
-                        .pointerInput(viewport, bitmap) {
-                            detectTransformGestures { _, pan, gestureZoom, gestureRotation ->
-                                val fit = fitScale(viewport, bitmap)
-                                if (fit <= 0f) return@detectTransformGestures
-                                val oldZoom = zoom.floatValue
-                                val mapW = bitmap.width * fit * oldZoom
-                                val mapH = bitmap.height * fit * oldZoom
-                                val newZoom = (oldZoom * gestureZoom).coerceIn(1f, 4f)
-                                val oldRotation = rotation.floatValue
-                                val rad = oldRotation * (kotlin.math.PI / 180.0)
-                                val c = kotlin.math.cos(rad).toFloat()
-                                val s = kotlin.math.sin(rad).toFloat()
-                                val localPanX = pan.x * c + pan.y * s
-                                val localPanY = -pan.x * s + pan.y * c
-                                val rawU = centerU.floatValue - localPanX / mapW
-                                val rawV = centerV.floatValue - localPanY / mapH
-                                val (cu, cv) = clampCenter(rawU, rawV, newZoom, viewport, bitmap)
-                                zoom.floatValue = newZoom
-                                centerU.floatValue = cu
-                                centerV.floatValue = cv
-                                rotation.floatValue = normalizeRotation(oldRotation + gestureRotation)
-                            }
-                        },
-                ) {
-                    val rect = mapRect(viewport, bitmap, zoom.floatValue, centerU.floatValue, centerV.floatValue)
-                    if (rect.width <= 0f || rect.height <= 0f) return@Canvas
-                    val pivot = Offset(size.width / 2f, size.height / 2f)
-                    withTransform({
-                        rotate(degrees = rotation.floatValue, pivot = pivot)
-                    }) {
-                        drawImage(
-                            image = bitmap,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(bitmap.width, bitmap.height),
-                            dstOffset = IntOffset(rect.left.toInt(), rect.top.toInt()),
-                            dstSize = IntSize(rect.width.toInt(), rect.height.toInt()),
-                            filterQuality = FilterQuality.High,
-                        )
-                        fun screen(p: MapPoint) = Offset(rect.left + p.x * rect.width, rect.top + p.y * rect.height)
-
-                        val zoneToDraw = selectedZone
-                        if (zoneToDraw != null) {
-                            val highlight = SiriusColors.Teal
-                            if (zoneToDraw.highlightShapes.isNotEmpty()) {
-                                zoneToDraw.highlightShapes.forEach { shape ->
-                                    val path = Path()
-                                    shape.forEachIndexed { index, point ->
-                                        val sp = screen(point)
-                                        if (index == 0) path.moveTo(sp.x, sp.y) else path.lineTo(sp.x, sp.y)
-                                    }
-                                    path.close()
-                                    drawPath(path, color = highlight.copy(alpha = 0.15f + pulse * 0.13f))
-                                    drawPath(
-                                        path,
-                                        color = Color.White.copy(alpha = 0.92f),
-                                        style = Stroke(width = with(density) { 5.5.dp.toPx() }, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
-                                    )
-                                    drawPath(
-                                        path,
-                                        color = highlight,
-                                        style = Stroke(width = with(density) { 3.dp.toPx() }, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
-                                    )
-                                }
-                            } else {
-                                val p = zoneToDraw.center
-                                val sp = screen(p)
-                                val r = with(density) { 19.dp.toPx() }
-                                drawCircle(highlight.copy(alpha = 0.17f + pulse * 0.12f), radius = r, center = sp)
-                                drawCircle(Color.White.copy(alpha = 0.92f), radius = r, center = sp, style = Stroke(with(density) { 5.5.dp.toPx() }))
-                                drawCircle(highlight, radius = r, center = sp, style = Stroke(with(density) { 3.dp.toPx() }))
-                            }
-                        }
+            NativeNavigatorMapView(
+                selectedPoiId = selectedZoneId,
+                routeFromId = null,
+                routeToId = null,
+                onPoiSelected = { poiId ->
+                    val zone = MapVenueData.zoneById(poiId)
+                    if (zone != null) {
+                        query = ""
+                        selectZone(zone)
                     }
-                }
-            }
+                },
+                onRouteComputed = { _, _ -> },
+                modifier = Modifier.fillMaxSize(),
+                categoryFilter = null,
+                cameraCommand = cameraCommand,
+                onEmptyTap = { closeSelection() },
+            )
 
             if (query.isNotBlank() && searchMatches.isNotEmpty()) {
                 AppCard(
@@ -534,25 +378,10 @@ fun MapScreen(state: AppState) {
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                MapControlButton("+") {
-                    val target = (zoom.floatValue * 1.35f).coerceAtMost(4f)
-                    zoom.floatValue = target
-                    val (cu, cv) = clampCenter(centerU.floatValue, centerV.floatValue, target, viewport, bitmap ?: return@MapControlButton)
-                    centerU.floatValue = cu
-                    centerV.floatValue = cv
-                }
-                MapControlButton("−") {
-                    val target = (zoom.floatValue / 1.35f).coerceAtLeast(1f)
-                    zoom.floatValue = target
-                    val (cu, cv) = clampCenter(centerU.floatValue, centerV.floatValue, target, viewport, bitmap ?: return@MapControlButton)
-                    centerU.floatValue = cu
-                    centerV.floatValue = cv
-                }
+                MapControlButton("+") { issueCamera(NavigatorCameraAction.ZoomIn) }
+                MapControlButton("−") { issueCamera(NavigatorCameraAction.ZoomOut) }
                 MapControlButton("⟲") {
-                    zoom.floatValue = 1f
-                    centerU.floatValue = 0.5f
-                    centerV.floatValue = 0.5f
-                    rotation.floatValue = 0f
+                    issueCamera(NavigatorCameraAction.ResetView)
                     closeSelection()
                 }
             }
@@ -568,8 +397,7 @@ fun MapScreen(state: AppState) {
                     },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 12.dp, end = 12.dp, bottom = cardBottomPadding)
-                        .onSizeChanged { cardHeightPx = it.height },
+                        .padding(start = 12.dp, end = 12.dp, bottom = cardBottomPadding),
                 )
             }
         }
