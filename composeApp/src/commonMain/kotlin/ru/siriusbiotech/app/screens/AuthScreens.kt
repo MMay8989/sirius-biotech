@@ -69,6 +69,7 @@ import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireCheckbox
 import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.design.brandGradientMesh
+import ru.siriusbiotech.app.design.yearUnderline
 
 @Composable
 fun WelcomeScreen(state: AppState) {
@@ -118,17 +119,10 @@ fun WelcomeScreen(state: AppState) {
                             color = Color.White,
                             letterSpacing = (-0.6).sp,
                             softWrap = false,
-                            modifier = Modifier.drawBehind {
-                                val stroke = 1.5.dp.toPx()
-                                val lineY = size.height - 3.dp.toPx()
-                                drawLine(
-                                    color = Color.White.copy(alpha = 0.94f),
-                                    start = Offset(0f, lineY),
-                                    end = Offset(size.width, lineY),
-                                    strokeWidth = stroke,
-                                    cap = StrokeCap.Round,
-                                )
-                            },
+                            modifier = Modifier.yearUnderline(
+                                color = Color.White.copy(alpha = 0.94f),
+                                lineYFraction = 0.895f,
+                            ),
                         )
                     }
                     WireText(
@@ -291,6 +285,10 @@ fun SplashScreen(progress: Float = 0f) {
                     color = Color.White,
                     letterSpacing = (-0.5).sp,
                     softWrap = false,
+                    modifier = Modifier.yearUnderline(
+                        color = Color.White.copy(alpha = 0.94f),
+                        lineYFraction = 0.895f,
+                    ),
                 )
             }
             WireText(
@@ -417,7 +415,7 @@ fun LoginScreen(state: AppState) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(22.dp))
                     SiriusTextField(
                         label = "Электронная почта",
                         value = email,
@@ -435,6 +433,7 @@ fun LoginScreen(state: AppState) {
                         onOpenConsent = { showConsent = true },
                         onDark = true,
                     )
+                    Spacer(Modifier.height(10.dp))
                     SiriusButton(
                         text = "Получить код",
                         onClick = { state.startEmailCode(email) },
@@ -506,7 +505,7 @@ fun LoginScreen(state: AppState) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(22.dp))
                     SiriusTextField(
                         label = "Электронная почта",
                         value = email,
@@ -518,7 +517,7 @@ fun LoginScreen(state: AppState) {
                         keyboardType = KeyboardType.Email,
                         onDark = true,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
                     SiriusTextField(
                         label = "Пароль",
                         value = password,
@@ -531,7 +530,7 @@ fun LoginScreen(state: AppState) {
                         isPassword = true,
                         onDark = true,
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(26.dp))
                     SiriusButton(
                         text = "Войти",
                         onClick = { state.passwordLogin(email, password) },
@@ -565,7 +564,7 @@ fun LoginScreen(state: AppState) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(22.dp))
                     SiriusTextField(
                         label = "Код участника",
                         value = participantCode,
@@ -577,7 +576,7 @@ fun LoginScreen(state: AppState) {
                         keyboardType = KeyboardType.NumberPassword,
                         onDark = true,
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(26.dp))
                     SiriusButton(
                         text = "Войти",
                         onClick = { state.login(participantCode) },

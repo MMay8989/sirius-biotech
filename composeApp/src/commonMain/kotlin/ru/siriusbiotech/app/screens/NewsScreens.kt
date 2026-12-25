@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.currentMoscowClock
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.currentMoscowMillis
@@ -77,7 +78,7 @@ fun PostDetailScreen(state: AppState, postId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         DetailTopBar(title = "Новости", onBack = { state.handleBack() }, applyStatusBarsPadding = false)
@@ -179,7 +180,7 @@ fun NotificationsScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         DetailTopBar(

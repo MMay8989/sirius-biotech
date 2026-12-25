@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.design.siriusBackground
+import ru.siriusbiotech.app.design.homeHeroBackdrop
 import ru.siriusbiotech.app.currentHour
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.currentMoscowMillis
@@ -59,6 +61,7 @@ import ru.siriusbiotech.app.parseMoscowDateTimeMillis
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.Greeting
 import ru.siriusbiotech.app.data.PostItem
+import ru.siriusbiotech.app.data.RecMatchCard
 import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.formatEventCountdown
 import ru.siriusbiotech.app.data.meetingTargetMillis
@@ -97,8 +100,11 @@ fun HomeScreen(state: AppState) {
     val visiblePosts = remember(state.posts, selectedCategory) {
         selectedCategory?.let { cat -> state.posts.filter { it.category == cat } } ?: state.posts
     }
-    val recommendations = remember(state.people, state.profile, state.hiddenRecommendations) {
-        state.recommendedPeople().take(3)
+    val recommendations = state.recommendedMatches
+    LaunchedEffect(state.profile?.id, state.people.size) {
+        if (!state.isGuest && state.profile != null && state.recommendedMatches.isEmpty() && !state.recLoading && !state.recResponse.abstained) {
+            state.loadRecommendations()
+        }
     }
     var nowMs by remember { mutableStateOf(currentMoscowMillis()) }
     LaunchedEffect(Unit) {
@@ -123,37 +129,26 @@ fun HomeScreen(state: AppState) {
             .background(SiriusColors.Background),
     ) {
         SharedHeader(state)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+        SwipeRefreshBox(
+            refreshing = state.refreshing,
+            onRefresh = { state.refreshAll() },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            // Gradient + mesh starts below the white header. The opaque news
-            // surface below covers it as the page scrolls.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .brandGradientMesh(),
-            )
-            SwipeRefreshBox(
-                refreshing = state.refreshing,
-                onRefresh = { state.refreshAll() },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val compact = maxWidth < 340.dp
-                    val viewportHeight = maxHeight
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val compact = maxWidth < 340.dp
+                val viewportHeight = maxHeight
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                            .fillMaxWidth()
+                            .homeHeroBackdrop()
+                            .padding(horizontal = 17.dp),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 17.dp),
-                        ) {
-                            Spacer(Modifier.height(28.dp))
+                        Spacer(Modifier.height(24.dp))
                             val greetingSize = if (compact) 24.sp else 28.sp
                             if (state.isGuest) {
                                 WireText(
@@ -212,13 +207,13 @@ fun HomeScreen(state: AppState) {
                                             }
                                         },
                                     )
-                                    Spacer(Modifier.height(14.dp))
+                                    Spacer(Modifier.height(22.dp))
                                 }
 
                                 if (recommendations.isNotEmpty()) {
                                     QuickRecommendations(
                                         state = state,
-                                        people = recommendations,
+                                        matches = recommendations.take(3),
                                         compact = compact,
                                         openRecId = openRecId,
                                         onToggle = { id -> openRecId = if (openRecId == id) null else id },
@@ -234,16 +229,16 @@ fun HomeScreen(state: AppState) {
                                     Spacer(Modifier.height(14.dp))
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
-                        }
+                        Spacer(Modifier.height(56.dp))
+                    }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = viewportHeight)
-                                .background(SiriusColors.Background)
-                                .padding(horizontal = 17.dp),
-                        ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = viewportHeight)
+                            .siriusBackground()
+                            .padding(horizontal = 17.dp),
+                    ) {
                             Spacer(Modifier.height(20.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -308,8 +303,7 @@ fun HomeScreen(state: AppState) {
                                     }
                                 }
                             }
-                            MainTabBottomSpacer(extra = 28.dp)
-                        }
+                        MainTabBottomSpacer(extra = 28.dp)
                     }
                 }
             }
@@ -488,49 +482,53 @@ private fun HomeEventCard(
 
 @Composable
 private fun RequestCard(count: Int, onClick: () -> Unit) {
-    AppCard(
-        onClick = onClick,
-        background = SiriusColors.WarnBg,
-        borderColor = Color(0xFFE2D1B5),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(SiriusShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar("!", size = 38.dp, fontSize = 13)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                WireText(
-                    text = pendingLabel(count),
-                    size = 14.5.sp,
-                    lineHeight = 19.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                WireText(
-                    text = "Примите встречу или предложите другое время",
-                    size = 12.5.sp,
-                    lineHeight = 17.sp,
-                    color = SiriusColors.Muted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            WireText("→", size = 15.sp, lineHeight = 18.sp, color = SiriusColors.Muted, softWrap = false)
-        }
+        WireText(
+            text = "!",
+            size = 34.sp,
+            lineHeight = 36.sp,
+            weight = FontWeight.ExtraBold,
+            color = Color(0xFFFFD58A),
+            softWrap = false,
+        )
+        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(30.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(Color(0xFFFFD58A)),
+        )
+        Spacer(Modifier.width(12.dp))
+        WireText(
+            text = pendingLabel(count),
+            size = 16.sp,
+            lineHeight = 21.sp,
+            weight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
 @Composable
 private fun QuickRecommendations(
     state: AppState,
-    people: List<ru.siriusbiotech.app.data.Person>,
+    matches: List<RecMatchCard>,
     compact: Boolean,
     openRecId: String?,
     onToggle: (String) -> Unit,
 ) {
-    val visible = people.take(3)
+    val visible = matches.take(3)
     if (visible.isEmpty()) return
     Column(modifier = Modifier.fillMaxWidth()) {
         WireText(
@@ -557,10 +555,16 @@ private fun QuickRecommendations(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.Top,
             ) {
-                visible.forEachIndexed { index, person ->
+                visible.forEachIndexed { index, card ->
                     if (index > 0) Spacer(Modifier.width(gap))
-                    val expanded = openRecId == person.id
+                    val expanded = openRecId == card.personId
                     val shape = SiriusShape
+                    val displayName = card.name.ifBlank { card.person?.name.orEmpty() }
+                    val displayMeta = listOf(card.position, card.company)
+                        .filter { it.isNotBlank() }
+                        .joinToString(", ")
+                        .ifBlank { card.person?.subtitle.orEmpty() }
+                    val avatar = card.avatarUrl.ifBlank { card.person?.avatarUrl.orEmpty() }
                     Box(
                         modifier = Modifier
                             .width(cardWidth)
@@ -568,7 +572,10 @@ private fun QuickRecommendations(
                             .clip(shape)
                             .background(if (expanded) SiriusColors.TealTint else SiriusColors.Surface)
                             .border(1.5.dp, if (expanded) Color(0xFFBFDCDC) else SiriusColors.Line, shape)
-                            .clickable { state.openPerson(person.id) },
+                            .clickable {
+                                state.submitRecFeedback(card.personId, "like")
+                                state.openPerson(card.personId)
+                            },
                     ) {
                         Column(
                             modifier = Modifier
@@ -581,10 +588,10 @@ private fun QuickRecommendations(
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            RemotePhoto(url = person.avatarUrl, size = if (compact) 32.dp else 36.dp)
+                            RemotePhoto(url = avatar, size = if (compact) 32.dp else 36.dp)
                             Spacer(Modifier.height(4.dp))
                             WireText(
-                                text = person.name,
+                                text = displayName,
                                 size = if (compact) 11.sp else 12.sp,
                                 lineHeight = if (compact) 13.5.sp else 14.5.sp,
                                 weight = FontWeight.Bold,
@@ -595,9 +602,7 @@ private fun QuickRecommendations(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             WireText(
-                                text = listOf(person.position, person.company)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(", "),
+                                text = displayMeta,
                                 size = if (compact) 9.sp else 10.sp,
                                 lineHeight = if (compact) 12.sp else 13.sp,
                                 color = SiriusColors.Muted,
@@ -613,7 +618,7 @@ private fun QuickRecommendations(
                                 .padding(end = 2.dp, top = 2.dp)
                                 .size(22.dp)
                                 .clip(SiriusShape)
-                                .clickable { onToggle(person.id) },
+                                .clickable { onToggle(card.personId) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -629,7 +634,7 @@ private fun QuickRecommendations(
                 }
             }
         }
-        val opened = visible.firstOrNull { it.id == openRecId }
+        val opened = visible.firstOrNull { it.personId == openRecId }
         if (opened != null) {
             Spacer(Modifier.height(8.dp))
             AppCard(
@@ -641,7 +646,7 @@ private fun QuickRecommendations(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     WireText(
-                        text = "Сходства с вами",
+                        text = "Почему подходит",
                         size = 11.5.sp,
                         lineHeight = 15.sp,
                         weight = FontWeight.Bold,
@@ -650,7 +655,7 @@ private fun QuickRecommendations(
                         textAlign = TextAlign.Center,
                     )
                     WireText(
-                        text = state.recommendationSummary(opened),
+                        text = recMatchSummary(opened),
                         size = 13.sp,
                         lineHeight = 18.5.sp,
                         color = SiriusColors.Ink,
@@ -661,6 +666,19 @@ private fun QuickRecommendations(
             }
         }
     }
+}
+
+private fun recMatchSummary(card: RecMatchCard): String {
+    val parts = buildList {
+        card.reasonHeadline.trim().takeIf { it.isNotBlank() }?.let(::add)
+        card.reasonBullets.map { it.trim() }.filter { it.isNotBlank() }.forEach(::add)
+        if (card.matchedTags.isNotEmpty()) {
+            add("Общие интересы: " + card.matchedTags.take(4).joinToString(", "))
+        }
+    }.distinct()
+    if (parts.isNotEmpty()) return parts.joinToString(" ")
+    card.scrutabilityTag.trim().takeIf { it.isNotBlank() }?.let { return it }
+    return "Подобрано по интересам, роли и доступным слотам."
 }
 
 @Composable

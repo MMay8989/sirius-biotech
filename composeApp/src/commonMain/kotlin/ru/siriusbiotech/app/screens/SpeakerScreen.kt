@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.formatDayMonth
 import ru.siriusbiotech.app.design.AppCard
@@ -59,7 +60,7 @@ fun SpeakerScreen(state: AppState, name: String, personId: String? = null) {
         }.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Спикер", onBack = { state.handleBack() })
         Column(
             modifier = Modifier

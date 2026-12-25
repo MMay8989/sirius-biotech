@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.MapVenueData
@@ -96,6 +97,9 @@ private data class ScheduleEntry(
     val personName: String?,
     val sessionId: String?,
     val meetingId: String?,
+    val venue: String = "",
+    val poiId: String? = null,
+    val isEnrolled: Boolean = false,
 )
 
 @Composable
@@ -113,7 +117,7 @@ fun ScheduleScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         SwipeRefreshBox(
@@ -269,6 +273,27 @@ private fun PersonalSchedule(state: AppState, date: String, compact: Boolean) {
                         else entry.sessionId?.let(state::openSession)
                     },
                     onSwitch = { choiceGroup = group },
+                    onPlotRoute = entry.poiId?.let { targetPoiId ->
+                        {
+                            val tableNum = if (entry.isMeeting) {
+                                Regex("""стол\s*(\d+)""", RegexOption.IGNORE_CASE)
+                                    .find(entry.venue)
+                                    ?.groupValues
+                                    ?.getOrNull(1)
+                                    ?.toIntOrNull()
+                            } else null
+                            state.openMapWithRouteTo(
+                                poiId = targetPoiId,
+                                title = entry.title,
+                                subtitle = listOf(
+                                    formatDayMonth(date),
+                                    "${entry.start}–${entry.end}",
+                                    entry.venue,
+                                ).filter { it.isNotBlank() }.joinToString(" · "),
+                                tableNumber = tableNum,
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -406,6 +431,10 @@ private fun buildPersonalScheduleGroups(state: AppState, date: String, me: Strin
                 if (session.matchesDirection) add("по направлению")
                 if (isEmpty()) add("в расписании")
             }.joinToString(", ")
+            val resolvedPoiId = MapVenueData.resolvePoiForVenue(
+                location = session.room,
+                fallbackKind = session.kind.ifBlank { "session" },
+            )
             ScheduleEntry(
                 key = "session-" + session.id,
                 start = session.startTime,
@@ -421,6 +450,9 @@ private fun buildPersonalScheduleGroups(state: AppState, date: String, me: Strin
                 personName = null,
                 sessionId = session.id,
                 meetingId = null,
+                venue = session.room.ifBlank { MapVenueData.poiMetaById(resolvedPoiId)?.shortName.orEmpty() },
+                poiId = resolvedPoiId,
+                isEnrolled = true,
             )
         }
     val meetingEntries = state.meetings
@@ -430,6 +462,10 @@ private fun buildPersonalScheduleGroups(state: AppState, date: String, me: Strin
         }
         .map { meeting ->
             val otherId = if (meeting.ownerId == me) meeting.personId else meeting.ownerId
+            val resolvedPoiId = MapVenueData.resolvePoiForVenue(
+                location = meeting.location.ifBlank { meeting.title },
+                fallbackKind = "meeting",
+            )
             ScheduleEntry(
                 key = "meeting-" + meeting.id,
                 start = meeting.startClock,
@@ -445,6 +481,9 @@ private fun buildPersonalScheduleGroups(state: AppState, date: String, me: Strin
                 personName = state.people.firstOrNull { it.id == otherId }?.name,
                 sessionId = null,
                 meetingId = meeting.id,
+                venue = meeting.location.ifBlank { MapVenueData.poiMetaById(resolvedPoiId)?.shortName.orEmpty() },
+                poiId = resolvedPoiId,
+                isEnrolled = true,
             )
         }
     val candidates = (sessionEntries + meetingEntries).sortedWith(
@@ -544,7 +583,13 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 14.dp)) {
+            val favoriteIds = state.favoriteSessionIds
             sessions.forEach { session ->
+                val isEnrolled = session.scheduled || session.id in favoriteIds
+                val resolvedPoiId = MapVenueData.resolvePoiForVenue(
+                    location = session.room,
+                    fallbackKind = session.kind.ifBlank { "session" },
+                )
                 val entry = ScheduleEntry(
                     key = session.id,
                     start = session.startTime,
@@ -560,6 +605,9 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
                     personName = null,
                     sessionId = session.id,
                     meetingId = null,
+                    venue = session.room.ifBlank { MapVenueData.poiMetaById(resolvedPoiId)?.shortName.orEmpty() },
+                    poiId = resolvedPoiId,
+                    isEnrolled = isEnrolled,
                 )
                 ScheduleTimelineRow(
                     entry = entry,
@@ -567,6 +615,19 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
                     hasSwitch = false,
                     onClick = { state.openSession(session.id) },
                     onSwitch = {},
+                    onPlotRoute = if (isEnrolled) {
+                        {
+                            state.openMapWithRouteTo(
+                                poiId = resolvedPoiId,
+                                title = session.title,
+                                subtitle = listOf(
+                                    formatDayMonth(session.date),
+                                    session.timeRange,
+                                    session.room,
+                                ).filter { it.isNotBlank() }.joinToString(" · "),
+                            )
+                        }
+                    } else null,
                 )
             }
         }
@@ -649,6 +710,7 @@ private fun ScheduleTimelineRow(
     hasSwitch: Boolean,
     onClick: () -> Unit,
     onSwitch: () -> Unit,
+    onPlotRoute: (() -> Unit)? = null,
 ) {
     val timeWidth = if (compact) 46.dp else 52.dp
     Row(
@@ -740,6 +802,35 @@ private fun ScheduleTimelineRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (onPlotRoute != null && (entry.isEnrolled || entry.isMeeting) && entry.poiId != null) {
+                        Spacer(Modifier.height(9.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(SiriusShape)
+                                .background(SiriusColors.TealTint)
+                                .border(1.dp, SiriusColors.Teal.copy(alpha = 0.35f), SiriusShape)
+                                .clickable(onClick = onPlotRoute)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.Map,
+                                contentDescription = null,
+                                tint = SiriusColors.TealDark,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            WireText(
+                                text = if (entry.isMeeting) "Маршрут к зоне встречи" else "Отметить маршрут на карте",
+                                size = 11.5.sp,
+                                lineHeight = 14.sp,
+                                weight = FontWeight.Bold,
+                                color = SiriusColors.TealDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 if (hasSwitch) {
                     Spacer(Modifier.width(8.dp))
@@ -771,10 +862,31 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
     val session = state.sessions.firstOrNull { it.id == sessionId }
     val favorite = sessionId in state.favoriteSessionIds
     val scheduled = session?.scheduled == true
+    var expandedSpeaker by rememberSaveable { mutableStateOf<String?>(null) }
+    var justEnrolled by remember(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(sessionId, state.isGuest) {
+        state.loadSessionEngagement(sessionId)
+    }
+    val ratingSummary = state.sessionRatingsMap[sessionId]
+    val qaItems = state.sessionQaMap[sessionId].orEmpty()
+    val mappedQuestions = remember(qaItems) {
+        qaItems.map { item ->
+            SessionQuestionUi(
+                id = item.id,
+                authorName = item.displayAuthor,
+                text = item.text,
+                createdAtLabel = item.createdAt.substringAfter('T', "").take(5).ifBlank { "Сегодня" },
+                upvotes = item.upvotes,
+                upvotedByMe = item.upvoted,
+                isAnonymous = item.anonymous,
+                answered = item.answer.isNotBlank() || item.status == "answered",
+            )
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         DetailTopBar(
@@ -847,7 +959,10 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                             if (favorite) SiriusColors.Dark else SiriusColors.LineStrong,
                             SiriusShape,
                         )
-                        .clickable { state.toggleFavorite(session.id) },
+                        .clickable {
+                            if (!favorite) justEnrolled = true
+                            state.toggleFavorite(session.id)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -867,7 +982,10 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                             if (scheduled) SiriusColors.TealDark else SiriusColors.LineStrong,
                             SiriusShape,
                         )
-                        .clickable { state.toggleSessionScheduled(session.id) },
+                        .clickable {
+                            if (!scheduled) justEnrolled = true else if (!favorite) justEnrolled = false
+                            state.toggleSessionScheduled(session.id)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -875,6 +993,74 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                         contentDescription = if (scheduled) "Убрать из расписания" else "Добавить в расписание",
                         tint = if (scheduled) SiriusColors.TealDark else SiriusColors.Ink,
                         modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+            if (scheduled || favorite) {
+                val resolvedPoiId = remember(session.room, session.kind) {
+                    MapVenueData.resolvePoiForVenue(
+                        location = session.room,
+                        fallbackKind = session.kind.ifBlank { "session" },
+                    )
+                }
+                val resolvedPoiTitle = MapVenueData.poiMetaById(resolvedPoiId)?.shortName
+                    ?: MapVenueData.zoneById(resolvedPoiId)?.name
+                    ?: session.room.ifBlank { "Конференц-зал" }
+                Spacer(Modifier.height(12.dp))
+                AppCard(
+                    background = SiriusColors.TealTint,
+                    borderColor = SiriusColors.Teal.copy(alpha = 0.45f),
+                    padding = PaddingValues(14.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(SiriusShape)
+                                .background(SiriusColors.Surface),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = WireIcons.Map,
+                                contentDescription = null,
+                                tint = SiriusColors.TealDark,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            WireText(
+                                text = if (justEnrolled) "Вы записаны · Построить маршрут?" else "В вашем расписании",
+                                size = 13.5.sp,
+                                lineHeight = 17.sp,
+                                weight = FontWeight.Bold,
+                                color = SiriusColors.Ink,
+                            )
+                            WireText(
+                                text = "2 этаж · $resolvedPoiTitle",
+                                size = 12.sp,
+                                lineHeight = 15.sp,
+                                color = SiriusColors.TealDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SiriusButton(
+                        text = "Отметить маршрут на карте",
+                        onClick = {
+                            state.openMapWithRouteTo(
+                                poiId = resolvedPoiId,
+                                title = session.title,
+                                subtitle = listOf(
+                                    formatDayMonth(session.date),
+                                    session.timeRange,
+                                    session.room,
+                                ).filter { it.isNotBlank() }.joinToString(" · "),
+                            )
+                        },
+                        height = 44.dp,
                     )
                 }
             }
@@ -893,62 +1079,172 @@ fun SessionDetailScreen(state: AppState, sessionId: String) {
                 Spacer(Modifier.height(9.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     session.speakers.forEach { speakerName ->
+                        val cleanName = speakerName.trim()
                         val person = state.people.firstOrNull {
-                            it.name.equals(speakerName.trim(), ignoreCase = true) ||
-                                it.name.contains(speakerName.trim(), ignoreCase = true)
+                            it.name.equals(cleanName, ignoreCase = true) ||
+                                it.name.contains(cleanName, ignoreCase = true)
                         }
-                        SpeakerRow(person = person, fallbackName = speakerName) {
-                            state.openSpeaker(speakerName, person?.id)
-                        }
+                        val otherSessions = state.sessions.filter { other ->
+                            other.id != session.id && other.speakers.any { name ->
+                                val candidate = name.trim()
+                                candidate.equals(cleanName, ignoreCase = true) ||
+                                    candidate.equals(person?.name.orEmpty(), ignoreCase = true) ||
+                                    (person != null && person.name.contains(candidate, ignoreCase = true))
+                            }
+                        }.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
+                        SpeakerRow(
+                            person = person,
+                            fallbackName = speakerName,
+                            expanded = expandedSpeaker == cleanName,
+                            sessions = otherSessions,
+                            onOpenProfile = { person?.let { state.openPerson(it.id) } },
+                            onToggle = { expandedSpeaker = if (expandedSpeaker == cleanName) null else cleanName },
+                            onOpenSession = { otherId -> state.openSession(otherId) },
+                        )
                     }
                 }
             }
+            Spacer(Modifier.height(20.dp))
+            SessionQaAndRatingSection(
+                sessionId = session.id,
+                initialRating = ratingSummary?.myStars ?: 0,
+                averageRating = ratingSummary?.takeIf { it.totalRatings > 0 }?.averageStars?.toFloat(),
+                ratingsCount = ratingSummary?.totalRatings ?: 0,
+                initialQuestions = mappedQuestions,
+                currentUserName = state.userName().ifBlank { "Вы" },
+                onSubmitRating = { sid, stars, comment -> state.rateSession(sid, stars, comment) },
+                onSubmitQuestion = { sid, text, anonymous -> state.postSessionQuestion(sid, text, anonymous) },
+                onToggleUpvote = { sid, questionId -> state.upvoteSessionQuestion(sid, questionId) },
+            )
             Spacer(Modifier.height(28.dp))
         }
     }
 }
 
 @Composable
-private fun SpeakerRow(person: Person?, fallbackName: String, onClick: () -> Unit) {
-    AppCard(
-        onClick = if (person != null) onClick else null,
-        padding = PaddingValues(if (person != null) 13.dp else 13.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (person != null) {
-                PhotoPlaceholder(size = 48.dp)
-            } else {
-                Avatar(fallbackName, size = 48.dp, fontSize = 14)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                WireText(
-                    text = person?.name ?: fallbackName,
-                    size = 15.5.sp,
-                    lineHeight = 19.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (person != null) {
-                    val subtitle = listOf(person.position, person.company).filter { it.isNotBlank() }.joinToString(", ")
-                    if (subtitle.isNotBlank()) {
+private fun SpeakerRow(
+    person: Person?,
+    fallbackName: String,
+    expanded: Boolean,
+    sessions: List<SessionItem>,
+    onOpenProfile: () -> Unit,
+    onToggle: () -> Unit,
+    onOpenSession: (String) -> Unit,
+) {
+    AppCard(padding = PaddingValues(13.dp)) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(SiriusShape)
+                        .then(if (person != null) Modifier.clickable(onClick = onOpenProfile) else Modifier),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (person != null) {
+                        PhotoPlaceholder(size = 48.dp)
+                    } else {
+                        Avatar(fallbackName, size = 48.dp, fontSize = 14)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
                         WireText(
-                            text = subtitle,
-                            size = 12.sp,
-                            lineHeight = 16.sp,
-                            color = SiriusColors.Muted,
+                            text = person?.name ?: fallbackName,
+                            size = 15.5.sp,
+                            lineHeight = 19.sp,
+                            weight = FontWeight.Bold,
+                            color = SiriusColors.Ink,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
                         )
+                        if (person != null) {
+                            val subtitle = listOf(person.position, person.company)
+                                .filter { it.isNotBlank() }
+                                .joinToString(", ")
+                            if (subtitle.isNotBlank()) {
+                                WireText(
+                                    text = subtitle,
+                                    size = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = SiriusColors.Muted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
                     }
                 }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(SiriusShape)
+                        .clickable(onClick = onToggle),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.ChevronDown,
+                        contentDescription = if (expanded) "Свернуть информацию о спикере" else "Развернуть информацию о спикере",
+                        tint = SiriusColors.TealDark,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .rotate(if (expanded) 0f else 180f),
+                    )
+                }
             }
-            if (person != null) {
-                Spacer(Modifier.width(8.dp))
-                WireText("→", size = 14.sp, lineHeight = 17.sp, color = SiriusColors.Muted, softWrap = false)
+            if (expanded) {
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
+                Spacer(Modifier.height(10.dp))
+                WireText(
+                    text = person?.bio?.takeIf { it.isNotBlank() }
+                        ?: "Информация о спикере появится позже.",
+                    size = 13.5.sp,
+                    lineHeight = 19.sp,
+                    color = SiriusColors.Muted,
+                )
+                if (sessions.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    WireText(
+                        text = "Сессии спикера",
+                        size = 13.sp,
+                        lineHeight = 17.sp,
+                        weight = FontWeight.Bold,
+                        color = SiriusColors.Ink,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    sessions.take(4).forEach { other ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SiriusShape)
+                                .clickable { onOpenSession(other.id) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                WireText(
+                                    text = other.title,
+                                    size = 13.sp,
+                                    lineHeight = 17.sp,
+                                    weight = FontWeight.SemiBold,
+                                    color = SiriusColors.Ink,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                WireText(
+                                    text = listOf(formatDayMonth(other.date), other.startTime).joinToString(", "),
+                                    size = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                    color = SiriusColors.Muted,
+                                    modifier = Modifier.padding(top = 1.dp),
+                                )
+                            }
+                            WireText("→", size = 13.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+                        }
+                    }
+                }
             }
         }
     }

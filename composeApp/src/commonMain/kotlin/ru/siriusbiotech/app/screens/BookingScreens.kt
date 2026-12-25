@@ -56,9 +56,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.BOOKING_TIME_SLOTS
 import ru.siriusbiotech.app.data.BOOKING_UNAVAILABLE_TABLES
+import ru.siriusbiotech.app.data.MapVenueData
 import ru.siriusbiotech.app.data.Meeting
 import ru.siriusbiotech.app.data.MeetingOptions
 import ru.siriusbiotech.app.data.Person
@@ -90,7 +92,7 @@ import kotlin.math.roundToInt
 fun BookingScreen(state: AppState, personId: String) {
     val person = state.people.firstOrNull { it.id == personId }
     if (person == null) {
-        Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+        Column(Modifier.fillMaxSize().siriusBackground()) {
             DetailTopBar(title = "Новая встреча", onBack = { state.handleBack() })
             EmptyState(title = "Участник не найден", text = "Вернитесь к списку людей и выберите участника.")
         }
@@ -114,7 +116,7 @@ fun BookingScreen(state: AppState, personId: String) {
         state.loadMeetingOptions(personId, force = true)
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Новая встреча", onBack = { state.handleBack() })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val compact = maxWidth < 340.dp
@@ -238,7 +240,7 @@ fun BookingScreen(state: AppState, personId: String) {
 fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean) {
     val meeting = state.meetings.firstOrNull { it.id == meetingId }
     if (meeting == null) {
-        Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+        Column(Modifier.fillMaxSize().siriusBackground()) {
             DetailTopBar(title = "Успешно отправлено", onBack = { state.backToMeetingsOutgoing() })
             EmptyState(title = "Встреча не найдена", text = "Откройте раздел «Встречи», чтобы посмотреть актуальные заявки.")
         }
@@ -252,7 +254,7 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -313,6 +315,30 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
             onClick = { state.openMeetingFromSuccess(meetingId) },
             height = 52.dp,
         )
+        val meetingPoiId = remember(meeting.location, meeting.title) {
+            MapVenueData.resolvePoiForVenue(
+                location = meeting.location.ifBlank { meeting.title },
+                fallbackKind = "meeting",
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        SiriusButton(
+            text = "Маршрут к зоне встречи",
+            onClick = {
+                state.openMapWithRouteTo(
+                    poiId = meetingPoiId,
+                    title = meeting.title,
+                    subtitle = listOf(
+                        meeting.dayLabel,
+                        "${meeting.startClock}–${meeting.endClock}",
+                        meeting.location,
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    tableNumber = tableNumber,
+                )
+            },
+            kind = SiriusButtonKind.Secondary,
+            height = 48.dp,
+        )
         Spacer(Modifier.height(28.dp))
     }
 }
@@ -325,7 +351,7 @@ fun BookingSuccessScreen(state: AppState, meetingId: String, isCounter: Boolean)
 fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean) {
     val meeting = state.meetings.firstOrNull { it.id == meetingId }
     if (meeting == null) {
-        Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+        Column(Modifier.fillMaxSize().siriusBackground()) {
             DetailTopBar(title = "Встреча", onBack = { state.handleBack() })
             EmptyState(title = "Встреча не найдена", text = "Возможно, она была удалена или недоступна.")
         }
@@ -352,7 +378,7 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
     }
     val actionBusy = state.meetingActionId == meeting.id
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Встреча", onBack = { state.handleBack() })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val compact = maxWidth < 340.dp
@@ -448,6 +474,83 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
                     BookingSummaryRow("Время", "${meeting.startClock}–${meeting.endClock} МСК")
                     BookingDivider()
                     BookingSummaryRow("Место", meeting.location)
+                }
+                if (meeting.status in setOf("accepted", "confirmed", "pending")) {
+                    val meetingPoiId = remember(meeting.location, meeting.title) {
+                        MapVenueData.resolvePoiForVenue(
+                            location = meeting.location.ifBlank { meeting.title },
+                            fallbackKind = "meeting",
+                        )
+                    }
+                    val meetingPoiTitle = MapVenueData.poiMetaById(meetingPoiId)?.shortName
+                        ?: MapVenueData.zoneById(meetingPoiId)?.name
+                        ?: "Партнеринг"
+                    val tableNumber = parseTableNumber(meeting.location)
+                    Spacer(Modifier.height(12.dp))
+                    AppCard(
+                        background = SiriusColors.TealTint,
+                        borderColor = SiriusColors.Teal.copy(alpha = 0.45f),
+                        padding = PaddingValues(14.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(SiriusShape)
+                                    .background(SiriusColors.Surface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = WireIcons.Map,
+                                    contentDescription = null,
+                                    tint = SiriusColors.TealDark,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f)) {
+                                WireText(
+                                    text = if (meeting.status == "accepted" || meeting.status == "confirmed") {
+                                        "Встреча подтверждена · 2 этаж"
+                                    } else {
+                                        "Предстоящая встреча · 2 этаж"
+                                    },
+                                    size = 13.sp,
+                                    lineHeight = 16.sp,
+                                    weight = FontWeight.Bold,
+                                    color = SiriusColors.Ink,
+                                )
+                                WireText(
+                                    text = buildString {
+                                        append(meetingPoiTitle)
+                                        if (tableNumber != null) append(" · Стол $tableNumber")
+                                    },
+                                    size = 12.sp,
+                                    lineHeight = 15.sp,
+                                    color = SiriusColors.TealDeep,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        SiriusButton(
+                            text = "Маршрут к зоне встречи",
+                            onClick = {
+                                state.openMapWithRouteTo(
+                                    poiId = meetingPoiId,
+                                    title = meeting.title,
+                                    subtitle = listOf(
+                                        meeting.dayLabel,
+                                        "${meeting.startClock}–${meeting.endClock}",
+                                        meeting.location,
+                                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                                    tableNumber = tableNumber,
+                                )
+                            },
+                            height = 44.dp,
+                        )
+                    }
                 }
                 if (meeting.message.isNotBlank()) {
                     Spacer(Modifier.height(12.dp))
@@ -560,7 +663,7 @@ fun MeetingDetailScreen(state: AppState, meetingId: String, fromSuccess: Boolean
 fun CounterOfferScreen(state: AppState, meetingId: String) {
     val original = state.meetings.firstOrNull { it.id == meetingId }
     if (original == null) {
-        Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+        Column(Modifier.fillMaxSize().siriusBackground()) {
             DetailTopBar(title = "Другое время", onBack = { state.handleBack() })
             EmptyState(title = "Встреча не найдена", text = "Не удалось открыть исходное предложение.")
         }
@@ -594,7 +697,7 @@ fun CounterOfferScreen(state: AppState, meetingId: String) {
         state.loadMeetingOptions(otherId, force = true)
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Другое время", onBack = { state.handleBack() })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val compact = maxWidth < 340.dp

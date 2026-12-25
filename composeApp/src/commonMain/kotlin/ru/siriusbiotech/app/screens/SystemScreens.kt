@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
@@ -33,7 +34,7 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -65,7 +66,7 @@ fun MaintenanceScreen(onRetry: () -> Unit) {
         AppCard(padding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             WireText("Поддержка", size = 12.sp, lineHeight = 15.sp, weight = FontWeight.Bold, color = SiriusColors.Muted)
             Spacer(Modifier.height(5.dp))
-            WireText("support@example.ru", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.SemiBold, color = SiriusColors.TealDark)
+            WireText("support@siriusbiotech.ru", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.SemiBold, color = SiriusColors.TealDark)
             Spacer(Modifier.height(4.dp))
             WireText("Напишите нам, если проблема не исчезнет.", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
         }

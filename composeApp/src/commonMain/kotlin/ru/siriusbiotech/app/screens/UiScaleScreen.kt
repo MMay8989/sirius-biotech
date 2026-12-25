@@ -1,6 +1,7 @@
 package ru.siriusbiotech.app.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.Avatar
@@ -39,7 +41,7 @@ import ru.siriusbiotech.app.design.normalizeUiScale
 @Composable
 fun UiScaleScreen(state: AppState) {
     val selected = normalizeUiScale(state.uiScale)
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Масштаб интерфейса", onBack = { state.handleBack() })
         Column(
             modifier = Modifier
@@ -97,6 +99,35 @@ fun UiScaleScreen(state: AppState) {
                             )
                         }
                     }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            AppCard(padding = PaddingValues(horizontal = 17.dp, vertical = 10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { state.toggleDarkTheme() }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        WireText(
+                            text = "Тёмная тема",
+                            size = 14.5.sp,
+                            lineHeight = 19.sp,
+                            weight = FontWeight.Medium,
+                            color = SiriusColors.Ink,
+                        )
+                        WireText(
+                            text = if (state.darkTheme) "Включена" else "Выключена",
+                            size = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = SiriusColors.Muted,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    WireSwitch(checked = state.darkTheme, onCheckedChange = { state.setDarkTheme(it) })
                 }
             }
             Spacer(Modifier.height(16.dp))

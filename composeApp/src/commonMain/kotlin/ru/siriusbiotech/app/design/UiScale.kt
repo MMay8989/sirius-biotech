@@ -7,7 +7,8 @@ import kotlin.math.roundToInt
  * The 100% baseline is intentionally a little larger than the old fixed
  * scale; users can still reduce or increase the whole interface from Settings.
  */
-const val UI_SCALE_BASE = 1.06f
+// Current pre-D-141 110% look becomes the new 100% baseline.
+const val UI_SCALE_BASE = 1.166f
 const val UI_SCALE_MIN = 0.90f
 const val UI_SCALE_MAX = 1.15f
 const val UI_SCALE_DEFAULT = 1.00f

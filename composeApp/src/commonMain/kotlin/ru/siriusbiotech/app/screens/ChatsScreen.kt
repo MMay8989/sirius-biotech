@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.data.AppState
@@ -136,7 +137,7 @@ fun ChatsScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         SharedHeader(state)
         SwipeRefreshBox(
@@ -400,7 +401,7 @@ fun ChatDetailScreen(state: AppState, chatId: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background)
+            .siriusBackground()
             .imePadding(),
     ) {
         val activity = state.chatActivities[chatId]

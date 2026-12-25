@@ -11,7 +11,7 @@
 <body>
   <a class="skip" href="#main">К содержимому</a>
   <header class="topbar">
-    <a href="/admin" class="brand" aria-label="Сириус.Биотех, главная"><img src="/static/assets/sirius_logo.png" alt="Сириус.Биотех"></a><span id="read-only-indicator" class="hint" hidden>Только просмотр</span>
+    <a href="/admin" class="brand" aria-label="Сириус.Биотех, главная"><img src="/static/assets/sirius_logo.png" alt="Сириус.Биотех"></a><span id="read-only-indicator" class="hint" hidden>Только просмотр. Изменения и коды доступа недоступны.</span>
     <span class="topbar-label">Кабинет организатора</span>
     <button id="logout" class="quiet" hidden>Выйти</button>
   </header>
@@ -28,16 +28,39 @@
         <button data-kind="partners"><img src="/static/assets/partners.svg" alt="">Партнёры</button>
         <button data-kind="questions"><img src="/static/assets/inbox.svg" alt="">Вопросы</button>
         <button data-kind="ratings"><img src="/static/assets/favorites.svg" alt="">Оценки</button>
-        
+        <span class="nav-divider" aria-hidden="true"></span>
+        <button type="button" data-kind="polls"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-7M12 19V5M19 19v-4M3 19h18"/></svg>Опросы</button>
+        <button type="button" data-kind="exhibitors"><img src="/static/assets/partners.svg" alt="">Стенды 9–31</button>
+        <button type="button" data-kind="components"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>Компоненты саммита</button>
+
       </nav></aside>
       <div class="content">
         <div class="toolbar section-heading"><div><h1 id="section-title">Программа</h1><p id="section-description"></p></div><button id="new" class="primary">Добавить сессию</button></div>
         <nav id="participant-tabs" class="participant-tabs" aria-label="Участники" hidden><button type="button" data-participant-tab="people">Регистрация участников</button><button type="button" data-participant-tab="recovery">Помощь со входом</button></nav><p id="mail-readiness" class="hint" role="status" hidden></p>
         <div class="list-tools"><label class="search-label" for="search">Поиск в разделе<input id="search" type="search" placeholder="Найти по названию или имени" autocomplete="off"></label><button id="refresh" class="quiet">Обновить</button></div>
         <div id="feedback-filters" class="filters" hidden><label>Сессия<select id="feedback-session"><option value="">Все сессии</option></select></label><label id="question-status-label">Статус<select id="question-status"><option value="">Все</option><option value="pending">Ожидает ответа</option><option value="answered">Отвечен</option><option value="hidden">Скрыт</option></select></label></div>
+        <div id="exhibitor-filters" class="filters" hidden><label>Категория<select id="exhibitor-category"><option value="">Все категории</option><option value="pharma">Фармацевтика</option><option value="biotech">Биотех</option><option value="cro_cdmo">CRO / CDMO</option><option value="equipment">Оборудование</option><option value="reagents">Реагенты</option><option value="media">Медиа</option></select></label></div>
         <p id="privacy-note" class="hint" hidden></p>
         <section id="secret-panel" class="secret-panel" hidden aria-labelledby="secret-title"><div class="toolbar"><h2 id="secret-title">Код доступа участника</h2><button id="hide-secret" class="quiet">Скрыть код</button></div><p id="secret" class="access-code"></p></section>
         <p id="status" role="status" aria-live="polite"></p><p id="freshness" class="hint" role="status" aria-live="polite" hidden></p>
+        <section id="poll-create-panel" class="panel-card" hidden aria-labelledby="poll-create-title">
+          <div class="toolbar poll-create-head"><h2 id="poll-create-title">Создать новый опрос</h2><span class="hint">От 2 до 12 вариантов ответа</span></div>
+          <form id="poll-create-form" class="poll-form" novalidate>
+            <div class="poll-form-grid">
+              <label for="poll-question">Вопрос опроса<input id="poll-question" name="question" type="text" required minlength="3" maxlength="300" placeholder="Например: Какой формат партнёринга для вас приоритетнее?"></label>
+              <label for="poll-status">Статус<select id="poll-status" name="status"><option value="active">Активный</option><option value="closed">Закрыт</option></select></label>
+            </div>
+            <label for="poll-description">Пояснение (необязательно)<textarea id="poll-description" name="description" maxlength="1000" placeholder="Краткий контекст для участников саммита"></textarea></label>
+            <fieldset class="poll-options-fieldset">
+              <legend>Варианты ответа</legend>
+              <div id="poll-options-list" class="poll-options-editor"></div>
+              <button type="button" id="poll-add-option" class="quiet">Добавить вариант</button>
+            </fieldset>
+            <p id="poll-form-error" class="error" role="alert"></p>
+            <div class="poll-form-actions"><button type="submit" id="poll-submit" class="primary">Опубликовать опрос</button></div>
+          </form>
+        </section>
+        <div id="section-summary" class="summary-strip" hidden></div>
         <div id="records" aria-live="polite" aria-busy="false"></div>
         <div id="feedback-pages" class="pagination" hidden><button id="previous" class="quiet">Назад</button><span id="page-label"></span><button id="next" class="quiet">Далее</button></div>
       </div>

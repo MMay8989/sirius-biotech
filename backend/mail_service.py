@@ -5,6 +5,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import smtplib
 import socket
@@ -17,15 +18,36 @@ from cryptography.fernet import Fernet
 
 ROOT = Path(__file__).parent
 SENDER_NAME = 'Sirius Biotech Summit 2027 // Аккредитационный центр'
-APP_URL = 'https://nikita56792.github.io/SBS/'
-PUBLIC_URL = 'https://158.160.205.107'
+APP_URL = os.environ.get('SBS_APP_URL', 'https://nikita56792.github.io/SBS/')
+PUBLIC_URL = os.environ.get('SBS_PUBLIC_URL', 'https://158.160.205.107').rstrip('/')
+_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9_+%-]+(?:\.[A-Za-z0-9_+%-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+)
+
+
+def _mail_secret():
+    return os.environ.get('PIN_LOOKUP_SECRET') or os.environ.get('ADMIN_CODE', '')
+
+
+def _safe_header(value, field='header'):
+    text = str(value or '')
+    if any(ch in text for ch in ('\r', '\n', '\x00')):
+        raise ValueError(f'Unsafe control characters in {field}')
+    return text
+
+
+def _safe_email(value, field='email'):
+    text = _safe_header(value, field).strip()
+    if not text or len(text) > 254 or not _EMAIL_RE.fullmatch(text):
+        raise ValueError(f'Invalid {field} address')
+    return text
 
 
 def cipher():
-    secret = os.environ.get('PIN_LOOKUP_SECRET', os.environ.get('ADMIN_CODE',''))
+    secret = _mail_secret()
     if len(secret) < 16:
         raise RuntimeError('Mail encryption secret is not configured')
-    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(('sbs-mail-v1:' + secret).encode()).digest()))
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(('sbs-mail-v1:' + secret).encode('utf-8')).digest()))
 
 
 def seal(value):
@@ -62,7 +84,8 @@ def queue_invitation(c, person, code):
         return previous['id']
     now = time.time()
     identifier = secrets.token_hex(16)
-    domain = os.environ.get('SBS_SMTP_FROM','').rsplit('@',1)[-1] or 'sbs.invalid'
+    raw_from = os.environ.get('SBS_SMTP_FROM', '').strip()
+    domain = raw_from.rsplit('@', 1)[1] if '@' in raw_from and raw_from.rsplit('@', 1)[1] else 'sbs.invalid'
     greeting = ' '.join(value for value in (person['first_name'],person['patronymic']) if value).strip()
     if not greeting:
         parts = person['name'].split()
@@ -73,27 +96,47 @@ def queue_invitation(c, person, code):
 
 
 def invitation(recipient, code, greeting, unsubscribe, message_id, sender=None):
-    sender = sender or os.environ['SBS_SMTP_FROM']
-    link = PUBLIC_URL + '/mail/unsubscribe/' + unsubscribe
+    sender = _safe_email(sender or os.environ['SBS_SMTP_FROM'], 'sender')
+    recipient = _safe_email(recipient, 'recipient')
+    safe_unsubscribe = _safe_header(unsubscribe, 'unsubscribe')
+    safe_message_id = _safe_header(message_id, 'message_id')
+    clean_greeting = str(greeting or '').replace('\r', ' ').replace('\n', ' ').strip()
+    clean_code = str(code or '').replace('\r', '').replace('\n', '').strip()
+    link = PUBLIC_URL + '/mail/unsubscribe/' + safe_unsubscribe
     message = EmailMessage()
-    message['From'] = formataddr((SENDER_NAME,sender))
+    message['From'] = formataddr((SENDER_NAME, sender))
     message['To'] = recipient
     message['Subject'] = 'Вход в приложение Sirius Biotech Summit'
     message['Date'] = formatdate(localtime=False)
-    message['Message-ID'] = message_id
-    message['List-Unsubscribe'] = '<'+link+'>'
+    message['Message-ID'] = safe_message_id
+    message['List-Unsubscribe'] = '<' + link + '>'
     message['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click'
-    message.set_content(f'{greeting}, добрый день!\n\nВоспользуйтесь официальным приложением Sirius Biotech Summit: {APP_URL}\nВаш персональный код входа: {code}\n\nСкачайте приложение заранее и войдите в свой профиль.\nДо встречи на полях Sirius Biotech Summit!\n\nПожалуйста, не отвечайте: письмо создано автоматически.\nОтказаться от писем: {link}')
-    template = (ROOT/'mail/invitation.html').read_text()
-    for key,value in {'GREETING':greeting,'CODE':code,'APP_URL':APP_URL,'UNSUBSCRIBE_URL':link}.items():
-        template = template.replace('{{'+key+'}}',html.escape(value,quote=True))
-    message.add_alternative(template,subtype='html')
+    message.set_content(f'{clean_greeting}, добрый день!\n\nВоспользуйтесь официальным приложением Sirius Biotech Summit: {APP_URL}\nВаш персональный код входа: {clean_code}\n\nСкачайте приложение заранее и войдите в свой профиль.\nДо встречи на полях Sirius Biotech Summit!\n\nПожалуйста, не отвечайте: письмо создано автоматически.\nОтказаться от писем: {link}', charset='utf-8')
+    template = (ROOT / 'mail/invitation.html').read_text(encoding='utf-8')
+    for key, value in {'GREETING': clean_greeting, 'CODE': clean_code, 'APP_URL': APP_URL, 'UNSUBSCRIBE_URL': link}.items():
+        template = template.replace('{{' + key + '}}', html.escape(value, quote=True))
+    message.add_alternative(template, subtype='html', charset='utf-8')
     message.get_payload()[-1].add_related((ROOT/'mail/SBS-mail-light.png').read_bytes(),maintype='image',subtype='png',cid='<sbs-banner>',disposition='inline',filename='SBS-mail.png')
     return message
 
 
 def delivery_ready():
-    return bool(os.environ.get('SBS_SMTP_HOST') and os.environ.get('SBS_SMTP_FROM') and os.environ.get('SBS_SMTP_SECURITY','starttls') in ('ssl','starttls'))
+    host = os.environ.get('SBS_SMTP_HOST', '')
+    sender = os.environ.get('SBS_SMTP_FROM', '')
+    security = os.environ.get('SBS_SMTP_SECURITY', 'starttls')
+    user = os.environ.get('SBS_SMTP_USER', '')
+    password = os.environ.get('SBS_SMTP_PASSWORD', '')
+    try:
+        port = int(os.environ.get('SBS_SMTP_PORT', '587'))
+    except (ValueError, TypeError):
+        return False
+    if not host or any(ch.isspace() or ord(ch) < 32 for ch in host):
+        return False
+    try:
+        _safe_email(sender, 'sender')
+    except ValueError:
+        return False
+    return security in ('ssl', 'starttls') and 1 <= port <= 65535 and bool(user) == bool(password)
 
 
 def deliver(message):
@@ -103,9 +146,14 @@ def deliver(message):
     host,port = os.environ['SBS_SMTP_HOST'],int(os.environ.get('SBS_SMTP_PORT','587'))
     context = ssl.create_default_context()
     with (smtplib.SMTP_SSL(host,port,timeout=20,context=context) if security == 'ssl' else smtplib.SMTP(host,port,timeout=20)) as smtp:
-        if security == 'starttls':smtp.starttls(context=context);smtp.ehlo()
-        if os.environ.get('SBS_SMTP_USER'):smtp.login(os.environ['SBS_SMTP_USER'],os.environ['SBS_SMTP_PASSWORD'])
-        if smtp.send_message(message):raise RuntimeError('Recipient refused')
+        if security == 'starttls':
+            smtp.ehlo()
+            smtp.starttls(context=context)
+            smtp.ehlo()
+        if os.environ.get('SBS_SMTP_USER'):
+            smtp.login(os.environ['SBS_SMTP_USER'],os.environ['SBS_SMTP_PASSWORD'])
+        if smtp.send_message(message):
+            raise RuntimeError('Recipient refused')
 
 
 def process_one(connect):
@@ -127,7 +175,7 @@ def process_one(connect):
         except Exception:
             c.execute("UPDATE mail_outbox SET status='failed',payload='',last_error='Не удалось прочитать сохранённое письмо.',updated_at=? WHERE id=?",(now,row['id']))
             return True
-        key = hmac.new(os.environ.get('PIN_LOOKUP_SECRET',os.environ.get('ADMIN_CODE','')).encode(),data['code'].encode(),hashlib.sha256).hexdigest()
+        key = hmac.new(_mail_secret().encode('utf-8'),data['code'].encode('utf-8'),hashlib.sha256).hexdigest()
         if not hmac.compare_digest(person['code_key'] or '',key):
             c.execute("UPDATE mail_outbox SET status='cancelled',payload='',updated_at=? WHERE id=?",(now,row['id']));return True
         c.execute("UPDATE mail_outbox SET status='sending',attempts=attempts+1,updated_at=? WHERE id=?",(now,row['id']))
@@ -136,7 +184,7 @@ def process_one(connect):
         deliver(message)
     except Exception as error:
         # A disconnect during DATA may occur after the recipient has accepted mail.
-        ambiguous = isinstance(error,(smtplib.SMTPServerDisconnected,socket.timeout))
+        ambiguous = isinstance(error,(smtplib.SMTPServerDisconnected,TimeoutError,socket.timeout))
         permanent = isinstance(error,(smtplib.SMTPRecipientsRefused,smtplib.SMTPSenderRefused)) or 500 <= getattr(error,'smtp_code',0) < 600 or row['attempts']>=4
         state = 'unknown' if ambiguous else 'failed' if permanent else 'queued'
         detail = 'Результат отправки неизвестен; проверьте получение.' if ambiguous else 'Почтовый сервер отклонил отправку или недоступен.'

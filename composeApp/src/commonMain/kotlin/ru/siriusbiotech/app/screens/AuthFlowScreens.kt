@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.rememberPhotoPicker
@@ -53,6 +54,8 @@ import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.DashedAddButton
+import ru.siriusbiotech.app.design.onboardingGradientColors
+import ru.siriusbiotech.app.design.brandGradientMesh
 import ru.siriusbiotech.app.design.DetailTopBar
 import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.PillButton
@@ -85,7 +88,7 @@ fun OtpScreen(state: AppState) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Подтверждение", onBack = { state.backToLoginScreen() })
         Column(
             modifier = Modifier
@@ -250,7 +253,7 @@ fun NoAccessScreen(state: AppState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SiriusColors.Background),
+            .siriusBackground(),
     ) {
         DetailTopBar(title = "Нет доступа", onBack = { state.backToLoginScreen() })
         Column(
@@ -297,7 +300,7 @@ fun RecoveryScreen(state: AppState) {
     var localError by remember { mutableStateOf<String?>(null) }
     val stage = state.recoveryStage.coerceIn(0, 2)
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    BoxWithConstraints(Modifier.fillMaxSize().siriusBackground()) {
         val compact = maxWidth < 340.dp
         Column(Modifier.fillMaxSize()) {
             DetailTopBar(title = "Восстановление доступа", onBack = { state.backToLoginScreen() })
@@ -479,7 +482,6 @@ private fun OnboardingTopBar(stepLabel: String?, onBack: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(SiriusColors.Background)
             .statusBarsPadding()
             .padding(start = 17.dp, end = 17.dp, top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -488,12 +490,12 @@ private fun OnboardingTopBar(stepLabel: String?, onBack: () -> Unit) {
             modifier = Modifier
                 .size(36.dp)
                 .clip(SiriusShape)
-                .background(SiriusColors.Surface)
-                .border(1.5.dp, SiriusColors.Line, SiriusShape)
+                .background(Color.White.copy(alpha = 0.14f))
+                .border(1.5.dp, Color.White.copy(alpha = 0.38f), SiriusShape)
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
-            WireText("←", size = 20.sp, lineHeight = 22.sp, color = SiriusColors.Ink, softWrap = false)
+            WireText("←", size = 20.sp, lineHeight = 22.sp, color = Color.White, softWrap = false)
         }
         if (stepLabel != null) {
             Spacer(Modifier.width(12.dp))
@@ -502,7 +504,7 @@ private fun OnboardingTopBar(stepLabel: String?, onBack: () -> Unit) {
                 size = 11.5.sp,
                 lineHeight = 14.sp,
                 weight = FontWeight.SemiBold,
-                color = SiriusColors.Muted,
+                color = Color.White.copy(alpha = 0.86f),
                 letterSpacing = 0.4.sp,
             )
         }
@@ -527,7 +529,15 @@ fun OnboardingScreen(state: AppState) {
         if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
     }
 
-    Column(Modifier.fillMaxSize().background(SiriusColors.Background)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .brandGradientMesh(
+                colors = onboardingGradientColors(step),
+                meshAlpha = 0.075f,
+                meshVariant = step + 1,
+            ),
+    ) {
         OnboardingTopBar(
             stepLabel = if (step < 4) "Шаг ${step + 1} из 4" else null,
             onBack = { state.onboardingBack() },
@@ -547,7 +557,7 @@ fun OnboardingScreen(state: AppState) {
                     size = if (compact) 23.sp else 26.sp,
                     lineHeight = if (compact) 27.sp else 30.sp,
                     weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
+                    color = Color.White,
                     letterSpacing = (-0.5).sp,
                 )
                 Spacer(Modifier.height(5.dp))
@@ -556,7 +566,7 @@ fun OnboardingScreen(state: AppState) {
                     size = 14.sp,
                     lineHeight = 19.sp,
                     weight = if (step < 4) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (step < 4) SiriusColors.TealDark else SiriusColors.Muted,
+                    color = Color.White.copy(alpha = if (step < 4) 0.94f else 0.8f),
                 )
                 Spacer(Modifier.height(14.dp))
 
@@ -571,6 +581,7 @@ fun OnboardingScreen(state: AppState) {
                                 value = state.draftSurname,
                                 onValueChange = { state.draftSurname = it; localError = null },
                                 placeholder = "Петрова",
+                                onDark = true,
                                 modifier = Modifier.weight(1f),
                             )
                             SiriusTextField(
@@ -578,6 +589,7 @@ fun OnboardingScreen(state: AppState) {
                                 value = state.draftGivenName,
                                 onValueChange = { state.draftGivenName = it; localError = null },
                                 placeholder = "Анна",
+                                onDark = true,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -587,9 +599,10 @@ fun OnboardingScreen(state: AppState) {
                             value = state.draftPatronymic,
                             onValueChange = { state.draftPatronymic = it },
                             placeholder = "Сергеевна",
+                            onDark = true,
                         )
                         Spacer(Modifier.height(14.dp))
-                        WireText("Категория участника", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+                        WireText("Категория участника", size = 12.5.sp, lineHeight = 16.sp, weight = FontWeight.Medium, color = Color.White.copy(alpha = 0.94f))
                         Spacer(Modifier.height(7.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ONBOARDING_CATEGORIES.forEach { category ->
@@ -644,6 +657,7 @@ fun OnboardingScreen(state: AppState) {
                             value = state.draftCompany,
                             onValueChange = { state.draftCompany = it; localError = null },
                             placeholder = "BIOCAD",
+                            onDark = true,
                         )
                         Spacer(Modifier.height(10.dp))
                         SiriusTextField(
@@ -651,6 +665,7 @@ fun OnboardingScreen(state: AppState) {
                             value = state.draftPosition,
                             onValueChange = { state.draftPosition = it; localError = null },
                             placeholder = "Руководитель направления",
+                            onDark = true,
                         )
                     }
                     2 -> {
@@ -659,6 +674,7 @@ fun OnboardingScreen(state: AppState) {
                             value = state.profile?.email.orEmpty(),
                             onValueChange = {},
                             placeholder = "Почта подтверждена",
+                            onDark = true,
                             enabled = false,
                         )
                         Spacer(Modifier.height(10.dp))
@@ -667,6 +683,7 @@ fun OnboardingScreen(state: AppState) {
                             value = state.draftPhone,
                             onValueChange = { state.draftPhone = it },
                             placeholder = "+7 (999) 123-45-67",
+                            onDark = true,
                             keyboardType = KeyboardType.Phone,
                         )
                     }
@@ -705,22 +722,24 @@ fun OnboardingScreen(state: AppState) {
                             }
                         }
                         Spacer(Modifier.height(16.dp))
-                        WireText("О себе", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
+                        WireText("О себе", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = Color.White)
                         Spacer(Modifier.height(8.dp))
                         SiriusTextField(
                             label = "",
                             value = state.draftBio,
                             onValueChange = { state.draftBio = it.take(600) },
                             placeholder = "Расскажите о своём опыте и интересах",
+                            onDark = true,
                             singleLine = false,
                         )
                         Spacer(Modifier.height(16.dp))
-                        WireText("Интересы", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = SiriusColors.Ink)
+                        WireText("Интересы", size = 18.sp, lineHeight = 22.sp, weight = FontWeight.Bold, color = Color.White)
                         Spacer(Modifier.height(9.dp))
                         InterestTagsRow(
                             interests = state.draftInterests,
                             onRemove = { value -> state.draftInterests = state.draftInterests - value },
                             onAdd = { interestsSheetOpen = true },
+                            onDark = true,
                         )
                     }
                     else -> {
@@ -729,6 +748,7 @@ fun OnboardingScreen(state: AppState) {
                             value = password,
                             onValueChange = { password = it; localError = null },
                             placeholder = "12–128 символов",
+                            onDark = true,
                             keyboardType = KeyboardType.Password,
                             isPassword = true,
                         )
@@ -738,6 +758,7 @@ fun OnboardingScreen(state: AppState) {
                             value = repeatPassword,
                             onValueChange = { repeatPassword = it; localError = null },
                             placeholder = "Повторите пароль",
+                            onDark = true,
                             keyboardType = KeyboardType.Password,
                             isPassword = true,
                         )
@@ -747,7 +768,7 @@ fun OnboardingScreen(state: AppState) {
                 val error = localError ?: state.onboardingError
                 if (!error.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
-                    WireText(error, size = 12.5.sp, lineHeight = 17.sp, color = SiriusColors.Danger)
+                    WireText(error, size = 12.5.sp, lineHeight = 17.sp, weight = FontWeight.Medium, color = Color(0xFFFFD8D8))
                 }
                 Spacer(Modifier.height(16.dp))
                 when (step) {
@@ -757,9 +778,10 @@ fun OnboardingScreen(state: AppState) {
                             onClick = { state.onboardingNext() },
                             enabled = !state.onboardingBusy,
                             height = 52.dp,
+                            onDark = true,
                         )
                         if (step == 2) {
-                            CenteredTextLink("Пропустить", onClick = { state.onboardingStepNext() })
+                            CenteredTextLink("Пропустить", onDark = true, onClick = { state.onboardingStepNext() })
                         }
                     }
                     3 -> {
@@ -768,9 +790,11 @@ fun OnboardingScreen(state: AppState) {
                             onClick = { state.onboardingStepNext() },
                             enabled = !state.onboardingBusy,
                             height = 52.dp,
+                            onDark = true,
                         )
                         CenteredTextLink(
                             text = "Пропустить",
+                            onDark = true,
                             onClick = {
                                 state.draftBio = ""
                                 state.draftInterests = emptyList()
@@ -792,8 +816,9 @@ fun OnboardingScreen(state: AppState) {
                             enabled = !state.onboardingBusy,
                             loading = state.onboardingBusy,
                             height = 52.dp,
+                            onDark = true,
                         )
-                        CenteredTextLink("Позже", onClick = { state.finishOnboarding(null) })
+                        CenteredTextLink("Позже", onDark = true, onClick = { state.finishOnboarding(null) })
                     }
                 }
                 Spacer(Modifier.height(28.dp))
@@ -877,6 +902,7 @@ private fun InterestTagsRow(
     interests: List<String>,
     onRemove: (String) -> Unit,
     onAdd: () -> Unit,
+    onDark: Boolean = false,
 ) {
     androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -905,7 +931,7 @@ private fun InterestTagsRow(
                 }
             }
         }
-        DashedAddButton(text = "+ Добавить", onClick = onAdd)
+        DashedAddButton(text = "+ Добавить", onClick = onAdd, onDark = onDark)
     }
 }
 
@@ -931,7 +957,7 @@ private fun InterestSuggestionChips(
 }
 
 @Composable
-private fun CenteredTextLink(text: String, onClick: () -> Unit) {
+private fun CenteredTextLink(text: String, onClick: () -> Unit, onDark: Boolean = false) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -945,7 +971,7 @@ private fun CenteredTextLink(text: String, onClick: () -> Unit) {
             size = 13.5.sp,
             lineHeight = 17.sp,
             weight = FontWeight.SemiBold,
-            color = SiriusColors.Accent,
+            color = if (onDark) Color.White else SiriusColors.Accent,
             textAlign = TextAlign.Center,
         )
     }

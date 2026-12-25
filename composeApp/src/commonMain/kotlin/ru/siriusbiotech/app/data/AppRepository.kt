@@ -5,6 +5,8 @@ interface AppRepository {
     fun setBaseUrl(url: String)
     fun getUiScale(): Float = 1f
     fun saveUiScale(scale: Float) {}
+    fun getDarkTheme(): Boolean = false
+    fun saveDarkTheme(enabled: Boolean) {}
     fun getSuggestedBaseUrls(): List<String>
     fun startNetworkMonitoring(onChange: (Boolean) -> Unit)
     fun stopNetworkMonitoring()
@@ -111,4 +113,68 @@ interface AppRepository {
     suspend fun getMeetingOptions(personId: String): MeetingOptions
     suspend fun createMeeting(personId: String, startsAt: String, location: String, title: String, message: String = ""): Meeting
     suspend fun counterMeeting(meetingId: String, startsAt: String, location: String, title: String, message: String = ""): Meeting
+
+    // ---------------------------------------------------------------------
+    // Recommendations, Interest Profiling & Hybrid Vector Pack
+    // ---------------------------------------------------------------------
+
+    suspend fun getInterestProfile(): InterestProfile = InterestProfile()
+    suspend fun updateInterestProfile(profile: InterestProfile): InterestProfile = profile
+    suspend fun getRecommendedPeople(limit: Int = 5): RecPeopleResponse = RecPeopleResponse()
+    suspend fun getRecommendedSessions(limit: Int = 10): List<RecSessionCard> = emptyList()
+    suspend fun getRecommendedPartners(limit: Int = 10): List<RecPartnerCard> = emptyList()
+    suspend fun sendRecFeedback(request: RecFeedbackRequest) {}
+    suspend fun getIcebreakers(targetId: String): List<IcebreakerDraft> = emptyList()
+    suspend fun downloadVectorPack(): ByteArray = ByteArray(0)
+
+    // ---------------------------------------------------------------------
+    // Polls, Session Q&A & Session Ratings
+    // ---------------------------------------------------------------------
+
+    suspend fun getPolls(): List<PollItem> = emptyList()
+    suspend fun votePoll(pollId: String, optionId: String): PollItem =
+        PollItem(id = pollId, title = "", myOptionId = optionId, status = "completed")
+    suspend fun getSessionQa(sessionId: String): List<SessionQaItem> = emptyList()
+    suspend fun postSessionQa(sessionId: String, text: String, anonymous: Boolean = false): SessionQaItem =
+        SessionQaItem(id = "", sessionId = sessionId, text = text, anonymous = anonymous)
+    suspend fun upvoteSessionQa(sessionId: String, qaId: String): SessionQaItem =
+        SessionQaItem(id = qaId, sessionId = sessionId, text = "", upvoted = true)
+    suspend fun getSessionRating(sessionId: String): SessionRatingSummary =
+        SessionRatingSummary(sessionId = sessionId)
+    suspend fun rateSession(sessionId: String, stars: Int, comment: String = ""): SessionRatingSummary =
+        SessionRatingSummary(sessionId = sessionId, myStars = stars, myComment = comment)
+
+    // ---------------------------------------------------------------------
+    // Partners & Exhibitor Booths
+    // ---------------------------------------------------------------------
+
+    suspend fun getPartners(query: String = "", category: String = ""): List<PartnerBoothItem> = emptyList()
+    suspend fun togglePartnerBookmark(partnerId: String): Boolean = false
+    suspend fun bookPartnerSlot(partnerId: String, date: String, time: String, topic: String = ""): Meeting =
+        Meeting(
+            id = "",
+            ownerId = "",
+            personId = partnerId,
+            startsAt = "${date}T${time}:00+03:00",
+            location = "",
+            title = topic,
+            status = "pending",
+        )
+
+    // ---------------------------------------------------------------------
+    // Digital QR Badge, Scanner & Contacts
+    // ---------------------------------------------------------------------
+
+    suspend fun getMyQrBadge(): QrBadgePayload = QrBadgePayload(token = "")
+    suspend fun scanQrToken(token: String, context: String = "networking", meetingId: String? = null): QrScanResult =
+        QrScanResult(status = "invalid", message = "Сканирование временно недоступно")
+    suspend fun getQrContacts(): List<QrContactItem> = emptyList()
+
+    // ---------------------------------------------------------------------
+    // Meeting Availability & Dynamic Event Components
+    // ---------------------------------------------------------------------
+
+    suspend fun getMyAvailability(): List<AvailabilitySlot> = emptyList()
+    suspend fun updateMyAvailability(slots: List<AvailabilitySlot>): List<AvailabilitySlot> = slots
+    suspend fun getEventComponents(): List<EventComponentFlag> = emptyList()
 }
