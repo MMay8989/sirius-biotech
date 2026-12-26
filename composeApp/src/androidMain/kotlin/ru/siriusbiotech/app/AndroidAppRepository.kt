@@ -894,14 +894,19 @@ class AndroidAppRepository(context: Context) : AppRepository {
     override suspend fun loadPublicBootstrap(): BootstrapData = withContext(Dispatchers.IO) {
         try {
             val raw = request("GET", "/api/v1/public/bootstrap", token = null)
-            chatCache.saveSnapshot(ChatCache.ANONYMOUS_ACCOUNT_ID, ChatCache.SNAPSHOT_PUBLIC_BOOTSTRAP, raw)
-            parseBootstrap(JSONObject(raw))
+            val snapshot = JSONObject(raw).apply { remove("people") }
+            chatCache.saveSnapshot(ChatCache.ANONYMOUS_ACCOUNT_ID, ChatCache.SNAPSHOT_PUBLIC_BOOTSTRAP, snapshot.toString())
+            parseBootstrap(snapshot)
         } catch (e: ApiException) {
             if (e.code == 0) {
                 val cached = chatCache.loadSnapshot(ChatCache.ANONYMOUS_ACCOUNT_ID, ChatCache.SNAPSHOT_PUBLIC_BOOTSTRAP)
                 if (!cached.isNullOrBlank()) {
                     markCacheFallback()
-                    return@withContext parseBootstrap(JSONObject(cached))
+                    val snapshot = JSONObject(cached)
+                    if (snapshot.remove("people") != null) {
+                        chatCache.deleteSnapshot(ChatCache.ANONYMOUS_ACCOUNT_ID, ChatCache.SNAPSHOT_PUBLIC_BOOTSTRAP)
+                    }
+                    return@withContext parseBootstrap(snapshot)
                 }
             }
             throw e
