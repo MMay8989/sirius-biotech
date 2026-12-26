@@ -347,7 +347,7 @@ private fun <T> ScheduleCascadeList(
                 )
                 AnimatedContent(
                     targetState = target,
-                    contentKey = { it.contentKey },
+                    contentKey = { slot -> if (slot.cell == null) "empty" else slot.contentKey },
                     transitionSpec = {
                         val exitDelay = index * staggerMs
                         val hasOld = initialState.cell != null

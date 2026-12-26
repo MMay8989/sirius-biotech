@@ -350,7 +350,7 @@ fun SiriusTheme(
     ) {
         CompositionLocalProvider(
             LocalSiriusColors provides tokens,
-            LocalIndication provides NoIndication,
+            LocalIndication provides PressCaptureIndication,
             content = content,
         )
     }

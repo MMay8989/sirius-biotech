@@ -29,24 +29,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.delay
-import kotlin.time.TimeMark
-import kotlin.time.TimeSource
 import kotlin.math.max
 import ru.siriusbiotech.app.data.AppRepository
 import ru.siriusbiotech.app.data.AppStage
@@ -55,6 +53,7 @@ import ru.siriusbiotech.app.data.MainTab
 import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.design.ArchiveBanner
 import ru.siriusbiotech.app.design.appTween
+import ru.siriusbiotech.app.design.AppEaseInOut
 import ru.siriusbiotech.app.design.AppMotionFastMs
 import ru.siriusbiotech.app.design.AppMotionMediumMs
 import ru.siriusbiotech.app.design.BottomTabBar
@@ -67,6 +66,8 @@ import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.ImeMirrorOverlay
 import ru.siriusbiotech.app.design.ImeMirrorState
 import ru.siriusbiotech.app.design.LocalImeMirror
+import ru.siriusbiotech.app.design.NavRevealSource
+import ru.siriusbiotech.app.design.LocalNavRevealSource
 import ru.siriusbiotech.app.design.rememberThemeRevealController
 import ru.siriusbiotech.app.design.LocalThemeRevealController
 import ru.siriusbiotech.app.design.SiriusTheme
@@ -122,6 +123,7 @@ import ru.siriusbiotech.app.screens.WelcomeScreen
 fun App(repository: AppRepository) {
     val state = remember { AppState(repository) }
     val imeMirror = remember { ImeMirrorState() }
+    val navRevealSource = remember { NavRevealSource() }
     val themeReveal = rememberThemeRevealController()
     DisposableEffect(Unit) {
         onDispose { state.dispose() }
@@ -158,6 +160,7 @@ fun App(repository: AppRepository) {
         LocalDensity provides scaledDensity,
         LocalImeMirror provides imeMirror,
         LocalThemeRevealController provides themeReveal,
+        LocalNavRevealSource provides navRevealSource,
     ) {
     SiriusTheme(darkTheme = state.darkTheme) {
         if (state.maintenance) {
@@ -244,14 +247,13 @@ private sealed interface MainNavDestination {
     data class RouteDestination(val route: Route, val key: String) : MainNavDestination
 }
 
-private data class TapOrigin(val position: Offset, val at: TimeMark)
-
 private class NavRevealState(initial: MainNavDestination) {
     var current: MainNavDestination = initial
     var outgoing by mutableStateOf<MainNavDestination?>(null)
     var progress by mutableStateOf(1f)
     var generation: Int = 0
-    var origin: Offset = Offset.Unspecified
+    var startBounds: Rect? = null
+    val clipPath: Path = Path()
 }
 
 @Composable
@@ -267,11 +269,11 @@ private fun NavDestinationContent(state: AppState, destination: MainNavDestinati
 private fun RevealNavHost(
     state: AppState,
     destination: MainNavDestination,
-    originProvider: () -> Offset,
+    boundsProvider: () -> Rect?,
 ) {
     val reveal = remember { NavRevealState(destination) }
     if (reveal.current != destination) {
-        reveal.origin = originProvider()
+        reveal.startBounds = boundsProvider()
         reveal.outgoing = reveal.current
         reveal.current = destination
         reveal.progress = 0f
@@ -296,34 +298,38 @@ private fun RevealNavHost(
     val outgoing = reveal.outgoing
     Box(modifier = Modifier.fillMaxSize()) {
         if (outgoing != null) {
-            Box(modifier = Modifier.fillMaxSize().blur(4.dp)) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 NavDestinationContent(state, outgoing)
             }
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .blur(if (outgoing != null) 1.5.dp else 0.dp)
                 .drawWithContent {
                     if (reveal.outgoing != null && reveal.progress < 0.999f) {
                         val progress = reveal.progress.coerceIn(0f, 1f)
-                        val point = if (reveal.origin.isSpecified) reveal.origin else Offset(size.width / 2f, size.height / 2f)
-                        val maxRadius = kotlin.math.hypot(
-                            max(point.x, size.width - point.x).toDouble(),
-                            max(point.y, size.height - point.y).toDouble(),
-                        ).toFloat()
-                        val radius = maxRadius * progress
-                        val path = Path().apply {
-                            addOval(
-                                Rect(
-                                    left = point.x - radius,
-                                    top = point.y - radius,
-                                    right = point.x + radius,
-                                    bottom = point.y + radius,
-                                ),
-                            )
-                        }
-                        clipPath(path) { this@drawWithContent.drawContent() }
+                        val eased = AppEaseInOut.transform(progress)
+                        val fallbackSize = 58.dp.toPx()
+                        val start = reveal.startBounds?.takeIf { it.width > 0f && it.height > 0f } ?: Rect(
+                            left = size.width / 2f - fallbackSize / 2f,
+                            top = size.height / 2f - fallbackSize / 2f,
+                            right = size.width / 2f + fallbackSize / 2f,
+                            bottom = size.height / 2f + fallbackSize / 2f,
+                        )
+                        val left = lerp(start.left, 0f, eased)
+                        val top = lerp(start.top, 0f, eased)
+                        val right = lerp(start.right, size.width, eased)
+                        val bottom = lerp(start.bottom, size.height, eased)
+                        val startRadius = minOf(10.dp.toPx(), start.width / 2f, start.height / 2f)
+                        val radius = startRadius * (1f - eased)
+                        reveal.clipPath.reset()
+                        reveal.clipPath.addRoundRect(
+                            RoundRect(
+                                rect = Rect(left, top, right, bottom),
+                                cornerRadius = CornerRadius(radius, radius),
+                            ),
+                        )
+                        clipPath(reveal.clipPath) { this@drawWithContent.drawContent() }
                     } else {
                         drawContent()
                     }
@@ -345,34 +351,27 @@ private fun MainShell(state: AppState) {
             key = "${state.stack.size}:${state.stack.joinToString("|") { it.hashCode().toString() }}",
         )
     }
-    var lastTap by remember { mutableStateOf<TapOrigin?>(null) }
-    val originProvider: () -> Offset = {
-        val tap = lastTap
-        if (tap != null && tap.at.elapsedNow().inWholeMilliseconds < 1400L) {
-            tap.position
-        } else {
-            Offset.Unspecified
+    val revealSource = LocalNavRevealSource.current
+    var hostWindowOrigin by remember { mutableStateOf(Offset.Zero) }
+    val boundsProvider: () -> Rect? = {
+        revealSource.recentBounds()?.let { raw ->
+            Rect(
+                left = raw.left - hostWindowOrigin.x,
+                top = raw.top - hostWindowOrigin.y,
+                right = raw.right - hostWindowOrigin.x,
+                bottom = raw.bottom - hostWindowOrigin.y,
+            )
         }
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .siriusBackground()
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press) {
-                            val change = event.changes.firstOrNull()
-                            if (change != null && !change.isConsumed) {
-                                lastTap = TapOrigin(change.position, TimeSource.Monotonic.markNow())
-                            }
-                        }
-                    }
-                }
-            },
+            .onGloballyPositioned { coordinates ->
+                hostWindowOrigin = coordinates.boundsInWindow().topLeft
+            }
     ) {
-        RevealNavHost(state, destination, originProvider)
+        RevealNavHost(state, destination, boundsProvider)
         state.inAppBanner?.let { banner ->
             LaunchedEffect(banner.id) {
                 delay(4500)
@@ -425,20 +424,10 @@ private fun MainShell(state: AppState) {
 
 @Composable
 private fun MainTabsHost(state: AppState) {
-    var settledTab by remember { mutableStateOf(state.tab) }
-    val switching = settledTab != state.tab
-    LaunchedEffect(state.tab) {
-        if (settledTab != state.tab) {
-            delay(190L)
-            settledTab = state.tab
-        }
-    }
     Box(modifier = Modifier.fillMaxSize()) {
         androidx.compose.animation.AnimatedContent(
             targetState = state.tab,
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(if (switching) 2.5.dp else 0.dp),
+            modifier = Modifier.fillMaxSize(),
             transitionSpec = {
                 val forward = targetState.ordinal > initialState.ordinal
                 appSlideTransition(forward, durationMs = 180)

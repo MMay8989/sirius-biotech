@@ -2,6 +2,8 @@ package ru.siriusbiotech.app.design
 
 import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.animation.core.tween
@@ -10,6 +12,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -17,6 +20,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -62,21 +70,51 @@ fun Modifier.brandGradientMesh(
         label = "backdropPhase",
     )
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val drawDensity = Density(density.density, density.fontScale)
     val driftX = with(density) { 10.dp.toPx() }
     val driftY = with(density) { 14.dp.toPx() }
+    val layer = rememberGraphicsLayer()
+    val cache = remember { BackdropLayerCache() }
     return this
         .clipToBounds()
         .drawBehind {
             val t = phase.value
             val dx = (t * 2f - 1f) * driftX
             val dy = (t * 2f - 1f) * driftY
-            scale(scaleX = 1.06f, scaleY = 1.06f, pivot = Offset(size.width / 2f, size.height / 2f)) {
-                translate(left = dx, top = dy) {
-                    drawRect(brush = brush, size = size)
+            val targetSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+            val key = BackdropRecordKey(targetSize, colors.hashCode(), meshAlpha, meshVariant)
+            if (cache.key != key) {
+                cache.key = key
+                layer.record(
+                    density = drawDensity,
+                    layoutDirection = layoutDirection,
+                    size = targetSize,
+                ) {
+                    drawRect(
+                        brush = brush,
+                        size = Size(targetSize.width.toFloat(), targetSize.height.toFloat()),
+                    )
                     drawBrandMesh(meshAlpha, meshVariant)
                 }
             }
+            scale(scaleX = 1.06f, scaleY = 1.06f, pivot = Offset(size.width / 2f, size.height / 2f)) {
+                translate(left = dx, top = dy) {
+                    drawLayer(layer)
+                }
+            }
         }
+}
+
+private data class BackdropRecordKey(
+    val size: IntSize,
+    val colorsHash: Int,
+    val meshAlpha: Float,
+    val meshVariant: Int,
+)
+
+private class BackdropLayerCache {
+    var key: BackdropRecordKey? = null
 }
 
 /** Distinct brand gradient palettes for onboarding/authentication steps. */
