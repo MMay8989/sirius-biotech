@@ -69,6 +69,7 @@ import ru.siriusbiotech.app.design.WireText
 import ru.siriusbiotech.app.rememberFileOpener
 import ru.siriusbiotech.app.design.rememberPhotoPullConnection
 import ru.siriusbiotech.app.design.rememberPhotoPullState
+import ru.siriusbiotech.app.design.PhotoPullHeader
 
 @Composable
 fun ProfileScreen(state: AppState) {
@@ -101,37 +102,52 @@ fun ProfileScreen(state: AppState) {
                     .verticalScroll(scrollState)
                     .navigationBarsPadding(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize()
-                        .semantics {
-                            customActions = listOf(
-                                CustomAccessibilityAction(
-                                    if (photoPull.expanded) "Свернуть фото" else "Развернуть фото",
-                                ) {
-                                    photoPull.toggle()
-                                    true
-                                },
-                            )
-                        },
-                ) {
-                    if (photoPull.expanded) {
-                        OwnExpandedHeader(
-                            profile = profile,
-                            compact = compact,
-                            onBack = { state.handleBack() },
-                            onEdit = { state.openEditProfile() },
+                PhotoPullHeader(
+                    progress = photoPull.progress,
+                    compact = compact,
+                    imageUrl = profile.avatarUrl,
+                    avatarSize = if (compact) 100.dp else 112.dp,
+                    modifier = Modifier.semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction(
+                                if (photoPull.expanded) "Свернуть фото" else "Развернуть фото",
+                            ) {
+                                photoPull.toggle()
+                                true
+                            },
                         )
-                    } else {
-                        OwnCollapsedHeader(
-                            profile = profile,
-                            compact = compact,
-                            onBack = { state.handleBack() },
-                            onEdit = { state.openEditProfile() },
+                    },
+                    collapsedTop = {
+                        OwnHeaderButton("←", "Назад", { state.handleBack() })
+                        OwnHeaderButton("", "Редактировать профиль", { state.openEditProfile() }, icon = WireIcons.Pencil)
+                    },
+                    expandedTop = {
+                        OwnHeroButton("←", "Назад", { state.handleBack() })
+                        OwnHeroButton("", "Редактировать профиль", { state.openEditProfile() }, icon = WireIcons.Pencil)
+                    },
+                    collapsedText = {
+                        OwnNameLines(profile, light = false, expanded = false)
+                        Spacer(Modifier.height(6.dp))
+                        WireText(
+                            text = listOf(profile.position, profile.company).filter { it.isNotBlank() }.joinToString(", "),
+                            size = 13.sp,
+                            lineHeight = 17.sp,
+                            color = SiriusColors.Muted,
+                            textAlign = TextAlign.Center,
                         )
-                    }
-                }
+                    },
+                    expandedText = {
+                        OwnNameLines(profile, light = true, expanded = true)
+                        Spacer(Modifier.height(5.dp))
+                        WireText(
+                            text = listOf(profile.position, profile.company).filter { it.isNotBlank() }.joinToString(", "),
+                            size = 13.sp,
+                            lineHeight = 17.sp,
+                            color = Color.White.copy(alpha = 0.82f),
+                            maxLines = 2,
+                        )
+                    },
+                )
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp)) {
                 Spacer(Modifier.height(20.dp))
                 if (profile.bio.isNotBlank()) {
@@ -293,7 +309,7 @@ fun ProfileScreen(state: AppState) {
                     Spacer(Modifier.height(10.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
                     Spacer(Modifier.height(10.dp))
-                    OwnInfoPair("Телефон", formatPhoneDisplay(profile.phone).ifBlank { "+7 (999)-123-45-67" })
+                    OwnInfoPair("Телефон", formatPhoneDisplay(profile.phone).ifBlank { "+7 123-456-78-90" })
                 }
                 Spacer(Modifier.height(16.dp))
                 AppCard(

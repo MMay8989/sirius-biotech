@@ -18,14 +18,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.design.AppCard
+import ru.siriusbiotech.app.design.LocalThemeRevealController
 import ru.siriusbiotech.app.design.Avatar
 import ru.siriusbiotech.app.design.DetailTopBar
 import ru.siriusbiotech.app.design.SiriusButton
@@ -41,6 +49,11 @@ import ru.siriusbiotech.app.design.normalizeUiScale
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UiScaleScreen(state: AppState) {
+    val themeReveal = LocalThemeRevealController.current
+    var themeSwitchOrigin by remember { mutableStateOf(Offset.Zero) }
+    val applyTheme: (Boolean) -> Unit = { next ->
+        themeReveal.reveal(themeSwitchOrigin) { state.setDarkTheme(next) }
+    }
     val selected = normalizeUiScale(state.uiScale)
     Column(Modifier.fillMaxSize().siriusBackground()) {
         DetailTopBar(title = "Масштаб интерфейса", onBack = { state.handleBack() })
@@ -107,7 +120,7 @@ fun UiScaleScreen(state: AppState) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { state.toggleDarkTheme() }
+                        .clickable { applyTheme(!state.darkTheme) }
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -130,7 +143,10 @@ fun UiScaleScreen(state: AppState) {
                     Spacer(Modifier.width(10.dp))
                     ThemeSlider(
                         checked = state.darkTheme,
-                        onCheckedChange = { state.setDarkTheme(it) },
+                        onCheckedChange = applyTheme,
+                        modifier = Modifier.onGloballyPositioned { coordinates ->
+                            themeSwitchOrigin = coordinates.boundsInWindow().center
+                        },
                     )
                 }
             }

@@ -66,6 +66,7 @@ import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.siriusBackground
+import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.Tag
 import ru.siriusbiotech.app.design.WireIcons
@@ -307,18 +308,18 @@ private fun SwipeDeleteNotificationCard(
                                     animate(
                                         initialValue = start,
                                         targetValue = -rowWidth,
-                                        animationSpec = tween(duration, easing = FastOutSlowInEasing),
+                                        animationSpec = appTween(durationMillis = duration),
                                     ) { value, _ -> offsetX = value }
                                     onDismiss()
                                 } else {
-                                    animate(offsetX, 0f, animationSpec = tween(160)) { value, _ -> offsetX = value }
+                                    animate(offsetX, 0f, animationSpec = appTween(durationMillis = 180)) { value, _ -> offsetX = value }
                                 }
                             }
                         },
                         onDragCancel = {
                             if (!deleting) {
                                 scope.launch {
-                                    animate(offsetX, 0f, animationSpec = tween(160)) { value, _ -> offsetX = value }
+                                    animate(offsetX, 0f, animationSpec = appTween(durationMillis = 180)) { value, _ -> offsetX = value }
                                 }
                             }
                         },

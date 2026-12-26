@@ -42,7 +42,8 @@ import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
 import ru.siriusbiotech.app.data.OwnProfilePatch
 import ru.siriusbiotech.app.data.PortfolioItem
 import ru.siriusbiotech.app.data.formatPhoneDisplay
-import ru.siriusbiotech.app.data.formatPhoneInput
+import ru.siriusbiotech.app.data.formatPhoneStorage
+import ru.siriusbiotech.app.data.parsePhoneParts
 import ru.siriusbiotech.app.data.formatPortfolioFileSize
 import ru.siriusbiotech.app.data.normalizeProfileCategory
 import ru.siriusbiotech.app.design.AppCard
@@ -50,6 +51,7 @@ import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.DashedAddButton
 import ru.siriusbiotech.app.design.DetailTopBar
 import ru.siriusbiotech.app.design.EmptyState
+import ru.siriusbiotech.app.design.PhoneNumberFields
 import ru.siriusbiotech.app.design.PillButton
 import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.SiriusButton
@@ -80,7 +82,9 @@ fun EditProfileScreen(state: AppState) {
     var category by rememberSaveable { mutableStateOf(normalizeProfileCategory(profile.category)) }
     var company by rememberSaveable { mutableStateOf(profile.company) }
     var position by rememberSaveable { mutableStateOf(profile.position) }
-    var phone by rememberSaveable { mutableStateOf(formatPhoneInput(profile.phone)) }
+    val initialPhone = remember(profile.id, profile.phone) { parsePhoneParts(profile.phone) }
+    var phoneCountry by rememberSaveable { mutableStateOf(initialPhone.countryCode) }
+    var phoneNational by rememberSaveable { mutableStateOf(initialPhone.nationalDigits) }
     var bio by rememberSaveable { mutableStateOf(profile.bio) }
     var interests by rememberSaveable { mutableStateOf(profile.interests) }
     var portfolio by remember(profile.id) { mutableStateOf(profile.portfolio) }
@@ -167,7 +171,13 @@ fun EditProfileScreen(state: AppState) {
             ProfileSection("Контакты")
             SiriusTextField("Почта", profile.email, {}, placeholder = "name@example.com", enabled = false)
             Spacer(Modifier.height(8.dp))
-            SiriusTextField("Телефон", phone, { phone = formatPhoneInput(it) }, placeholder = "+7 (999)-123-45-67", keyboardType = KeyboardType.Phone)
+            PhoneNumberFields(
+                countryCode = phoneCountry,
+                nationalDigits = phoneNational,
+                onCountryChange = { phoneCountry = it },
+                onNationalDigitsChange = { phoneNational = it },
+                label = "Телефон",
+            )
 
             ProfileSection("О себе")
             SiriusTextField("", bio, { bio = it.take(600) }, placeholder = "Расскажите о своём опыте и интересах", singleLine = false)
@@ -320,7 +330,7 @@ fun EditProfileScreen(state: AppState) {
                             category = category,
                             company = company.trim(),
                             position = position.trim(),
-                            phone = phone.trim(),
+                            phone = formatPhoneStorage(phoneCountry, phoneNational),
                             bio = bio.trim(),
                             interests = interests,
                             portfolio = portfolio,

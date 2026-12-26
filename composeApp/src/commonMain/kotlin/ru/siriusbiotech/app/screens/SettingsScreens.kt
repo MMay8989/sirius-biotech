@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
@@ -40,6 +44,7 @@ import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.formatMoscowDateTime
 import ru.siriusbiotech.app.data.NotificationSettings
 import ru.siriusbiotech.app.design.AppCard
+import ru.siriusbiotech.app.design.LocalThemeRevealController
 import ru.siriusbiotech.app.design.Avatar
 import ru.siriusbiotech.app.design.DetailTopBar
 import ru.siriusbiotech.app.design.EmptyState
@@ -218,10 +223,15 @@ private fun SettingsDivider() {
 
 @Composable
 private fun ThemeSettingRow(state: AppState) {
+    val themeReveal = LocalThemeRevealController.current
+    var switchOrigin by remember { mutableStateOf(Offset.Zero) }
+    val applyTheme: (Boolean) -> Unit = { next ->
+        themeReveal.reveal(switchOrigin) { state.setDarkTheme(next) }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { state.toggleDarkTheme() }
+            .clickable { applyTheme(!state.darkTheme) }
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -244,7 +254,10 @@ private fun ThemeSettingRow(state: AppState) {
         Spacer(Modifier.width(8.dp))
         ThemeSlider(
             checked = state.darkTheme,
-            onCheckedChange = { state.setDarkTheme(it) },
+            onCheckedChange = applyTheme,
+            modifier = Modifier.onGloballyPositioned { coordinates ->
+                switchOrigin = coordinates.boundsInWindow().center
+            },
         )
     }
 }

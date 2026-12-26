@@ -113,6 +113,7 @@ import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.SearchField
 import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SwipeRefreshBox
@@ -895,7 +896,7 @@ internal fun ChatMessageBubble(
     var swipeDragX by remember(message.id) { mutableStateOf(0f) }
     val swipeOffset by animateFloatAsState(
         targetValue = if (swipeDragging) swipeDragX else 0f,
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = appTween(durationMillis = 180),
         label = "messageSwipe",
     )
     val swipeDensity = LocalDensity.current
@@ -1546,6 +1547,10 @@ internal fun ChatComposer(
         value = draft,
         isPassword = false,
         focused = composerFocused,
+        label = "Сообщение",
+        placeholder = "Написать сообщение…",
+        onDark = false,
+        singleLine = false,
     )
     Column(
         modifier = Modifier

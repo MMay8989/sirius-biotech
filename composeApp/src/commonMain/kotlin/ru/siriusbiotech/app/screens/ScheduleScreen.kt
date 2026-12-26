@@ -1,6 +1,8 @@
 package ru.siriusbiotech.app.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -80,6 +83,7 @@ import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.siriusBackground
+import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SwipeRefreshBox
 import ru.siriusbiotech.app.design.Tag
@@ -200,39 +204,83 @@ private fun DaySelector(
     compact: Boolean,
     onSelect: (String) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp),
-    ) {
-        dates.take(5).forEach { date ->
-            val selected = date == selectedDate
-            val shape = SiriusShape
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(if (compact) 48.dp else 52.dp)
-                    .clip(shape)
-                    .background(if (selected) SiriusColors.Dark else SiriusColors.Surface)
-                    .border(1.5.dp, if (selected) SiriusColors.Dark else SiriusColors.Line, shape)
-                    .clickable { onSelect(date) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                WireText(
-                    text = weekdayShort(date),
-                    size = if (compact) 10.5.sp else 11.5.sp,
-                    lineHeight = if (compact) 12.5.sp else 13.5.sp,
-                    weight = FontWeight.Medium,
-                    color = if (selected) Color.White.copy(alpha = 0.68f) else SiriusColors.Muted,
+    val visibleDates = dates.take(5)
+    val count = visibleDates.size.coerceAtLeast(1)
+    val gap = if (compact) 5.dp else 7.dp
+    val shape = SiriusShape
+    val height = if (compact) 48.dp else 52.dp
+    val selectedIndex = visibleDates.indexOf(selectedDate).coerceAtLeast(0)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = appTween(durationMillis = 260),
+        label = "dayIndicator",
+    )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(height)) {
+        val cellWidth = ((maxWidth - gap * (count - 1)).coerceAtLeast(0.dp)) / count
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            visibleDates.forEach { _ ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(shape)
+                        .background(SiriusColors.Surface)
+                        .border(1.5.dp, SiriusColors.Line, shape),
                 )
-                Spacer(Modifier.height(1.dp))
-                WireText(
-                    text = date.takeLast(2).trimStart('0'),
-                    size = if (compact) 17.sp else 19.sp,
-                    lineHeight = if (compact) 19.sp else 21.sp,
-                    weight = FontWeight.Bold,
-                    color = if (selected) Color.White else SiriusColors.Ink,
+            }
+        }
+        Box(
+            modifier = Modifier
+                .offset(x = (cellWidth + gap) * animatedIndex)
+                .width(cellWidth)
+                .fillMaxHeight()
+                .clip(shape)
+                .background(SiriusColors.Dark)
+                .border(1.5.dp, SiriusColors.Dark, shape),
+        )
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            visibleDates.forEachIndexed { index, date ->
+                val selected = index == selectedIndex
+                val weekdayColor by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.68f) else SiriusColors.Muted,
+                    animationSpec = appTween(durationMillis = 220),
+                    label = "dayWeekdayColor",
                 )
+                val dayColor by animateColorAsState(
+                    targetValue = if (selected) Color.White else SiriusColors.Ink,
+                    animationSpec = appTween(durationMillis = 220),
+                    label = "dayNumberColor",
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable { onSelect(date) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    WireText(
+                        text = weekdayShort(date),
+                        size = if (compact) 10.5.sp else 11.5.sp,
+                        lineHeight = if (compact) 12.5.sp else 13.5.sp,
+                        weight = FontWeight.Medium,
+                        color = weekdayColor,
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    WireText(
+                        text = date.takeLast(2).trimStart('0'),
+                        size = if (compact) 17.sp else 19.sp,
+                        lineHeight = if (compact) 19.sp else 21.sp,
+                        weight = FontWeight.Bold,
+                        color = dayColor,
+                    )
+                }
             }
         }
     }

@@ -48,7 +48,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
-import ru.siriusbiotech.app.data.formatPhoneInput
+import ru.siriusbiotech.app.data.formatPhoneStorage
+import ru.siriusbiotech.app.data.parsePhoneParts
 import ru.siriusbiotech.app.rememberPhotoPicker
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
@@ -60,6 +61,7 @@ import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.PillButton
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
+import ru.siriusbiotech.app.design.PhoneNumberFields
 import ru.siriusbiotech.app.design.SiriusColors
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
@@ -84,6 +86,10 @@ fun OtpScreen(state: AppState) {
         value = code,
         isPassword = false,
         focused = otpFocused,
+        label = "Код подтверждения",
+        placeholder = "— — — — — —",
+        onDark = true,
+        singleLine = true,
     )
 
     LaunchedEffect(resendTick) {
@@ -703,13 +709,25 @@ fun OnboardingScreen(state: AppState) {
                             enabled = false,
                         )
                         Spacer(Modifier.height(10.dp))
-                        SiriusTextField(
+                        val initialPhone = remember { parsePhoneParts(state.draftPhone) }
+                        var phoneCountry by remember { mutableStateOf(initialPhone.countryCode) }
+                        var phoneNational by remember { mutableStateOf(initialPhone.nationalDigits) }
+                        PhoneNumberFields(
+                            countryCode = phoneCountry,
+                            nationalDigits = phoneNational,
+                            onCountryChange = { next ->
+                                phoneCountry = next
+                                state.draftPhone = formatPhoneStorage(next, phoneNational)
+                                localError = null
+                            },
+                            onNationalDigitsChange = { next ->
+                                phoneNational = next
+                                state.draftPhone = formatPhoneStorage(phoneCountry, next)
+                                localError = null
+                            },
                             label = "Телефон",
-                            value = formatPhoneInput(state.draftPhone),
-                            onValueChange = { state.draftPhone = formatPhoneInput(it) },
-                            placeholder = "+7 (999)-123-45-67",
                             onDark = true,
-                            keyboardType = KeyboardType.Phone,
+                            compact = compact,
                         )
                     }
                     3 -> {

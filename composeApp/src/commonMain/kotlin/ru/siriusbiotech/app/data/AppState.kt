@@ -1684,7 +1684,10 @@ class AppState(private val repo: AppRepository) {
                         category = draftCategory.trim(),
                         company = draftCompany.trim(),
                         position = draftPosition.trim(),
-                        phone = draftPhone.trim(),
+                        phone = draftPhone.trim().takeIf { it.isNotBlank() }?.let { raw ->
+                            val parts = parsePhoneParts(raw)
+                            formatPhoneStorage(parts.countryCode, parts.nationalDigits)
+                        }.orEmpty(),
                         bio = draftBio.trim(),
                         interests = draftInterests,
                         consent = consentFlag,

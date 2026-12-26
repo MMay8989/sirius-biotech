@@ -1,5 +1,7 @@
 package ru.siriusbiotech.app.design
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -56,6 +58,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -293,6 +298,10 @@ fun SiriusTextField(
             value = value,
             isPassword = isPassword,
             focused = focused,
+            label = label,
+            placeholder = placeholder,
+            onDark = onDark,
+            singleLine = singleLine,
         )
         BasicTextField(
             value = value,
@@ -394,6 +403,8 @@ fun SearchField(
         value = value,
         isPassword = false,
         focused = focused,
+        placeholder = placeholder,
+        singleLine = true,
     )
     BasicTextField(
         value = value,
@@ -1150,6 +1161,20 @@ fun BottomTabBar(
         val compact = maxWidth < 340.dp
         val barShape = RoundedCornerShape(percent = 50)
         val glass = SiriusColors.TabBarGlass
+        val barHeight = if (compact) TabBarCompactHeight else TabBarCapsuleHeight
+        val capsuleWidth = if (compact) 38.dp else 42.dp
+        val capsuleHeight = if (compact) 23.dp else 25.dp
+        val density = LocalDensity.current
+        val tabCount = MainTab.entries.size.coerceAtLeast(1)
+        val rowInnerWidth = (maxWidth - TabBarSideMargin * 2 - 12.dp).coerceAtLeast(0.dp)
+        val cellWidth = rowInnerWidth / tabCount
+        val animatedIndex by animateFloatAsState(
+            targetValue = selected.ordinal.toFloat(),
+            animationSpec = appTween(durationMillis = 260),
+            label = "tabBarIndicator",
+        )
+        var iconTop by remember { mutableStateOf<Dp?>(null) }
+        val indicatorTop = iconTop ?: if (compact) 11.5.dp else 12.5.dp
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1171,10 +1196,10 @@ fun BottomTabBar(
                     bottom = 14.dp,
                 ),
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compact) TabBarCompactHeight else TabBarCapsuleHeight)
+                    .height(barHeight)
                     .shadow(
                         elevation = 8.dp,
                         shape = barShape,
@@ -1184,47 +1209,69 @@ fun BottomTabBar(
                     )
                     .clip(barShape)
                     .background(SiriusColors.Surface.copy(alpha = 0.90f))
-                    .border(1.5.dp, SiriusColors.Line.copy(alpha = 0.85f), barShape)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .border(1.5.dp, SiriusColors.Line.copy(alpha = 0.85f), barShape),
             ) {
-                MainTab.entries.forEach { tab ->
-                    val active = tab == selected
-                    val color = if (active) SiriusColors.Ink else SiriusColors.Muted
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable { onSelect(tab) }
-                            .padding(vertical = 3.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Box(
+                Box(
+                    modifier = Modifier
+                        .offset(
+                            x = 6.dp + cellWidth * animatedIndex + (cellWidth - capsuleWidth) / 2,
+                            y = indicatorTop,
+                        )
+                        .width(capsuleWidth)
+                        .height(capsuleHeight)
+                        .clip(barShape)
+                        .background(SiriusColors.AccentSoft),
+                )
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        val active = tab == selected
+                        val color by animateColorAsState(
+                            targetValue = if (active) SiriusColors.Ink else SiriusColors.Muted,
+                            animationSpec = appTween(durationMillis = 220),
+                            label = "tabItemColor",
+                        )
+                        Column(
                             modifier = Modifier
-                                .width(if (compact) 38.dp else 42.dp)
-                                .height(if (compact) 23.dp else 25.dp)
-                                .clip(barShape)
-                                .background(if (active) SiriusColors.AccentSoft else Color.Transparent),
-                            contentAlignment = Alignment.Center,
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable { onSelect(tab) }
+                                .padding(vertical = 3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Icon(
-                                imageVector = tabIcon(tab),
-                                contentDescription = tab.label,
-                                tint = color,
-                                modifier = Modifier.size(18.dp),
+                            Box(
+                                modifier = Modifier
+                                    .width(capsuleWidth)
+                                    .height(capsuleHeight)
+                                    .onGloballyPositioned { coordinates ->
+                                        val topDp = with(density) { coordinates.boundsInParent().top.toDp() }
+                                        if (iconTop == null || kotlin.math.abs((iconTop ?: topDp).value - topDp.value) > 0.25f) {
+                                            iconTop = topDp
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = tabIcon(tab),
+                                    contentDescription = tab.label,
+                                    tint = color,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            WireText(
+                                text = if (compact) tab.compactLabel else tab.label,
+                                size = if (compact) 9.sp else 9.4.sp,
+                                lineHeight = 12.sp,
+                                weight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = color,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
-                        Spacer(Modifier.height(2.dp))
-                        WireText(
-                            text = if (compact) tab.compactLabel else tab.label,
-                            size = if (compact) 9.sp else 9.4.sp,
-                            lineHeight = 12.sp,
-                            weight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = color,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
                     }
                 }
             }
@@ -1242,7 +1289,16 @@ fun SegmentedTabs(
 ) {
     val outer = SiriusShape
     val inner = SiriusShape
-    Box(modifier = modifier.fillMaxWidth().clip(outer)) {
+    val count = options.size.coerceAtLeast(1)
+    val pad = 4.dp
+    val gap = 4.dp
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.coerceIn(0, count - 1).toFloat(),
+        animationSpec = appTween(durationMillis = 260),
+        label = "segmentedTabIndicator",
+    )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().clip(outer)) {
+        val segmentWidth = ((maxWidth - pad * 2 - gap * (count - 1)).coerceAtLeast(0.dp)) / count
         if (onDark) {
             // Single blurred frosted-glass layer for the whole line of tabs.
             Box(
@@ -1279,40 +1335,51 @@ fun SegmentedTabs(
                     },
             )
         }
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .matchParentSize()
                 .background(if (onDark) Color.White.copy(alpha = 0.035f) else SiriusColors.SoftBg)
                 .border(
                     1.5.dp,
                     if (onDark) Color.White.copy(alpha = 0.20f) else SiriusColors.Line,
                     outer,
-                )
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            options.forEachIndexed { index, label ->
-                val selected = index == selectedIndex
-                val segmentBackground = when {
-                    selected && onDark -> Modifier.background(Color.White)
-                    selected -> Modifier.background(SiriusColors.Surface)
-                    else -> Modifier
-                }
-                val segmentBorder = if (selected) {
-                    Modifier.border(
+                ),
+        )
+        Box(modifier = Modifier.matchParentSize().padding(pad)) {
+            Box(
+                modifier = Modifier
+                    .offset(x = (segmentWidth + gap) * animatedIndex)
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .clip(inner)
+                    .background(if (onDark) Color.White else SiriusColors.Surface)
+                    .border(
                         1.5.dp,
                         if (onDark) Color.White else SiriusColors.Line,
                         inner,
-                    )
-                } else {
-                    Modifier
-                }
+                    ),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(pad),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            options.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
+                val foreground by animateColorAsState(
+                    targetValue = when {
+                        onDark && selected -> SiriusColors.TealDark
+                        onDark -> Color.White.copy(alpha = 0.9f)
+                        selected -> SiriusColors.Ink
+                        else -> SiriusColors.Muted
+                    },
+                    animationSpec = appTween(durationMillis = 220),
+                    label = "segmentLabelColor",
+                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(inner)
-                        .then(segmentBackground)
-                        .then(segmentBorder)
                         .clickable { onSelect(index) }
                         .padding(horizontal = 4.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
@@ -1322,12 +1389,7 @@ fun SegmentedTabs(
                         size = 12.5.sp,
                         lineHeight = 15.5.sp,
                         weight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = when {
-                            onDark && selected -> SiriusColors.TealDark
-                            onDark -> Color.White.copy(alpha = 0.9f)
-                            selected -> SiriusColors.Ink
-                            else -> SiriusColors.Muted
-                        },
+                        color = foreground,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1533,7 +1595,7 @@ fun ThemeSlider(
 ) {
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 29.dp else 3.dp,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = appTween(durationMillis = 220),
         label = "themeThumb",
     )
     val shape = RoundedCornerShape(percent = 50)
@@ -1662,6 +1724,7 @@ fun BodyText(
 fun PhotoHero(
     modifier: Modifier = Modifier,
     darkenBottom: Boolean = true,
+    darkenFraction: Float = if (darkenBottom) 1f else 0f,
     imageUrl: String? = null,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -1697,16 +1760,17 @@ fun PhotoHero(
                 )
             }
         }
-        if (darkenBottom) {
+        val darken = if (darkenBottom) darkenFraction.coerceIn(0f, 1f) else 0f
+        if (darken > 0.001f) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.04f),
-                                Color.Black.copy(alpha = 0.20f),
-                                Color.Black.copy(alpha = 0.64f),
+                                Color.Black.copy(alpha = 0.04f * darken),
+                                Color.Black.copy(alpha = 0.20f * darken),
+                                Color.Black.copy(alpha = 0.64f * darken),
                             ),
                         ),
                     ),
@@ -1735,11 +1799,26 @@ fun WireChip(
     modifier: Modifier = Modifier,
 ) {
     val shape = SiriusShape
+    val background by animateColorAsState(
+        targetValue = if (selected) SiriusColors.Dark else SiriusColors.Surface,
+        animationSpec = appTween(durationMillis = 220),
+        label = "chipBackground",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) SiriusColors.Dark else SiriusColors.Line,
+        animationSpec = appTween(durationMillis = 220),
+        label = "chipBorder",
+    )
+    val foreground by animateColorAsState(
+        targetValue = if (selected) Color.White else SiriusColors.Muted,
+        animationSpec = appTween(durationMillis = 220),
+        label = "chipForeground",
+    )
     Box(
         modifier = modifier
             .clip(shape)
-            .background(if (selected) SiriusColors.Dark else SiriusColors.Surface)
-            .border(1.5.dp, if (selected) SiriusColors.Dark else SiriusColors.Line, shape)
+            .background(background)
+            .border(1.5.dp, borderColor, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 9.dp),
     ) {
@@ -1748,7 +1827,7 @@ fun WireChip(
             size = 12.5.sp,
             lineHeight = 15.5.sp,
             weight = FontWeight.Medium,
-            color = if (selected) Color.White else SiriusColors.Muted,
+            color = foreground,
             maxLines = 1,
             softWrap = false,
         )

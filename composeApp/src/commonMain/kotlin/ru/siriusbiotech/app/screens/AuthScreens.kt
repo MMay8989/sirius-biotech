@@ -52,6 +52,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.FederalLogo
 import ru.siriusbiotech.app.UniversityLogo
@@ -231,7 +232,7 @@ private fun WelcomeFeature(text: String, compact: Boolean) {
 fun SplashScreen(progress: Float = 0f) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        animationSpec = appTween(durationMillis = 240),
         label = "splashProgress",
     )
     BoxWithConstraints(

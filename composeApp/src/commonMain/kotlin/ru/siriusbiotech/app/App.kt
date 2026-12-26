@@ -1,6 +1,13 @@
 package ru.siriusbiotech.app
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +22,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -29,6 +39,9 @@ import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.MainTab
 import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.design.ArchiveBanner
+import ru.siriusbiotech.app.design.appTween
+import ru.siriusbiotech.app.design.AppMotionFastMs
+import ru.siriusbiotech.app.design.AppMotionMediumMs
 import ru.siriusbiotech.app.design.BottomTabBar
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
@@ -39,6 +52,8 @@ import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.ImeMirrorOverlay
 import ru.siriusbiotech.app.design.ImeMirrorState
 import ru.siriusbiotech.app.design.LocalImeMirror
+import ru.siriusbiotech.app.design.rememberThemeRevealController
+import ru.siriusbiotech.app.design.LocalThemeRevealController
 import ru.siriusbiotech.app.design.SiriusTheme
 import ru.siriusbiotech.app.design.InAppNotificationBanner
 import ru.siriusbiotech.app.design.Toast
@@ -92,6 +107,7 @@ import ru.siriusbiotech.app.screens.WelcomeScreen
 fun App(repository: AppRepository) {
     val state = remember { AppState(repository) }
     val imeMirror = remember { ImeMirrorState() }
+    val themeReveal = rememberThemeRevealController()
     DisposableEffect(Unit) {
         onDispose { state.dispose() }
     }
@@ -101,15 +117,17 @@ fun App(repository: AppRepository) {
     val gradientAuthBranch = state.stage == AppStage.Login &&
         (state.authScreen == AuthScreen.Otp || state.authScreen == AuthScreen.NoAccess)
     val passwordSetup = state.currentRoute == Route.PasswordSetup
+    val revealAnimating = themeReveal.isRevealing
+    val barsDarkTheme = if (revealAnimating) !state.darkTheme else state.darkTheme
     val lightStatusBars = when (state.stage) {
         AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
-        AppStage.Login -> gradientAuth || onboardingAuth || gradientAuthBranch || state.darkTheme
-        AppStage.Main -> state.currentRoute == null || passwordSetup || state.darkTheme
+        AppStage.Login -> gradientAuth || onboardingAuth || gradientAuthBranch || barsDarkTheme
+        AppStage.Main -> state.currentRoute == null || passwordSetup || barsDarkTheme
     }
     val lightNavigationBars = when (state.stage) {
         AppStage.Loading, AppStage.Welcome, AppStage.Splash -> true
-        AppStage.Login -> gradientAuth || onboardingAuth || gradientAuthBranch || state.darkTheme
-        AppStage.Main -> passwordSetup || state.darkTheme
+        AppStage.Login -> gradientAuth || onboardingAuth || gradientAuthBranch || barsDarkTheme
+        AppStage.Main -> passwordSetup || barsDarkTheme
     }
     PlatformSystemBars(lightStatusBars, lightNavigationBars)
     PlatformBackHandler(enabled = state.canHandleBack()) {
@@ -124,6 +142,7 @@ fun App(repository: AppRepository) {
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
         LocalImeMirror provides imeMirror,
+        LocalThemeRevealController provides themeReveal,
     ) {
     SiriusTheme(darkTheme = state.darkTheme) {
         if (state.maintenance) {
@@ -187,19 +206,61 @@ fun App(repository: AppRepository) {
     }
 }
 
+private data class MainNavSnapshot(
+    val route: Route?,
+    val stackDepth: Int,
+    val tab: MainTab,
+    val contentKey: String,
+)
+
+private fun appSlideTransition(forward: Boolean, durationMs: Int = AppMotionMediumMs): ContentTransform {
+    val spec = appTween<androidx.compose.ui.unit.IntOffset>(durationMs)
+    return if (forward) {
+        slideInHorizontally(animationSpec = spec) { fullWidth -> fullWidth } togetherWith
+            slideOutHorizontally(animationSpec = spec) { fullWidth -> -fullWidth }
+    } else {
+        slideInHorizontally(animationSpec = spec) { fullWidth -> -fullWidth } togetherWith
+            slideOutHorizontally(animationSpec = spec) { fullWidth -> fullWidth }
+    }
+}
+
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 private fun MainShell(state: AppState) {
     val route = state.currentRoute
+    val nav = MainNavSnapshot(
+        route = route,
+        stackDepth = state.stack.size,
+        tab = state.tab,
+        contentKey = when (route) {
+            null -> "tabs"
+            else -> "route:${state.stack.size}:${route.hashCode()}:${state.stack.joinToString("|") { it.hashCode().toString() }}"
+        },
+    )
     Box(modifier = Modifier.fillMaxSize().siriusBackground()) {
-        if (route == null) {
-            MainTabs(state)
-            BottomTabBar(
-                selected = state.tab,
-                onSelect = { state.selectTab(it) },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        } else {
-            RouteContent(state, route)
+        AnimatedContent(
+            targetState = nav,
+            transitionSpec = {
+                val forward = when {
+                    initialState.route == null && targetState.route != null -> true
+                    initialState.route != null && targetState.route == null -> false
+                    initialState.route != null && targetState.route != null && initialState.stackDepth != targetState.stackDepth ->
+                        targetState.stackDepth > initialState.stackDepth
+                    initialState.route != null && targetState.route != null && initialState.route != targetState.route -> true
+                    initialState.route == null && targetState.route == null ->
+                        targetState.tab.ordinal > initialState.tab.ordinal
+                    else -> false
+                }
+                appSlideTransition(forward)
+            },
+            contentKey = { it.contentKey },
+            label = "mainNavigation",
+        ) { snapshot ->
+            if (snapshot.route != null) {
+                RouteContent(state, snapshot.route)
+            } else {
+                MainTabsHost(state)
+            }
         }
         state.inAppBanner?.let { banner ->
             LaunchedEffect(banner.id) {
@@ -252,8 +313,31 @@ private fun MainShell(state: AppState) {
 }
 
 @Composable
-private fun MainTabs(state: AppState) {
-    when (state.tab) {
+private fun MainTabsHost(state: AppState) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        androidx.compose.animation.AnimatedContent(
+            targetState = state.tab,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val forward = targetState.ordinal > initialState.ordinal
+                appSlideTransition(forward, durationMs = AppMotionFastMs + 40)
+            },
+            contentKey = { it },
+            label = "mainTabs",
+        ) { tab ->
+            MainTabs(state, tab)
+        }
+        BottomTabBar(
+            selected = state.tab,
+            onSelect = { state.selectTab(it) },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+}
+
+@Composable
+private fun MainTabs(state: AppState, tab: MainTab) {
+    when (tab) {
         MainTab.Home -> HomeScreen(state)
         MainTab.Schedule -> ScheduleScreen(state)
         MainTab.People -> PeopleScreen(state)

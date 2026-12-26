@@ -1,6 +1,9 @@
 package ru.siriusbiotech.app.screens
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,17 +32,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.rotate
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -64,6 +76,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.formatPhoneDisplay
 import ru.siriusbiotech.app.data.formatPortfolioFileSize
@@ -73,6 +87,7 @@ import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.data.personCategory
 import ru.siriusbiotech.app.data.personInterests
 import ru.siriusbiotech.app.design.AppCard
+import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.Avatar
 import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.DetailTopBar
@@ -105,6 +120,7 @@ import ru.siriusbiotech.app.rememberFileOpener
 import ru.siriusbiotech.app.design.horizontalSwipe
 import ru.siriusbiotech.app.design.rememberPhotoPullConnection
 import ru.siriusbiotech.app.design.rememberPhotoPullState
+import ru.siriusbiotech.app.design.PhotoPullHeader
 
 @Composable
 fun PeopleScreen(state: AppState) {
@@ -647,40 +663,89 @@ private fun MeetingsSubTabs(
     }
     val counts = listOf(incomingCount, outgoingCount, scheduledCount)
     val weights = if (compact) listOf(1f, 1.05f, 1.35f) else listOf(1.12f, 1.18f, 1.7f)
+    val density = LocalDensity.current
+    val indicatorX = remember { Animatable(0f) }
+    val indicatorWidth = remember { Animatable(0f) }
+    val indicatorReady = remember { mutableStateOf(false) }
+    val tabBounds = remember { mutableStateMapOf<Int, Rect>() }
+    val selectedBounds = tabBounds[selected]
+    LaunchedEffect(selected, selectedBounds) {
+        if (selected in 0..2 && selectedBounds != null) {
+            if (!indicatorReady.value) {
+                indicatorX.snapTo(selectedBounds.left)
+                indicatorWidth.snapTo(selectedBounds.width)
+                indicatorReady.value = true
+            } else {
+                coroutineScope {
+                    launch { indicatorX.animateTo(selectedBounds.left, animationSpec = appTween(durationMillis = 260)) }
+                    launch { indicatorWidth.animateTo(selectedBounds.width, animationSpec = appTween(durationMillis = 260)) }
+                }
+            }
+        }
+    }
+    val indicatorAlpha by animateFloatAsState(
+        targetValue = if (selected in 0..2) 1f else 0f,
+        animationSpec = appTween(durationMillis = 200),
+        label = "meetingsIndicatorAlpha",
+    )
+    val historyActive = selected == 3
+    val historySize = touchHeight + 4.dp
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 4.dp),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .clip(outer)
                 .background(SiriusColors.SoftBg)
                 .border(1.5.dp, SiriusColors.Line, outer)
                 .padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            labels.forEachIndexed { index, label ->
-                val active = selected == index
-                val count = counts[index]
-                Box(
-                    modifier = Modifier
-                        .weight(weights[index])
-                        .height(touchHeight)
-                        .clickable { onSelect(index) },
-                    contentAlignment = Alignment.Center,
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        if (indicatorAlpha > 0.01f && indicatorWidth.value > 0f) {
+                            val h = tabHeight.toPx()
+                            val top = (size.height - h) / 2f
+                            val corner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                            drawRoundRect(
+                                color = SiriusColors.Surface.copy(alpha = indicatorAlpha),
+                                topLeft = Offset(indicatorX.value, top),
+                                size = Size(indicatorWidth.value, h),
+                                cornerRadius = corner,
+                            )
+                            drawRoundRect(
+                                color = SiriusColors.Line.copy(alpha = indicatorAlpha),
+                                topLeft = Offset(indicatorX.value, top),
+                                size = Size(indicatorWidth.value, h),
+                                cornerRadius = corner,
+                                style = Stroke(width = 1.5.dp.toPx()),
+                            )
+                        }
+                    },
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                labels.forEachIndexed { index, label ->
+                    val active = selected == index
+                    val count = counts[index]
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) SiriusColors.Ink else SiriusColors.Muted,
+                        animationSpec = appTween(durationMillis = 220),
+                        label = "meetingTabLabel",
+                    )
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(tabHeight)
-                            .clip(inner)
-                            .background(if (active) SiriusColors.Surface else Color.Transparent)
-                            .then(
-                                if (active) Modifier.border(1.5.dp, SiriusColors.Line, inner) else Modifier,
-                            ),
+                            .weight(weights[index])
+                            .height(touchHeight)
+                            .onGloballyPositioned { coordinates ->
+                                val rect = coordinates.boundsInParent()
+                                if (tabBounds[index] != rect) tabBounds[index] = rect
+                            }
+                            .clickable { onSelect(index) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(
@@ -692,7 +757,7 @@ private fun MeetingsSubTabs(
                                 size = if (compact) 11.sp else 10.5.sp,
                                 lineHeight = if (compact) 13.5.sp else 13.sp,
                                 weight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) SiriusColors.Ink else SiriusColors.Muted,
+                                color = labelColor,
                                 letterSpacing = (-0.12).sp,
                                 maxLines = 1,
                                 softWrap = false,
@@ -705,8 +770,16 @@ private fun MeetingsSubTabs(
                 }
             }
         }
-        val historyActive = selected == 3
-        val historySize = touchHeight + 4.dp
+        val historyBg by animateColorAsState(
+            targetValue = if (historyActive) SiriusColors.Surface else SiriusColors.SoftBg,
+            animationSpec = appTween(durationMillis = 220),
+            label = "historyTabBg",
+        )
+        val historyTint by animateColorAsState(
+            targetValue = if (historyActive) SiriusColors.Ink else SiriusColors.Muted,
+            animationSpec = appTween(durationMillis = 220),
+            label = "historyTabTint",
+        )
         Box(
             modifier = Modifier
                 .size(historySize)
@@ -717,14 +790,14 @@ private fun MeetingsSubTabs(
                 modifier = Modifier
                     .size(historySize)
                     .clip(SiriusShape)
-                    .background(if (historyActive) SiriusColors.Surface else SiriusColors.SoftBg)
+                    .background(historyBg)
                     .border(1.5.dp, SiriusColors.Line, SiriusShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = WireIcons.History,
                     contentDescription = "История встреч",
-                    tint = if (historyActive) SiriusColors.Ink else SiriusColors.Muted,
+                    tint = historyTint,
                     modifier = Modifier.size(if (compact) 18.dp else 19.dp),
                 )
             }
@@ -1126,41 +1199,63 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                     .verticalScroll(scrollState)
                     .navigationBarsPadding(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize()
-                        .semantics {
-                            customActions = listOf(
-                                CustomAccessibilityAction(
-                                    if (photoPull.expanded) "Свернуть фото" else "Развернуть фото",
-                                ) {
-                                    photoPull.toggle()
-                                    true
-                                },
-                            )
-                        },
-                ) {
-                    if (photoPull.expanded) {
-                        ExpandedPersonHeader(
-                            person = person,
-                            compact = compact,
-                            muted = muted,
-                            onBack = { state.handleBack() },
-                            onMore = { confirmBlock = true },
-                            onToggleMute = { state.toggleMutePerson(person.id) },
+                PhotoPullHeader(
+                    progress = photoPull.progress,
+                    compact = compact,
+                    imageUrl = person.avatarUrl,
+                    avatarSize = if (compact) 100.dp else 112.dp,
+                    modifier = Modifier.semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction(
+                                if (photoPull.expanded) "Свернуть фото" else "Развернуть фото",
+                            ) {
+                                photoPull.toggle()
+                                true
+                            },
                         )
-                    } else {
-                        CollapsedPersonHeader(
-                            person = person,
-                            compact = compact,
+                    },
+                    collapsedTop = {
+                        HeaderCircleButton("←", "Назад", { state.handleBack() })
+                        PersonMoreMenuButton(
+                            hero = false,
                             muted = muted,
-                            onBack = { state.handleBack() },
-                            onMore = { confirmBlock = true },
                             onToggleMute = { state.toggleMutePerson(person.id) },
+                            onBlock = { confirmBlock = true },
                         )
-                    }
-                }
+                    },
+                    expandedTop = {
+                        HeroCircleButton("←", "Назад", { state.handleBack() })
+                        PersonMoreMenuButton(
+                            hero = true,
+                            muted = muted,
+                            onToggleMute = { state.toggleMutePerson(person.id) },
+                            onBlock = { confirmBlock = true },
+                        )
+                    },
+                    collapsedText = {
+                        PersonNameLines(person, compact, light = false)
+                        Spacer(Modifier.height(6.dp))
+                        WireText(
+                            text = listOf(person.position, person.company).filter { it.isNotBlank() }.joinToString(", "),
+                            size = if (compact) 12.5.sp else 13.sp,
+                            lineHeight = if (compact) 16.sp else 17.sp,
+                            color = SiriusColors.Muted,
+                            textAlign = TextAlign.Center,
+                        )
+                    },
+                    expandedText = {
+                        PersonNameLines(person, compact, light = true, expanded = true)
+                        Spacer(Modifier.height(5.dp))
+                        WireText(
+                            text = listOf(person.position, person.company).filter { it.isNotBlank() }.joinToString(", "),
+                            size = if (compact) 12.5.sp else 13.sp,
+                            lineHeight = if (compact) 16.sp else 17.sp,
+                            color = Color.White.copy(alpha = 0.82f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
                 Spacer(Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp),
