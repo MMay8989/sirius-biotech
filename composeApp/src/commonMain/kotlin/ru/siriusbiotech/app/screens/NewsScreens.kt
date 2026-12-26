@@ -312,14 +312,14 @@ private fun SwipeDeleteNotificationCard(
                                     ) { value, _ -> offsetX = value }
                                     onDismiss()
                                 } else {
-                                    animate(offsetX, 0f, animationSpec = appTween(durationMillis = 180)) { value, _ -> offsetX = value }
+                                    animate(offsetX, 0f, animationSpec = appTween(durationMillis = 140)) { value, _ -> offsetX = value }
                                 }
                             }
                         },
                         onDragCancel = {
                             if (!deleting) {
                                 scope.launch {
-                                    animate(offsetX, 0f, animationSpec = appTween(durationMillis = 180)) { value, _ -> offsetX = value }
+                                    animate(offsetX, 0f, animationSpec = appTween(durationMillis = 140)) { value, _ -> offsetX = value }
                                 }
                             }
                         },

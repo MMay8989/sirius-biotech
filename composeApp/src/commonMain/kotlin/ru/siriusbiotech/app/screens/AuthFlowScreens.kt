@@ -1,6 +1,13 @@
 package ru.siriusbiotech.app.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.OtpVerifyStatus
 import ru.siriusbiotech.app.data.formatPhoneStorage
 import ru.siriusbiotech.app.data.parsePhoneParts
 import ru.siriusbiotech.app.rememberPhotoPicker
@@ -63,6 +71,7 @@ import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.PhoneNumberFields
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
 import ru.siriusbiotech.app.design.WireBottomSheet
@@ -82,6 +91,13 @@ fun OtpScreen(state: AppState) {
     var resendTick by remember { mutableStateOf(0) }
     var otpFocused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val otpStatus = state.otpVerifyStatus
+    val busy = state.loginBusy || otpStatus == OtpVerifyStatus.Verifying
+    val inputEnabled = !busy && otpStatus != OtpVerifyStatus.Success
+    val successColor = Color(0xFF39D98A)
+    val errorColor = Color(0xFFFF6B6B)
+    val highlightColor = if (otpStatus == OtpVerifyStatus.Success) successColor else errorColor
+    val cellHighlights = remember { List(6) { mutableStateOf(false) } }
     val imeMirrorModifier = rememberImeMirrorModifier(
         value = code,
         isPassword = false,
@@ -91,6 +107,30 @@ fun OtpScreen(state: AppState) {
         onDark = true,
         singleLine = true,
     )
+
+    LaunchedEffect(otpStatus, state.otpFailureNonce) {
+        when (otpStatus) {
+            OtpVerifyStatus.Success -> {
+                cellHighlights.forEach { it.value = false }
+                delay(24)
+                for (index in 0 until 6) {
+                    cellHighlights[index].value = true
+                    delay(32)
+                }
+                delay(130)
+                state.completeOtpSuccess()
+            }
+            OtpVerifyStatus.Error -> {
+                cellHighlights.forEach { it.value = false }
+                delay(16)
+                for (index in 0 until 6) {
+                    cellHighlights[index].value = true
+                    delay(32)
+                }
+            }
+            else -> cellHighlights.forEach { it.value = false }
+        }
+    }
 
     LaunchedEffect(resendTick) {
         secondsLeft = 60
@@ -139,8 +179,8 @@ fun OtpScreen(state: AppState) {
                 BasicTextField(
                     value = code,
                     onValueChange = { value ->
+                        state.clearOtpVerification()
                         code = value.filter { it.isDigit() }.take(6)
-                        state.forgetLoginError()
                     },
                     modifier = Modifier
                         .size(1.dp)
@@ -148,7 +188,7 @@ fun OtpScreen(state: AppState) {
                         .focusRequester(focusRequester)
                         .onFocusChanged { otpFocused = it.isFocused }
                         .then(imeMirrorModifier),
-                    enabled = !state.loginBusy,
+                    enabled = inputEnabled,
                     singleLine = true,
                     textStyle = TextStyle(fontFamily = AppFontFamily, fontSize = 1.sp, color = Color.Transparent),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -160,36 +200,60 @@ fun OtpScreen(state: AppState) {
                 ) {
                     repeat(6) { index ->
                         val digit = code.getOrNull(index)?.toString().orEmpty()
-                        val focused = index == code.length.coerceAtMost(5)
+                        val focused = inputEnabled && index == code.length.coerceAtMost(5)
                         val shape = SiriusShape
+                        val highlighted = cellHighlights[index].value
+                        val borderColor by animateColorAsState(
+                            targetValue = when {
+                                highlighted -> highlightColor
+                                focused -> Color.White
+                                digit.isNotEmpty() -> Color.White.copy(alpha = 0.55f)
+                                else -> Color.White.copy(alpha = 0.45f)
+                            },
+                            animationSpec = appTween(durationMillis = 120),
+                            label = "otpCellBorder",
+                        )
+                        val borderWidth by animateDpAsState(
+                            targetValue = if (highlighted || focused) 2.dp else 1.5.dp,
+                            animationSpec = appTween(durationMillis = 120),
+                            label = "otpCellBorderWidth",
+                        )
+                        val cellFill by animateColorAsState(
+                            targetValue = if (digit.isNotEmpty()) Color.White.copy(alpha = 0.97f) else Color.White.copy(alpha = 0.14f),
+                            animationSpec = appTween(durationMillis = 150),
+                            label = "otpCellFill",
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(54.dp)
                                 .clip(shape)
-                                .background(Color.White.copy(alpha = if (digit.isEmpty()) 0.14f else 0.97f))
-                                .border(
-                                    if (focused) 2.dp else 1.5.dp,
-                                    when {
-                                        focused && digit.isEmpty() -> Color.White
-                                        focused -> Color.White
-                                        digit.isNotEmpty() -> Color.White.copy(alpha = 0.55f)
-                                        else -> Color.White.copy(alpha = 0.45f)
-                                    },
-                                    shape,
-                                )
-                                .clickable(enabled = !state.loginBusy) { runCatching { focusRequester.requestFocus() } },
+                                .background(cellFill)
+                                .border(borderWidth, borderColor, shape)
+                                .clickable(enabled = inputEnabled) {
+                                    runCatching { focusRequester.requestFocus() }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (digit.isNotEmpty()) {
-                                WireText(
-                                    digit,
-                                    size = 19.sp,
-                                    lineHeight = 22.sp,
-                                    weight = FontWeight.Bold,
-                                    color = SiriusColors.Ink,
-                                    textAlign = TextAlign.Center,
-                                )
+                            AnimatedContent(
+                                targetState = digit,
+                                transitionSpec = {
+                                    (fadeIn(appTween(durationMillis = 140)) +
+                                        scaleIn(appTween(durationMillis = 140), initialScale = 0.72f)) togetherWith
+                                        fadeOut(appTween(durationMillis = 90))
+                                },
+                                label = "otpDigit",
+                            ) { currentDigit ->
+                                if (currentDigit.isNotEmpty()) {
+                                    WireText(
+                                        currentDigit,
+                                        size = 19.sp,
+                                        lineHeight = 22.sp,
+                                        weight = FontWeight.Bold,
+                                        color = Color(0xFF1F2A2C),
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
                         }
                     }
@@ -212,7 +276,7 @@ fun OtpScreen(state: AppState) {
                     Box(
                         modifier = Modifier
                             .clip(SiriusShape)
-                            .clickable(enabled = !state.loginBusy) {
+                            .clickable(enabled = inputEnabled) {
                                 resendTick += 1
                                 state.resendOtpCode()
                             }
@@ -244,8 +308,8 @@ fun OtpScreen(state: AppState) {
             SiriusButton(
                 text = "Подтвердить",
                 onClick = { state.verifyOtp(code) },
-                enabled = code.length == 6 && !state.loginBusy,
-                loading = state.loginBusy,
+                enabled = code.length == 6 && !busy && otpStatus != OtpVerifyStatus.Success,
+                loading = busy,
                 height = 52.dp,
                 onDark = true,
             )
@@ -535,6 +599,7 @@ fun OnboardingScreen(state: AppState) {
                 colors = onboardingGradientColors(step + 1),
                 meshAlpha = 0.075f,
                 meshVariant = step + 1,
+                animateBackground = true,
             ),
     ) {
         OnboardingTopBar(

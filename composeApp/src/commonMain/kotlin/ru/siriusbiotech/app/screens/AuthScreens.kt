@@ -232,13 +232,13 @@ private fun WelcomeFeature(text: String, compact: Boolean) {
 fun SplashScreen(progress: Float = 0f) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = appTween(durationMillis = 240),
+        animationSpec = appTween(durationMillis = 180),
         label = "splashProgress",
     )
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .brandGradientMesh(),
+            .brandGradientMesh(animateBackground = true),
     ) {
         val compact = maxWidth < 340.dp
         val titleGap = maxHeight * 0.15f

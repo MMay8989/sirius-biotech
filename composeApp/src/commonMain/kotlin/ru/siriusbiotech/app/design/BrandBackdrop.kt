@@ -1,6 +1,14 @@
 package ru.siriusbiotech.app.design
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -25,20 +33,50 @@ import kotlin.math.sin
  * amplitude and wave phases, used to give onboarding steps distinct patterns.
  * The default alpha is intentionally low so foreground text stays readable.
  */
+@Composable
 fun Modifier.brandGradientMesh(
     colors: List<Color> = SiriusColors.HeroGradientColors,
     meshAlpha: Float = 0.08f,
     meshVariant: Int = 0,
+    animateBackground: Boolean = false,
 ): Modifier {
     val brush = if (colors == SiriusColors.HeroGradientColors) {
         SiriusColors.HeroGradient
     } else {
         Brush.linearGradient(colors)
     }
+    if (!animateBackground) {
+        return this
+            .clipToBounds()
+            .background(brush)
+            .drawBehind { drawBrandMesh(meshAlpha, meshVariant) }
+    }
+    val transition = rememberInfiniteTransition(label = "backdropDrift")
+    val phase = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 8500, easing = AppEaseInOut),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "backdropPhase",
+    )
+    val density = LocalDensity.current
+    val driftX = with(density) { 10.dp.toPx() }
+    val driftY = with(density) { 14.dp.toPx() }
     return this
         .clipToBounds()
-        .background(brush)
-        .drawBehind { drawBrandMesh(meshAlpha, meshVariant) }
+        .drawBehind {
+            val t = phase.value
+            val dx = (t * 2f - 1f) * driftX
+            val dy = (t * 2f - 1f) * driftY
+            scale(scaleX = 1.06f, scaleY = 1.06f, pivot = Offset(size.width / 2f, size.height / 2f)) {
+                translate(left = dx, top = dy) {
+                    drawRect(brush = brush, size = size)
+                    drawBrandMesh(meshAlpha, meshVariant)
+                }
+            }
+        }
 }
 
 /** Distinct brand gradient palettes for onboarding/authentication steps. */

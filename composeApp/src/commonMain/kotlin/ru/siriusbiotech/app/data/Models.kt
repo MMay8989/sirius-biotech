@@ -536,6 +536,7 @@ data class BootstrapData(
     val posts: List<PostItem>,
     val people: List<Person>,
     val partners: List<PartnerBoothItem> = emptyList(),
+    val portfolioEnabled: Boolean = false,
 )
 
 class ApiException(message: String, val code: Int = 0) : Exception(message)

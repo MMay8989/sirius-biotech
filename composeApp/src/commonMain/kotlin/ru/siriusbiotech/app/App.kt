@@ -7,6 +7,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,12 +29,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.math.max
 import ru.siriusbiotech.app.data.AppRepository
 import ru.siriusbiotech.app.data.AppStage
 import ru.siriusbiotech.app.data.AppState
@@ -224,44 +239,140 @@ private fun appSlideTransition(forward: Boolean, durationMs: Int = AppMotionMedi
     }
 }
 
+private sealed interface MainNavDestination {
+    data object Tabs : MainNavDestination
+    data class RouteDestination(val route: Route, val key: String) : MainNavDestination
+}
+
+private data class TapOrigin(val position: Offset, val at: TimeMark)
+
+private class NavRevealState(initial: MainNavDestination) {
+    var current: MainNavDestination = initial
+    var outgoing by mutableStateOf<MainNavDestination?>(null)
+    var progress by mutableStateOf(1f)
+    var generation: Int = 0
+    var origin: Offset = Offset.Unspecified
+}
+
+@Composable
+private fun NavDestinationContent(state: AppState, destination: MainNavDestination) {
+    when (destination) {
+        MainNavDestination.Tabs -> MainTabsHost(state)
+        is MainNavDestination.RouteDestination -> RouteContent(state, destination.route)
+    }
+}
+
 @OptIn(ExperimentalAnimationApi::class)
+@Composable
+private fun RevealNavHost(
+    state: AppState,
+    destination: MainNavDestination,
+    originProvider: () -> Offset,
+) {
+    val reveal = remember { NavRevealState(destination) }
+    if (reveal.current != destination) {
+        reveal.origin = originProvider()
+        reveal.outgoing = reveal.current
+        reveal.current = destination
+        reveal.progress = 0f
+        reveal.generation += 1
+    }
+    val generation = reveal.generation
+    LaunchedEffect(generation) {
+        if (reveal.outgoing != null) {
+            val animation = Animatable(reveal.progress.coerceIn(0f, 1f))
+            animation.animateTo(
+                targetValue = 1f,
+                animationSpec = appTween(durationMillis = AppMotionMediumMs),
+            ) {
+                if (reveal.generation == generation) reveal.progress = value
+            }
+            if (reveal.generation == generation) {
+                reveal.progress = 1f
+                reveal.outgoing = null
+            }
+        }
+    }
+    val outgoing = reveal.outgoing
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (outgoing != null) {
+            Box(modifier = Modifier.fillMaxSize().blur(4.dp)) {
+                NavDestinationContent(state, outgoing)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .blur(if (outgoing != null) 1.5.dp else 0.dp)
+                .drawWithContent {
+                    if (reveal.outgoing != null && reveal.progress < 0.999f) {
+                        val progress = reveal.progress.coerceIn(0f, 1f)
+                        val point = if (reveal.origin.isSpecified) reveal.origin else Offset(size.width / 2f, size.height / 2f)
+                        val maxRadius = kotlin.math.hypot(
+                            max(point.x, size.width - point.x).toDouble(),
+                            max(point.y, size.height - point.y).toDouble(),
+                        ).toFloat()
+                        val radius = maxRadius * progress
+                        val path = Path().apply {
+                            addOval(
+                                Rect(
+                                    left = point.x - radius,
+                                    top = point.y - radius,
+                                    right = point.x + radius,
+                                    bottom = point.y + radius,
+                                ),
+                            )
+                        }
+                        clipPath(path) { this@drawWithContent.drawContent() }
+                    } else {
+                        drawContent()
+                    }
+                },
+        ) {
+            NavDestinationContent(state, destination)
+        }
+    }
+}
+
 @Composable
 private fun MainShell(state: AppState) {
     val route = state.currentRoute
-    val nav = MainNavSnapshot(
-        route = route,
-        stackDepth = state.stack.size,
-        tab = state.tab,
-        contentKey = when (route) {
-            null -> "tabs"
-            else -> "route:${state.stack.size}:${route.hashCode()}:${state.stack.joinToString("|") { it.hashCode().toString() }}"
-        },
-    )
-    Box(modifier = Modifier.fillMaxSize().siriusBackground()) {
-        AnimatedContent(
-            targetState = nav,
-            transitionSpec = {
-                val forward = when {
-                    initialState.route == null && targetState.route != null -> true
-                    initialState.route != null && targetState.route == null -> false
-                    initialState.route != null && targetState.route != null && initialState.stackDepth != targetState.stackDepth ->
-                        targetState.stackDepth > initialState.stackDepth
-                    initialState.route != null && targetState.route != null && initialState.route != targetState.route -> true
-                    initialState.route == null && targetState.route == null ->
-                        targetState.tab.ordinal > initialState.tab.ordinal
-                    else -> false
-                }
-                appSlideTransition(forward)
-            },
-            contentKey = { it.contentKey },
-            label = "mainNavigation",
-        ) { snapshot ->
-            if (snapshot.route != null) {
-                RouteContent(state, snapshot.route)
-            } else {
-                MainTabsHost(state)
-            }
+    val destination = if (route == null) {
+        MainNavDestination.Tabs
+    } else {
+        MainNavDestination.RouteDestination(
+            route = route,
+            key = "${state.stack.size}:${state.stack.joinToString("|") { it.hashCode().toString() }}",
+        )
+    }
+    var lastTap by remember { mutableStateOf<TapOrigin?>(null) }
+    val originProvider: () -> Offset = {
+        val tap = lastTap
+        if (tap != null && tap.at.elapsedNow().inWholeMilliseconds < 1400L) {
+            tap.position
+        } else {
+            Offset.Unspecified
         }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .siriusBackground()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press) {
+                            val change = event.changes.firstOrNull()
+                            if (change != null && !change.isConsumed) {
+                                lastTap = TapOrigin(change.position, TimeSource.Monotonic.markNow())
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
+        RevealNavHost(state, destination, originProvider)
         state.inAppBanner?.let { banner ->
             LaunchedEffect(banner.id) {
                 delay(4500)
@@ -314,13 +425,23 @@ private fun MainShell(state: AppState) {
 
 @Composable
 private fun MainTabsHost(state: AppState) {
+    var settledTab by remember { mutableStateOf(state.tab) }
+    val switching = settledTab != state.tab
+    LaunchedEffect(state.tab) {
+        if (settledTab != state.tab) {
+            delay(190L)
+            settledTab = state.tab
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         androidx.compose.animation.AnimatedContent(
             targetState = state.tab,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .blur(if (switching) 2.5.dp else 0.dp),
             transitionSpec = {
                 val forward = targetState.ordinal > initialState.ordinal
-                appSlideTransition(forward, durationMs = AppMotionFastMs + 40)
+                appSlideTransition(forward, durationMs = 180)
             },
             contentKey = { it },
             label = "mainTabs",

@@ -2,6 +2,13 @@ package ru.siriusbiotech.app.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,15 +46,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import ru.siriusbiotech.app.design.AppEaseInOut
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.siriusbiotech.app.currentMoscowDate
@@ -187,8 +200,7 @@ fun ScheduleScreen(state: AppState) {
                         title = "Персональное расписание доступно после входа",
                         text = "Войдите в аккаунт, чтобы выбрать интересы, избранные сессии и встречи.",
                     )
-                    state.scheduleTab == 0 -> PersonalSchedule(state, selectedDate, compact)
-                    else -> ProgramSchedule(state, selectedDate, compact)
+                    else -> ScheduleBody(state, selectedDate, compact)
                 }
                 MainTabBottomSpacer(extra = 28.dp)
             }
@@ -210,9 +222,9 @@ private fun DaySelector(
     val shape = SiriusShape
     val height = if (compact) 48.dp else 52.dp
     val selectedIndex = visibleDates.indexOf(selectedDate).coerceAtLeast(0)
-    val animatedIndex by animateFloatAsState(
+    val animatedIndex = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = appTween(durationMillis = 260),
+        animationSpec = appTween(durationMillis = 170),
         label = "dayIndicator",
     )
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(height)) {
@@ -232,11 +244,12 @@ private fun DaySelector(
                 )
             }
         }
+        val cellStepPx = with(LocalDensity.current) { (cellWidth + gap).toPx() }
         Box(
             modifier = Modifier
-                .offset(x = (cellWidth + gap) * animatedIndex)
                 .width(cellWidth)
                 .fillMaxHeight()
+                .graphicsLayer { translationX = animatedIndex.value * cellStepPx }
                 .clip(shape)
                 .background(SiriusColors.Dark)
                 .border(1.5.dp, SiriusColors.Dark, shape),
@@ -249,12 +262,12 @@ private fun DaySelector(
                 val selected = index == selectedIndex
                 val weekdayColor by animateColorAsState(
                     targetValue = if (selected) Color.White.copy(alpha = 0.68f) else SiriusColors.Muted,
-                    animationSpec = appTween(durationMillis = 220),
+                    animationSpec = appTween(durationMillis = 150),
                     label = "dayWeekdayColor",
                 )
                 val dayColor by animateColorAsState(
                     targetValue = if (selected) Color.White else SiriusColors.Ink,
-                    animationSpec = appTween(durationMillis = 220),
+                    animationSpec = appTween(durationMillis = 150),
                     label = "dayNumberColor",
                 )
                 Column(
@@ -281,6 +294,429 @@ private fun DaySelector(
                         color = dayColor,
                     )
                 }
+            }
+        }
+    }
+}
+
+private data class ScheduleRowModel(
+    val entry: ScheduleEntry,
+    val hasSwitch: Boolean = false,
+    val choiceGroupKey: String? = null,
+    val ratingSession: SessionItem? = null,
+)
+
+private sealed interface CascadeCell<out T> {
+    data class Item<T>(val value: T) : CascadeCell<T>
+    data object Empty : CascadeCell<Nothing>
+}
+
+private data class CascadeSlotTarget<T>(
+    val contentKey: Any,
+    val index: Int,
+    val cell: CascadeCell<T>?,
+)
+
+@OptIn(androidx.compose.animation.ExperimentalAnimationApi::class)
+@Composable
+private fun <T> ScheduleCascadeList(
+    items: List<T>,
+    contentKey: Any,
+    spacing: Dp,
+    emptyTitle: String,
+    content: @Composable (T) -> Unit,
+) {
+    val density = LocalDensity.current
+    val liftPx = with(density) { 9.dp.roundToPx() }
+    val exitMs = 130
+    val enterMs = 140
+    val staggerMs = 20
+    val capacity = maxOf(16, items.size)
+    val targetCells: List<CascadeCell<T>?> = if (items.isEmpty()) {
+        listOf(CascadeCell.Empty)
+    } else {
+        items.map { CascadeCell.Item(it) }
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        for (index in 0 until capacity) {
+            key(index) {
+                val target = CascadeSlotTarget(
+                    contentKey = contentKey,
+                    index = index,
+                    cell = targetCells.getOrNull(index),
+                )
+                AnimatedContent(
+                    targetState = target,
+                    contentKey = { it.contentKey },
+                    transitionSpec = {
+                        val exitDelay = index * staggerMs
+                        val hasOld = initialState.cell != null
+                        val enterDelay = exitDelay + if (hasOld) exitMs else 0
+                        val enterSpec = tween<IntOffset>(
+                            durationMillis = enterMs,
+                            delayMillis = enterDelay,
+                            easing = AppEaseInOut,
+                        )
+                        val exitSpec = tween<IntOffset>(
+                            durationMillis = exitMs,
+                            delayMillis = exitDelay,
+                            easing = AppEaseInOut,
+                        )
+                        (
+                            fadeIn(tween(enterMs, enterDelay, AppEaseInOut)) +
+                                slideInVertically(enterSpec) { liftPx }
+                            ) togetherWith (
+                            fadeOut(tween(exitMs, exitDelay, AppEaseInOut)) +
+                                slideOutVertically(exitSpec) { -liftPx }
+                            )
+                    },
+                    label = "scheduleCascadeSlot$index",
+                ) { slot ->
+                    when (val cell = slot.cell) {
+                        is CascadeCell.Item -> Box(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = spacing),
+                        ) {
+                            content(cell.value)
+                        }
+                        CascadeCell.Empty -> Box(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = spacing),
+                        ) {
+                            EmptyState(title = emptyTitle)
+                        }
+                        null -> Unit
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleBody(state: AppState, date: String, compact: Boolean) {
+    val isProgram = state.scheduleTab != 0
+    val me = state.profile?.id.orEmpty()
+    val personalGroups = if (!isProgram) {
+        remember(state.sessions, state.favorites, state.meetings, state.people, date, me) {
+            buildPersonalScheduleGroups(state, date, me)
+        }
+    } else {
+        emptyList()
+    }
+    val personalDisplayed = if (!isProgram) {
+        personalGroups.map { group ->
+            val selectedKey = state.scheduleChoices[group.key]
+            group to (group.options.firstOrNull { it.key == selectedKey } ?: group.options.first())
+        }
+    } else {
+        emptyList()
+    }
+    var nowMs by remember { mutableStateOf(currentMoscowMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000)
+            nowMs = currentMoscowMillis()
+        }
+    }
+    var choiceGroupKey by remember { mutableStateOf<String?>(null) }
+    var filtersOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.scheduleTab) {
+        choiceGroupKey = null
+        filtersOpen = false
+    }
+
+    val query = state.scheduleProgramQuery
+    val filterCategory = state.scheduleProgramCategory
+    val filterRoom = state.scheduleProgramRoom
+    val favoritesOnly = state.scheduleProgramFavoritesOnly
+    val favoriteIds = state.favoriteSessionIds
+    val categories = remember(state.sessions) {
+        state.sessions.map { it.category }.filter { it.isNotBlank() }.distinct()
+    }
+    val rooms = remember(state.sessions) {
+        state.sessions
+            .map { MapVenueData.zoneForRoom(it.room, it.kind, it.category) }
+            .distinctBy { it.id }
+            .sortedWith(compareBy<MapZone>({ it.number ?: 999 }, { it.name }))
+            .map { it.name }
+    }
+    val programSessions = if (isProgram) {
+        remember(
+            state.sessions,
+            date,
+            state.scheduleProgramQuery,
+            state.scheduleProgramCategory,
+            state.scheduleProgramRoom,
+            favoritesOnly,
+            favoriteIds,
+        ) {
+            val q = query.trim()
+            state.sessions
+                .filter { it.date == date }
+                .filter { filterCategory == null || it.category == filterCategory }
+                .filter { filterRoom == null || MapVenueData.zoneForRoom(it.room, it.kind, it.category).name == filterRoom }
+                .filter { !favoritesOnly || it.id in favoriteIds }
+                .filter {
+                    q.isBlank() || listOf(it.title, it.room, it.speakerLine, it.category, it.description)
+                        .any { value -> value.contains(q, ignoreCase = true) }
+                }
+                .sortedWith(compareBy<SessionItem> { it.startTime }.thenBy { it.title })
+        }
+    } else {
+        emptyList()
+    }
+
+    if (isProgram) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchField(
+                value = query,
+                onValueChange = { state.scheduleProgramQuery = it },
+                placeholder = if (compact) "Тема или спикер" else "Тема, зал или спикер",
+                modifier = Modifier.weight(1f),
+                minHeight = 44.dp,
+            )
+            val activeFilters = (if (filterCategory != null) 1 else 0) +
+                (if (filterRoom != null) 1 else 0) +
+                (if (favoritesOnly) 1 else 0)
+            PillButton(
+                text = if (activeFilters > 0) "Фильтр ($activeFilters)" else "Фильтр",
+                onClick = { filtersOpen = true },
+                modifier = Modifier.width(
+                    if (compact) (if (activeFilters > 0) 92.dp else 76.dp)
+                    else (if (activeFilters > 0) 100.dp else 82.dp),
+                ),
+                height = 44.dp,
+                horizontalPadding = 10.dp,
+                fontSize = 12.sp,
+            )
+        }
+        Spacer(Modifier.height(if (compact) 11.dp else 13.dp))
+    }
+
+    val rows: List<ScheduleRowModel> = if (isProgram) {
+        programSessions.map { session ->
+            ScheduleRowModel(
+                entry = ScheduleEntry(
+                    key = session.id,
+                    start = session.startTime,
+                    end = session.endTime,
+                    title = session.title,
+                    tag = session.primaryDirection,
+                    meta = listOf(
+                        session.room.takeIf { it.isNotBlank() },
+                        session.speakerLine.takeIf { it.isNotBlank() },
+                    ).filterNotNull().joinToString(", "),
+                    isMeeting = false,
+                    meetingStatus = null,
+                    personName = null,
+                    sessionId = session.id,
+                    meetingId = null,
+                ),
+            )
+        }
+    } else {
+        personalDisplayed.map { (group, entry) ->
+            val session = entry.sessionId?.let { id -> state.sessions.firstOrNull { it.id == id } }
+            val ended = !entry.isMeeting && session != null &&
+                (parseMoscowDateTimeMillis(session.date, session.endTime)?.let { it <= nowMs } == true)
+            ScheduleRowModel(
+                entry = entry,
+                hasSwitch = group.options.size > 1,
+                choiceGroupKey = group.key,
+                ratingSession = if (ended) session else null,
+            )
+        }
+    }
+    val emptyTitle = if (isProgram) {
+        val hasDaySessions = state.sessions.any { it.date == date }
+        if (hasDaySessions) "Ничего не найдено" else "На этот день событий нет"
+    } else {
+        "На этот день событий нет"
+    }
+    val scheduleKey = "tab=${state.scheduleTab}:date=$date"
+
+    ScheduleCascadeList(
+        items = rows,
+        contentKey = scheduleKey,
+        spacing = if (compact) 12.dp else 14.dp,
+        emptyTitle = emptyTitle,
+    ) { row ->
+        ScheduleTimelineRow(
+            state = state,
+            entry = row.entry,
+            compact = compact,
+            hasSwitch = row.hasSwitch,
+            ratingSession = row.ratingSession,
+            onClick = {
+                if (row.entry.isMeeting) row.entry.meetingId?.let(state::openMeeting)
+                else row.entry.sessionId?.let(state::openSession)
+            },
+            onSwitch = { row.choiceGroupKey?.let { choiceGroupKey = it } },
+        )
+    }
+
+    val choiceGroup = choiceGroupKey?.let { keyValue ->
+        personalGroups.firstOrNull { it.key == keyValue }
+    }
+    choiceGroup?.let { group ->
+        val selectedKey = state.scheduleChoices[group.key] ?: group.options.first().key
+        WireBottomSheet(onDismiss = { choiceGroupKey = null }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    WireText(
+                        text = "Мероприятие на ${group.options.first().start}",
+                        size = 19.sp,
+                        lineHeight = 23.sp,
+                        weight = FontWeight.Bold,
+                        color = SiriusColors.Ink,
+                    )
+                    WireText(
+                        text = "Выберите одно событие на это время",
+                        size = 12.5.sp,
+                        lineHeight = 16.sp,
+                        color = SiriusColors.Muted,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                CloseButton(onClick = { choiceGroupKey = null })
+            }
+            Spacer(Modifier.height(14.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                group.options.forEach { option ->
+                    val selected = option.key == selectedKey
+                    val shape = SiriusShape
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(if (selected) SiriusColors.TealTint else SiriusColors.Surface)
+                            .border(1.5.dp, if (selected) SiriusColors.TealDark else SiriusColors.Line, shape)
+                            .clickable {
+                                state.scheduleChoices[group.key] = option.key
+                                choiceGroupKey = null
+                                state.showEventSelected(option.isMeeting)
+                            }
+                            .padding(13.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(SiriusShape)
+                                .background(if (selected) SiriusColors.TealDark else SiriusColors.Surface)
+                                .border(1.5.dp, if (selected) SiriusColors.TealDark else SiriusColors.LineStrong, SiriusShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = WireIcons.Check,
+                                    contentDescription = "Выбрано",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            WireText(
+                                text = option.title,
+                                size = 14.5.sp,
+                                lineHeight = 18.5.sp,
+                                weight = FontWeight.Bold,
+                                color = SiriusColors.Ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (option.meta.isNotBlank()) {
+                                WireText(
+                                    text = option.meta,
+                                    size = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = SiriusColors.Muted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (filtersOpen) {
+        WireBottomSheet(onDismiss = { filtersOpen = false }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WireText(
+                    text = "Фильтры программы",
+                    size = 19.sp,
+                    lineHeight = 23.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.Ink,
+                    modifier = Modifier.weight(1f),
+                )
+                CloseButton(onClick = { filtersOpen = false })
+            }
+            Spacer(Modifier.height(18.dp))
+            WireText("Тип", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+            Spacer(Modifier.height(8.dp))
+            FilterChips(
+                options = listOf<String?>(null) + categories,
+                selected = filterCategory,
+                allLabel = "Все",
+                onSelect = { state.scheduleProgramCategory = it },
+            )
+            Spacer(Modifier.height(14.dp))
+            WireText("Зал", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+            Spacer(Modifier.height(8.dp))
+            FilterChips(
+                options = listOf<String?>(null) + rooms,
+                selected = filterRoom,
+                allLabel = "Все",
+                onSelect = { state.scheduleProgramRoom = it },
+            )
+            Spacer(Modifier.height(14.dp))
+            WireText("Избранное", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+            Spacer(Modifier.height(8.dp))
+            FilterChips(
+                options = listOf<String?>(null, "В избранном"),
+                selected = if (favoritesOnly) "В избранном" else null,
+                allLabel = "Все",
+                onSelect = { state.scheduleProgramFavoritesOnly = it != null },
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SiriusButton(
+                    text = "Сбросить",
+                    onClick = {
+                        state.scheduleProgramCategory = null
+                        state.scheduleProgramRoom = null
+                        state.scheduleProgramFavoritesOnly = false
+                    },
+                    kind = SiriusButtonKind.Secondary,
+                    modifier = Modifier.weight(1f),
+                    height = 50.dp,
+                )
+                SiriusButton(
+                    text = "Применить",
+                    onClick = { filtersOpen = false },
+                    modifier = Modifier.weight(1f),
+                    height = 50.dp,
+                )
             }
         }
     }

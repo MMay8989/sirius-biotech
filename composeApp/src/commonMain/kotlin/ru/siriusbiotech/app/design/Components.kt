@@ -71,6 +71,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -313,12 +314,12 @@ fun SiriusTextField(
                 fontFamily = AppFontFamily,
                 fontSize = 14.sp,
                 lineHeight = 18.sp,
-                color = SiriusColors.Ink,
+                color = if (onDark) Color(0xFF1F2A2C) else SiriusColors.Ink,
             ),
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
             interactionSource = interactionSource,
-            cursorBrush = SolidColor(if (onDark) SiriusColors.TealDark else SiriusColors.Teal),
+            cursorBrush = SolidColor(if (onDark) Color(0xFF0E7C82) else SiriusColors.Teal),
             decorationBox = { inner ->
                 val fieldBackground = if (onDark) {
                     if (enabled) Color.White.copy(alpha = 0.97f) else Color.White.copy(alpha = 0.6f)
@@ -356,7 +357,7 @@ fun SiriusTextField(
                                 text = placeholder,
                                 size = 14.sp,
                                 lineHeight = 18.sp,
-                                color = SiriusColors.Placeholder,
+                                color = if (onDark) Color(0xFF8C9A9C) else SiriusColors.Placeholder,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -376,7 +377,7 @@ fun SiriusTextField(
                             Icon(
                                 imageVector = if (passwordVisible) WireIcons.EyeOff else WireIcons.Eye,
                                 contentDescription = if (passwordVisible) "Скрыть пароль" else "Показать пароль",
-                                tint = SiriusColors.Muted,
+                                tint = if (onDark) Color(0xFF5E6E70) else SiriusColors.Muted,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -1168,9 +1169,9 @@ fun BottomTabBar(
         val tabCount = MainTab.entries.size.coerceAtLeast(1)
         val rowInnerWidth = (maxWidth - TabBarSideMargin * 2 - 12.dp).coerceAtLeast(0.dp)
         val cellWidth = rowInnerWidth / tabCount
-        val animatedIndex by animateFloatAsState(
+        val animatedIndex = animateFloatAsState(
             targetValue = selected.ordinal.toFloat(),
-            animationSpec = appTween(durationMillis = 260),
+            animationSpec = appTween(durationMillis = 170),
             label = "tabBarIndicator",
         )
         var iconTop by remember { mutableStateOf<Dp?>(null) }
@@ -1211,14 +1212,16 @@ fun BottomTabBar(
                     .background(SiriusColors.Surface.copy(alpha = 0.90f))
                     .border(1.5.dp, SiriusColors.Line.copy(alpha = 0.85f), barShape),
             ) {
+                val cellWidthPx = with(density) { cellWidth.toPx() }
                 Box(
                     modifier = Modifier
                         .offset(
-                            x = 6.dp + cellWidth * animatedIndex + (cellWidth - capsuleWidth) / 2,
+                            x = 6.dp + (cellWidth - capsuleWidth) / 2,
                             y = indicatorTop,
                         )
                         .width(capsuleWidth)
                         .height(capsuleHeight)
+                        .graphicsLayer { translationX = animatedIndex.value * cellWidthPx }
                         .clip(barShape)
                         .background(SiriusColors.AccentSoft),
                 )
@@ -1230,7 +1233,7 @@ fun BottomTabBar(
                         val active = tab == selected
                         val color by animateColorAsState(
                             targetValue = if (active) SiriusColors.Ink else SiriusColors.Muted,
-                            animationSpec = appTween(durationMillis = 220),
+                            animationSpec = appTween(durationMillis = 150),
                             label = "tabItemColor",
                         )
                         Column(
@@ -1292,9 +1295,9 @@ fun SegmentedTabs(
     val count = options.size.coerceAtLeast(1)
     val pad = 4.dp
     val gap = 4.dp
-    val animatedIndex by animateFloatAsState(
+    val animatedIndex = animateFloatAsState(
         targetValue = selectedIndex.coerceIn(0, count - 1).toFloat(),
-        animationSpec = appTween(durationMillis = 260),
+        animationSpec = appTween(durationMillis = 170),
         label = "segmentedTabIndicator",
     )
     BoxWithConstraints(modifier = modifier.fillMaxWidth().clip(outer)) {
@@ -1346,11 +1349,12 @@ fun SegmentedTabs(
                 ),
         )
         Box(modifier = Modifier.matchParentSize().padding(pad)) {
+            val segmentStepPx = with(LocalDensity.current) { (segmentWidth + gap).toPx() }
             Box(
                 modifier = Modifier
-                    .offset(x = (segmentWidth + gap) * animatedIndex)
                     .width(segmentWidth)
                     .fillMaxHeight()
+                    .graphicsLayer { translationX = animatedIndex.value * segmentStepPx }
                     .clip(inner)
                     .background(if (onDark) Color.White else SiriusColors.Surface)
                     .border(
@@ -1373,7 +1377,7 @@ fun SegmentedTabs(
                         selected -> SiriusColors.Ink
                         else -> SiriusColors.Muted
                     },
-                    animationSpec = appTween(durationMillis = 220),
+                    animationSpec = appTween(durationMillis = 150),
                     label = "segmentLabelColor",
                 )
                 Box(
@@ -1595,7 +1599,7 @@ fun ThemeSlider(
 ) {
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 29.dp else 3.dp,
-        animationSpec = appTween(durationMillis = 220),
+        animationSpec = appTween(durationMillis = 160),
         label = "themeThumb",
     )
     val shape = RoundedCornerShape(percent = 50)
@@ -1801,17 +1805,17 @@ fun WireChip(
     val shape = SiriusShape
     val background by animateColorAsState(
         targetValue = if (selected) SiriusColors.Dark else SiriusColors.Surface,
-        animationSpec = appTween(durationMillis = 220),
+        animationSpec = appTween(durationMillis = 150),
         label = "chipBackground",
     )
     val borderColor by animateColorAsState(
         targetValue = if (selected) SiriusColors.Dark else SiriusColors.Line,
-        animationSpec = appTween(durationMillis = 220),
+        animationSpec = appTween(durationMillis = 150),
         label = "chipBorder",
     )
     val foreground by animateColorAsState(
         targetValue = if (selected) Color.White else SiriusColors.Muted,
-        animationSpec = appTween(durationMillis = 220),
+        animationSpec = appTween(durationMillis = 150),
         label = "chipForeground",
     )
     Box(

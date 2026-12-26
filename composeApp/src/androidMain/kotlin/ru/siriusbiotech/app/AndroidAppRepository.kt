@@ -932,8 +932,16 @@ class AndroidAppRepository(context: Context) : AppRepository {
             .map(::parsePerson)
 
         val partners = root.optJSONArray("partners")?.objects()?.map(::parsePartnerBooth).orEmpty()
+        val features = root.optJSONObject("features")
+        val portfolioEnabled = features?.optBoolean("portfolio", false) == true
 
-        return BootstrapData(sessions = sessions, posts = posts, people = people, partners = partners)
+        return BootstrapData(
+            sessions = sessions,
+            posts = posts,
+            people = people,
+            partners = partners,
+            portfolioEnabled = portfolioEnabled,
+        )
     }
 
     override suspend fun getAppConfig(): AppConfig = withContext(Dispatchers.IO) {

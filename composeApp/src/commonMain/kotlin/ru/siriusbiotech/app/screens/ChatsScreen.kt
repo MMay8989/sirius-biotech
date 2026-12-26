@@ -896,7 +896,7 @@ internal fun ChatMessageBubble(
     var swipeDragX by remember(message.id) { mutableStateOf(0f) }
     val swipeOffset by animateFloatAsState(
         targetValue = if (swipeDragging) swipeDragX else 0f,
-        animationSpec = appTween(durationMillis = 180),
+        animationSpec = appTween(durationMillis = 140),
         label = "messageSwipe",
     )
     val swipeDensity = LocalDensity.current

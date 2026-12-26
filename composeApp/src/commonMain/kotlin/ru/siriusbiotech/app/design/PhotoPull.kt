@@ -54,7 +54,7 @@ class PhotoPullState internal constructor(private val scope: CoroutineScope) {
         isDragging = false
         isCollapsing = false
         autoCompleting = false
-        animateTo(1f, 300) { autoCompleting = false }
+        animateTo(1f, 220) { autoCompleting = false }
     }
 
     fun collapse() {
@@ -82,14 +82,14 @@ class PhotoPullState internal constructor(private val scope: CoroutineScope) {
         if (next >= PullAutoCompleteThreshold) {
             isDragging = false
             autoCompleting = true
-            animateTo(1f, 260) { autoCompleting = false }
+            animateTo(1f, 200) { autoCompleting = false }
         }
     }
 
     internal fun releasePull() {
         if (!isDragging || autoCompleting) return
         isDragging = false
-        animateTo(0f, 240) { autoCompleting = false }
+        animateTo(0f, 180) { autoCompleting = false }
     }
 
     internal fun collapseFromScroll() {
@@ -98,7 +98,7 @@ class PhotoPullState internal constructor(private val scope: CoroutineScope) {
         isDragging = false
         autoCompleting = false
         isCollapsing = true
-        animateTo(0f, 200) { isCollapsing = false }
+        animateTo(0f, 220) { isCollapsing = false }
     }
 
     private fun animateTo(target: Float, durationMs: Int, onEnd: () -> Unit) {
@@ -140,12 +140,12 @@ fun rememberPhotoPullConnection(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (available.y < 0f) {
-                    if (state.progress > 0f && !state.autoCompleting && !state.isDragging && !state.isCollapsing) {
-                        state.collapseFromScroll()
-                        return Offset.Zero
-                    }
                     if (state.isDragging && !state.autoCompleting) {
                         state.updatePull(available.y, fullDistancePx)
+                        return Offset(0f, available.y)
+                    }
+                    if (state.progress > 0f || state.isCollapsing) {
+                        if (!state.autoCompleting && !state.isCollapsing) state.collapseFromScroll()
                         return Offset(0f, available.y)
                     }
                 }
@@ -167,10 +167,14 @@ fun rememberPhotoPullConnection(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (state.progress > 0f && !state.isDragging && available.y < -120f) {
-                    state.collapseFromScroll()
+                if (state.isDragging) {
+                    state.releasePull()
+                    return Velocity.Zero
                 }
-                if (state.isDragging) state.releasePull()
+                if (available.y < 0f && (state.progress > 0f || state.isCollapsing)) {
+                    if (!state.autoCompleting && !state.isCollapsing) state.collapseFromScroll()
+                    return available
+                }
                 return Velocity.Zero
             }
 

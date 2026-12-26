@@ -121,6 +121,8 @@ import ru.siriusbiotech.app.design.horizontalSwipe
 import ru.siriusbiotech.app.design.rememberPhotoPullConnection
 import ru.siriusbiotech.app.design.rememberPhotoPullState
 import ru.siriusbiotech.app.design.PhotoPullHeader
+import ru.siriusbiotech.app.design.PhotoHeaderSubtitle
+import ru.siriusbiotech.app.design.PhotoHeaderNameLine
 
 @Composable
 fun PeopleScreen(state: AppState) {
@@ -677,15 +679,15 @@ private fun MeetingsSubTabs(
                 indicatorReady.value = true
             } else {
                 coroutineScope {
-                    launch { indicatorX.animateTo(selectedBounds.left, animationSpec = appTween(durationMillis = 260)) }
-                    launch { indicatorWidth.animateTo(selectedBounds.width, animationSpec = appTween(durationMillis = 260)) }
+                    launch { indicatorX.animateTo(selectedBounds.left, animationSpec = appTween(durationMillis = 170)) }
+                    launch { indicatorWidth.animateTo(selectedBounds.width, animationSpec = appTween(durationMillis = 170)) }
                 }
             }
         }
     }
     val indicatorAlpha by animateFloatAsState(
         targetValue = if (selected in 0..2) 1f else 0f,
-        animationSpec = appTween(durationMillis = 200),
+        animationSpec = appTween(durationMillis = 140),
         label = "meetingsIndicatorAlpha",
     )
     val historyActive = selected == 3
@@ -734,7 +736,7 @@ private fun MeetingsSubTabs(
                     val count = counts[index]
                     val labelColor by animateColorAsState(
                         targetValue = if (active) SiriusColors.Ink else SiriusColors.Muted,
-                        animationSpec = appTween(durationMillis = 220),
+                        animationSpec = appTween(durationMillis = 150),
                         label = "meetingTabLabel",
                     )
                     Box(
@@ -772,12 +774,12 @@ private fun MeetingsSubTabs(
         }
         val historyBg by animateColorAsState(
             targetValue = if (historyActive) SiriusColors.Surface else SiriusColors.SoftBg,
-            animationSpec = appTween(durationMillis = 220),
+            animationSpec = appTween(durationMillis = 150),
             label = "historyTabBg",
         )
         val historyTint by animateColorAsState(
             targetValue = if (historyActive) SiriusColors.Ink else SiriusColors.Muted,
-            animationSpec = appTween(durationMillis = 220),
+            animationSpec = appTween(durationMillis = 150),
             label = "historyTabTint",
         )
         Box(
@@ -1199,11 +1201,53 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                     .verticalScroll(scrollState)
                     .navigationBarsPadding(),
             ) {
+                val nameParts = person.name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                val headerLastName = nameParts.lastOrNull().orEmpty()
+                val headerFirstName = if (nameParts.size > 1) nameParts.first() else ""
+                val headerSubtitle = listOf(person.position, person.company)
+                    .filter { it.isNotBlank() }
+                    .joinToString(", ")
+                val lastNameSizeCollapsed = if (compact) 24.sp else 27.sp
+                val lastNameSizeExpanded = if (compact) 25.sp else 28.sp
+                val firstNameSize = if (compact) 22.sp else 25.sp
+                val subtitleSize = if (compact) 12.5.sp else 13.sp
+                val subtitleLineHeight = if (compact) 16.sp else 17.sp
                 PhotoPullHeader(
-                    progress = photoPull.progress,
+                    state = photoPull,
                     compact = compact,
                     imageUrl = person.avatarUrl,
                     avatarSize = if (compact) 100.dp else 112.dp,
+                    nameLines = buildList {
+                        if (headerLastName.isNotBlank()) {
+                            add(
+                                PhotoHeaderNameLine(
+                                    text = headerLastName,
+                                    collapsedSize = lastNameSizeCollapsed,
+                                    expandedSize = lastNameSizeExpanded,
+                                    collapsedLineHeight = (lastNameSizeCollapsed.value * 1.08f).sp,
+                                    expandedLineHeight = (lastNameSizeExpanded.value * 1.08f).sp,
+                                ),
+                            )
+                        }
+                        if (headerFirstName.isNotBlank()) {
+                            add(
+                                PhotoHeaderNameLine(
+                                    text = headerFirstName,
+                                    collapsedSize = firstNameSize,
+                                    expandedSize = firstNameSize,
+                                    collapsedLineHeight = (firstNameSize.value * 1.08f).sp,
+                                    expandedLineHeight = (firstNameSize.value * 1.08f).sp,
+                                ),
+                            )
+                        }
+                    },
+                    subtitle = PhotoHeaderSubtitle(
+                        text = headerSubtitle,
+                        collapsedSize = subtitleSize,
+                        expandedSize = subtitleSize,
+                        collapsedLineHeight = subtitleLineHeight,
+                        expandedLineHeight = subtitleLineHeight,
+                    ),
                     modifier = Modifier.semantics {
                         customActions = listOf(
                             CustomAccessibilityAction(
@@ -1230,29 +1274,6 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                             muted = muted,
                             onToggleMute = { state.toggleMutePerson(person.id) },
                             onBlock = { confirmBlock = true },
-                        )
-                    },
-                    collapsedText = {
-                        PersonNameLines(person, compact, light = false)
-                        Spacer(Modifier.height(6.dp))
-                        WireText(
-                            text = listOf(person.position, person.company).filter { it.isNotBlank() }.joinToString(", "),
-                            size = if (compact) 12.5.sp else 13.sp,
-                            lineHeight = if (compact) 16.sp else 17.sp,
-                            color = SiriusColors.Muted,
-                            textAlign = TextAlign.Center,
-                        )
-                    },
-                    expandedText = {
-                        PersonNameLines(person, compact, light = true, expanded = true)
-                        Spacer(Modifier.height(5.dp))
-                        WireText(
-                            text = listOf(person.position, person.company).filter { it.isNotBlank() }.joinToString(", "),
-                            size = if (compact) 12.5.sp else 13.sp,
-                            lineHeight = if (compact) 16.sp else 17.sp,
-                            color = Color.White.copy(alpha = 0.82f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                 )

@@ -194,11 +194,11 @@ fun PhoneNumberFields(
                         fontFamily = AppFontFamily,
                         fontSize = 14.sp,
                         lineHeight = 18.sp,
-                        color = SiriusColors.Ink,
+                        color = if (onDark) Color(0xFF1F2A2C) else SiriusColors.Ink,
                     ),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     interactionSource = codeInteraction,
-                    cursorBrush = SolidColor(if (onDark) SiriusColors.TealDark else SiriusColors.Teal),
+                    cursorBrush = SolidColor(if (onDark) Color(0xFF0E7C82) else SiriusColors.Teal),
                     decorationBox = { inner ->
                         Row(
                             modifier = Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 12.dp),
@@ -208,7 +208,7 @@ fun PhoneNumberFields(
                                 text = "+",
                                 size = 14.sp,
                                 lineHeight = 18.sp,
-                                color = SiriusColors.Ink,
+                                color = if (onDark) Color(0xFF1F2A2C) else SiriusColors.Ink,
                                 softWrap = false,
                             )
                             Spacer(Modifier.width(3.dp))
@@ -218,7 +218,7 @@ fun PhoneNumberFields(
                                         text = "7",
                                         size = 14.sp,
                                         lineHeight = 18.sp,
-                                        color = SiriusColors.Placeholder,
+                                        color = if (onDark) Color(0xFF8C9A9C) else SiriusColors.Placeholder,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
@@ -268,11 +268,11 @@ fun PhoneNumberFields(
                         fontFamily = AppFontFamily,
                         fontSize = 14.sp,
                         lineHeight = 18.sp,
-                        color = SiriusColors.Ink,
+                        color = if (onDark) Color(0xFF1F2A2C) else SiriusColors.Ink,
                     ),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     interactionSource = nationalInteraction,
-                    cursorBrush = SolidColor(if (onDark) SiriusColors.TealDark else SiriusColors.Teal),
+                    cursorBrush = SolidColor(if (onDark) Color(0xFF0E7C82) else SiriusColors.Teal),
                     decorationBox = { inner ->
                         Box(
                             modifier = Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 15.dp),
@@ -283,7 +283,7 @@ fun PhoneNumberFields(
                                     text = placeholder,
                                     size = 14.sp,
                                     lineHeight = 18.sp,
-                                    color = SiriusColors.Placeholder,
+                                    color = if (onDark) Color(0xFF8C9A9C) else SiriusColors.Placeholder,
                                     maxLines = 1,
                                     softWrap = false,
                                 )

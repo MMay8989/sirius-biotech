@@ -70,6 +70,8 @@ import ru.siriusbiotech.app.rememberFileOpener
 import ru.siriusbiotech.app.design.rememberPhotoPullConnection
 import ru.siriusbiotech.app.design.rememberPhotoPullState
 import ru.siriusbiotech.app.design.PhotoPullHeader
+import ru.siriusbiotech.app.design.PhotoHeaderSubtitle
+import ru.siriusbiotech.app.design.PhotoHeaderNameLine
 
 @Composable
 fun ProfileScreen(state: AppState) {
@@ -102,11 +104,26 @@ fun ProfileScreen(state: AppState) {
                     .verticalScroll(scrollState)
                     .navigationBarsPadding(),
             ) {
+                val nameParts = profile.name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                val headerLastName = nameParts.lastOrNull().orEmpty()
+                val headerFirstName = if (nameParts.size > 1) nameParts.first() else ""
+                val headerSubtitle = listOf(profile.position, profile.company)
+                    .filter { it.isNotBlank() }
+                    .joinToString(", ")
                 PhotoPullHeader(
-                    progress = photoPull.progress,
+                    state = photoPull,
                     compact = compact,
                     imageUrl = profile.avatarUrl,
                     avatarSize = if (compact) 100.dp else 112.dp,
+                    nameLines = buildList {
+                        if (headerLastName.isNotBlank()) {
+                            add(PhotoHeaderNameLine(headerLastName, 27.sp, 28.sp, 29.sp, 30.sp))
+                        }
+                        if (headerFirstName.isNotBlank()) {
+                            add(PhotoHeaderNameLine(headerFirstName, 25.sp, 25.sp, 27.sp, 27.sp))
+                        }
+                    },
+                    subtitle = PhotoHeaderSubtitle(headerSubtitle, 13.sp, 13.sp, 17.sp, 17.sp),
                     modifier = Modifier.semantics {
                         customActions = listOf(
                             CustomAccessibilityAction(
@@ -124,28 +141,6 @@ fun ProfileScreen(state: AppState) {
                     expandedTop = {
                         OwnHeroButton("←", "Назад", { state.handleBack() })
                         OwnHeroButton("", "Редактировать профиль", { state.openEditProfile() }, icon = WireIcons.Pencil)
-                    },
-                    collapsedText = {
-                        OwnNameLines(profile, light = false, expanded = false)
-                        Spacer(Modifier.height(6.dp))
-                        WireText(
-                            text = listOf(profile.position, profile.company).filter { it.isNotBlank() }.joinToString(", "),
-                            size = 13.sp,
-                            lineHeight = 17.sp,
-                            color = SiriusColors.Muted,
-                            textAlign = TextAlign.Center,
-                        )
-                    },
-                    expandedText = {
-                        OwnNameLines(profile, light = true, expanded = true)
-                        Spacer(Modifier.height(5.dp))
-                        WireText(
-                            text = listOf(profile.position, profile.company).filter { it.isNotBlank() }.joinToString(", "),
-                            size = 13.sp,
-                            lineHeight = 17.sp,
-                            color = Color.White.copy(alpha = 0.82f),
-                            maxLines = 2,
-                        )
                     },
                 )
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp)) {

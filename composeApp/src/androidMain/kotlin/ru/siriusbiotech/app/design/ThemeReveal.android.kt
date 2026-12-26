@@ -124,7 +124,7 @@ private class ThemeRevealOverlayView(
 
     fun startReveal() {
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 560L
+            duration = 400L
             interpolator = PathInterpolator(0.42f, 0f, 0.58f, 1f)
             addUpdateListener {
                 progress = it.animatedValue as Float

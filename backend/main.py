@@ -2002,7 +2002,7 @@ def public_bootstrap(response: Response):
     """Unauthenticated guest bootstrap (BT-I-002): NEVER returns attendee directory (`people: []`)."""
     response.headers['Cache-Control'] = 'no-store'
     with db() as c:
-        result = {'sessions': [session_view(item, None, set(), set(), {}) for item in active_sessions(c)]}
+        result = {'sessions': [session_view(item, None, set(), set(), {}) for item in active_sessions(c)], 'features': {'portfolio': True}}
         result['posts'] = published_posts(c)
         result['partners'] = [item for item in content(c, 'partners') if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
         result['speakers'] = _published_speakers(c)
@@ -3506,7 +3506,7 @@ def bootstrap(response: Response, user=Depends(current)):
     response.headers['Cache-Control'] = 'no-store'
     with db() as c:
         sessions = public_sessions(c, user['id'])
-        result = {'sessions': sessions}
+        result = {'sessions': sessions, 'features': {'portfolio': True}}
         result['posts'] = published_posts(c)
         result['partners'] = [item for item in content(c, 'partners') if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
         allow_directory = True

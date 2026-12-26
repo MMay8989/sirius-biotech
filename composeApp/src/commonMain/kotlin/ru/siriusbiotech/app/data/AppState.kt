@@ -31,6 +31,8 @@ enum class AppStage { Loading, Welcome, Login, Splash, Main }
 
 enum class AuthScreen { Login, Otp, NoAccess, Onboarding, Recovery }
 
+enum class OtpVerifyStatus { Idle, Verifying, Success, Error }
+
 enum class LoginMethod(val label: String) {
     EmailCode("По коду"),
     Password("По паролю"),
@@ -530,6 +532,12 @@ class AppState(private val repo: AppRepository) {
         private set
     var loginError by mutableStateOf<String?>(null)
         private set
+    var otpVerifyStatus by mutableStateOf(OtpVerifyStatus.Idle)
+        private set
+    var otpFailureNonce by mutableStateOf(0)
+        private set
+    private var pendingOtpDetails: UserProfile? = null
+    private var pendingOtpServerOnboarding: Boolean = false
     var serverUrl by mutableStateOf(repo.getBaseUrl())
         private set
     var authScreen by mutableStateOf(AuthScreen.Login)
@@ -616,6 +624,8 @@ class AppState(private val repo: AppRepository) {
         private set
     var scheduleDate by mutableStateOf("")
     var scheduleTab by mutableStateOf(0)
+    var portfolioEnabled by mutableStateOf(false)
+        private set
     var scheduleProgramQuery by mutableStateOf("")
     var scheduleProgramCategory by mutableStateOf<String?>(null)
     var scheduleProgramRoom by mutableStateOf<String?>(null)
@@ -1167,6 +1177,7 @@ class AppState(private val repo: AppRepository) {
         refreshSystemConfig()
         updateSplashProgress(0.28f)
         val boot = repo.loadBootstrap()
+        portfolioEnabled = boot.portfolioEnabled
         updateSplashProgress(0.42f)
         val currentProfile = repo.getProfile()
         updateSplashProgress(0.50f)
@@ -1249,6 +1260,7 @@ class AppState(private val repo: AppRepository) {
         if (isGuest || profile == null) return
         try {
             val boot = repo.loadBootstrap()
+        portfolioEnabled = boot.portfolioEnabled
             if (!isGuest && profile != null) {
                 sessions = boot.sessions
                 posts = boot.posts
@@ -1378,6 +1390,9 @@ class AppState(private val repo: AppRepository) {
     fun backToLoginScreen() {
         authScreen = AuthScreen.Login
         loginError = null
+        otpVerifyStatus = OtpVerifyStatus.Idle
+        pendingOtpDetails = null
+        pendingOtpServerOnboarding = false
         otpDemoCode = ""
         authCandidates = emptyList()
         recoveryError = null
@@ -1432,6 +1447,9 @@ class AppState(private val repo: AppRepository) {
         otpContact = challenge.contact
         otpDemoCode = challenge.demoCode
         loginError = null
+        otpVerifyStatus = OtpVerifyStatus.Idle
+        pendingOtpDetails = null
+        pendingOtpServerOnboarding = false
         authScreen = AuthScreen.Otp
     }
 
@@ -1442,6 +1460,9 @@ class AppState(private val repo: AppRepository) {
             loginError = "Не удалось определить почту. Вернитесь ко входу."
             return
         }
+        otpVerifyStatus = OtpVerifyStatus.Idle
+        pendingOtpDetails = null
+        pendingOtpServerOnboarding = false
         scope.launch {
             loginBusy = true
             loginError = null
@@ -1460,6 +1481,15 @@ class AppState(private val repo: AppRepository) {
         }
     }
 
+    fun clearOtpVerification() {
+        if (otpVerifyStatus != OtpVerifyStatus.Verifying && otpVerifyStatus != OtpVerifyStatus.Success) {
+            otpVerifyStatus = OtpVerifyStatus.Idle
+            pendingOtpDetails = null
+            pendingOtpServerOnboarding = false
+            loginError = null
+        }
+    }
+
     fun verifyOtp(code: String) {
         val clean = code.filter { it.isDigit() }.take(6)
         if (clean.length != 6) {
@@ -1470,19 +1500,67 @@ class AppState(private val repo: AppRepository) {
             loginError = "Код устарел. Запросите новый."
             return
         }
-        if (loginBusy) return
+        if (loginBusy || otpVerifyStatus == OtpVerifyStatus.Verifying || otpVerifyStatus == OtpVerifyStatus.Success) return
+        otpVerifyStatus = OtpVerifyStatus.Verifying
         scope.launch {
             loginBusy = true
             loginError = null
             try {
                 repo.verifyPin(otpChallengeId, clean)
-                val details = repo.getProfile()
-                profile = details
+                var details: UserProfile? = null
+                var serverOnboarding = false
+                try {
+                    details = repo.getProfile()
+                } catch (e: Exception) {
+                    if (isOnboardingRequiredError(e)) {
+                        serverOnboarding = true
+                        details = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    } else {
+                        throw e
+                    }
+                }
+                val resolved = details ?: error("Не удалось загрузить профиль")
+                profile = resolved
                 otpChallengeId = ""
                 otpEmail = ""
                 otpDemoCode = ""
-                if (profileCompleteForMain(details) && !isProfileMarkedOnboardingRequired(details)) {
-                    stage = AppStage.Splash
+                pendingOtpDetails = resolved
+                pendingOtpServerOnboarding = serverOnboarding
+                otpVerifyStatus = OtpVerifyStatus.Success
+            } catch (e: Exception) {
+                if (isOnboardingRequiredError(e)) {
+                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
+                    pendingOtpDetails = partial
+                    pendingOtpServerOnboarding = true
+                    otpVerifyStatus = OtpVerifyStatus.Success
+                } else {
+                    loginError = e.message ?: "Неверный или просроченный код"
+                    otpVerifyStatus = OtpVerifyStatus.Error
+                    otpFailureNonce += 1
+                }
+            } finally {
+                loginBusy = false
+            }
+        }
+    }
+
+    fun completeOtpSuccess() {
+        if (otpVerifyStatus != OtpVerifyStatus.Success) return
+        val details = pendingOtpDetails
+        val serverOnboarding = pendingOtpServerOnboarding
+        pendingOtpDetails = null
+        pendingOtpServerOnboarding = false
+        otpVerifyStatus = OtpVerifyStatus.Idle
+        if (details == null) return
+        if (serverOnboarding) {
+            beginServerOnboardingFlow(details)
+            return
+        }
+        if (profileCompleteForMain(details) && !isProfileMarkedOnboardingRequired(details)) {
+            stage = AppStage.Splash
+            scope.launch {
+                loginBusy = true
+                try {
                     val load = async { loadRemoteData() }
                     try {
                         load.await()
@@ -1503,24 +1581,17 @@ class AppState(private val repo: AppRepository) {
                             loginError = e.message ?: "Не удалось загрузить данные"
                         }
                     }
-                } else {
-                    onboardingRequiresConsent = !details.profileCompleted || details.consentAcceptedAt.isBlank()
-                    initOnboarding(details)
-                    onboardingConsentAccepted = details.consentAcceptedAt.isNotBlank() || !onboardingRequiresConsent
-                    onboardingStep = 0
-                    onboardingError = null
-                    authScreen = AuthScreen.Onboarding
+                } finally {
+                    loginBusy = false
                 }
-            } catch (e: Exception) {
-                if (isOnboardingRequiredError(e)) {
-                    val partial = runCatching { repo.getProfile() }.getOrNull() ?: profile
-                    beginServerOnboardingFlow(partial)
-                } else {
-                    loginError = e.message ?: "Неверный или просроченный код"
-                }
-            } finally {
-                loginBusy = false
             }
+        } else {
+            onboardingRequiresConsent = !details.profileCompleted || details.consentAcceptedAt.isBlank()
+            initOnboarding(details)
+            onboardingConsentAccepted = details.consentAcceptedAt.isNotBlank() || !onboardingRequiresConsent
+            onboardingStep = 0
+            onboardingError = null
+            authScreen = AuthScreen.Onboarding
         }
     }
 
@@ -1812,6 +1883,7 @@ class AppState(private val repo: AppRepository) {
                 refreshSystemConfig()
                 if (maintenance) return@launch
                 val boot = repo.loadPublicBootstrap()
+                portfolioEnabled = boot.portfolioEnabled
                 isGuest = true
                 profile = null
                 chats = emptyList()
@@ -3100,6 +3172,7 @@ class AppState(private val repo: AppRepository) {
             try {
                 if (isGuest || profile == null) {
                     val boot = repo.loadPublicBootstrap()
+                    portfolioEnabled = boot.portfolioEnabled
                     if (isGuest || profile == null) {
                         sessions = boot.sessions
                         posts = boot.posts
@@ -3116,6 +3189,7 @@ class AppState(private val repo: AppRepository) {
                     return@launch
                 }
                 val boot = repo.loadBootstrap()
+        portfolioEnabled = boot.portfolioEnabled
                 val currentProfile = repo.getProfile()
                 val fav = runCatching { repo.getFavorites() }.getOrNull()
                 val loadedChats = runCatching { repo.getChats() }.getOrNull()
