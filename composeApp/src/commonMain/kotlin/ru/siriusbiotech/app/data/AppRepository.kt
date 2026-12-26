@@ -97,6 +97,8 @@ interface AppRepository {
     suspend fun deleteMessage(chatId: String, messageId: Long)
     suspend fun uploadChatAttachment(chatId: String, bytes: ByteArray, name: String, mime: String): ChatAttachment
     suspend fun sendAttachmentMessage(chatId: String, attachmentIds: List<String>, text: String, replyToId: Long? = null, forwardedFrom: String? = null, clientMessageId: String? = null): ChatMessage
+    suspend fun uploadPortfolioFile(bytes: ByteArray, name: String, mime: String): PortfolioFileInfo
+    suspend fun downloadPortfolioFile(fileId: String): ByteArray
     suspend fun downloadChatAttachment(chatId: String, attachmentId: String, isImage: Boolean): ByteArray
     suspend fun clearChat(chatId: String)
     suspend fun markChatRead(chatId: String, lastReadId: Long)

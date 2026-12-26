@@ -115,7 +115,24 @@ data class PortfolioItem(
     val title: String,
     val description: String = "",
     val url: String = "",
+    val fileId: String = "",
+    val fileName: String = "",
+    val fileMime: String = "",
+    val fileSize: Long = 0L,
 )
+
+data class PortfolioFileInfo(
+    val fileId: String,
+    val fileName: String,
+    val fileMime: String,
+    val fileSize: Long,
+)
+
+fun formatPortfolioFileSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> "${(bytes * 10 / (1024L * 1024L)) / 10.0} МБ".replace(".0", "")
+    bytes >= 1024L -> "${bytes / 1024L} КБ"
+    else -> "$bytes Б"
+}
 
 data class AuthCandidate(
     val selectionId: String,

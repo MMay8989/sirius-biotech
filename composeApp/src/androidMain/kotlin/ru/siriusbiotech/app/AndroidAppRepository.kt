@@ -745,7 +745,11 @@ class AndroidAppRepository(context: Context) : AppRepository {
                     JSONObject()
                         .put("title", item.title)
                         .put("description", item.description)
-                        .put("url", item.url),
+                        .put("url", item.url)
+                        .put("file_id", item.fileId)
+                        .put("file_name", item.fileName)
+                        .put("file_mime", item.fileMime)
+                        .put("file_size", item.fileSize),
                 )
             }
             body.put("portfolio", array)
@@ -1279,6 +1283,22 @@ class AndroidAppRepository(context: Context) : AppRepository {
         val msg = parseMessage(obj)
         chatCache.upsertMessage(currentAccountId(), chatId, msg.id, msg.createdAt, raw)
         msg
+    }
+
+    override suspend fun uploadPortfolioFile(bytes: ByteArray, name: String, mime: String): PortfolioFileInfo = withContext(Dispatchers.IO) {
+        val safeName = name.trim().ifBlank { "file" }.take(180)
+        val safeMime = mime.substringBefore(';').trim().lowercase().ifBlank { "application/octet-stream" }
+        val root = multipartJson("/api/v1/me/portfolio/files", bytes, safeName, safeMime)
+        PortfolioFileInfo(
+            fileId = root.str("file_id"),
+            fileName = root.str("name").ifBlank { safeName },
+            fileMime = root.str("mime").ifBlank { safeMime },
+            fileSize = root.optLong("size", bytes.size.toLong()),
+        )
+    }
+
+    override suspend fun downloadPortfolioFile(fileId: String): ByteArray = withContext(Dispatchers.IO) {
+        requestBytes("/api/v1/portfolio/files/$fileId")
     }
 
     override suspend fun downloadChatAttachment(chatId: String, attachmentId: String, isImage: Boolean): ByteArray = withContext(Dispatchers.IO) {
@@ -2311,10 +2331,16 @@ class AndroidAppRepository(context: Context) : AppRepository {
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val title = item.str("title").trim()
             if (title.isBlank()) return@mapNotNull null
+            val rawFileId = item.str("file_id").trim()
+            val fileId = if (rawFileId.length == 64 && rawFileId.all { it in '0'..'9' || it in 'a'..'f' }) rawFileId else ""
             PortfolioItem(
                 title = title.take(200),
                 description = item.str("description").trim().take(2000),
                 url = item.str("url").trim().take(1000),
+                fileId = fileId,
+                fileName = if (fileId.isNotBlank()) item.str("file_name").trim().take(200) else "",
+                fileMime = if (fileId.isNotBlank()) item.str("file_mime").trim().take(120) else "",
+                fileSize = if (fileId.isNotBlank()) item.optLong("file_size", 0L) else 0L,
             )
         }.take(30)
     }

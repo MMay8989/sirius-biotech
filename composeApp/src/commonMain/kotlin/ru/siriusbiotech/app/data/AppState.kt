@@ -1,5 +1,7 @@
 package ru.siriusbiotech.app.data
 
+import ru.siriusbiotech.app.PickedFile
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -687,6 +689,8 @@ class AppState(private val repo: AppRepository) {
     var bookingError by mutableStateOf<String?>(null)
         private set
     var profileSaving by mutableStateOf(false)
+        private set
+    var portfolioUploading by mutableStateOf(false)
         private set
     var profileError by mutableStateOf<String?>(null)
         private set
@@ -2523,6 +2527,50 @@ class AppState(private val repo: AppRepository) {
         profileError = null
         stack = stack + Route.Settings
     }
+    fun uploadPortfolioFile(file: PickedFile, onUploaded: (PortfolioFileInfo?) -> Unit) {
+        if (!requireAccount() || !ensureWritable()) {
+            onUploaded(null)
+            return
+        }
+        if (portfolioUploading) {
+            onUploaded(null)
+            return
+        }
+        scope.launch {
+            portfolioUploading = true
+            try {
+                val uploaded = repo.uploadPortfolioFile(file.bytes, file.name, file.mimeType)
+                onUploaded(uploaded)
+            } catch (e: Exception) {
+                showErrorToast(e, "Не удалось загрузить файл")
+                onUploaded(null)
+            } finally {
+                portfolioUploading = false
+            }
+        }
+    }
+
+    fun openPortfolioFile(item: PortfolioItem, open: (PickedFile) -> Unit) {
+        if (item.fileId.isBlank() || !requireAccount()) {
+            showToast("Файл не прикреплён")
+            return
+        }
+        scope.launch {
+            try {
+                val bytes = repo.downloadPortfolioFile(item.fileId)
+                open(
+                    PickedFile(
+                        bytes = bytes,
+                        name = item.fileName.ifBlank { "file" },
+                        mimeType = item.fileMime.ifBlank { "application/octet-stream" },
+                    ),
+                )
+            } catch (e: Exception) {
+                showErrorToast(e, "Не удалось открыть файл")
+            }
+        }
+    }
+
     fun saveOwnProfile(patch: OwnProfilePatch, successMessage: String, onSuccess: () -> Unit) {
         if (!requireAccount() || !ensureWritable()) return
         if (profileSaving) return

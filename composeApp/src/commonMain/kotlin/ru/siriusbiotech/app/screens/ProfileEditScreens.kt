@@ -41,6 +41,7 @@ import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
 import ru.siriusbiotech.app.data.OwnProfilePatch
 import ru.siriusbiotech.app.data.PortfolioItem
+import ru.siriusbiotech.app.data.formatPortfolioFileSize
 import ru.siriusbiotech.app.data.normalizeProfileCategory
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.CloseButton
@@ -58,6 +59,7 @@ import ru.siriusbiotech.app.design.WireBottomSheet
 import ru.siriusbiotech.app.design.WireChip
 import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.rememberFilePicker
 import ru.siriusbiotech.app.rememberPhotoPicker
 
 @Composable
@@ -85,11 +87,27 @@ fun EditProfileScreen(state: AppState) {
     var portfolioTitle by remember { mutableStateOf("") }
     var portfolioDescription by remember { mutableStateOf("") }
     var portfolioUrl by remember { mutableStateOf("") }
+    var portfolioFileId by remember { mutableStateOf("") }
+    var portfolioFileName by remember { mutableStateOf("") }
+    var portfolioFileMime by remember { mutableStateOf("") }
+    var portfolioFileSize by remember { mutableStateOf(0L) }
     var categorySheet by remember { mutableStateOf(false) }
     var interestSheet by remember { mutableStateOf(false) }
     var customInterest by remember { mutableStateOf("") }
     val pickPhoto = rememberPhotoPicker { picked ->
         if (picked != null) state.uploadAvatar(picked) else state.showPhotoPickFailed()
+    }
+    val pickPortfolioFile = rememberFilePicker { picked ->
+        if (picked != null) {
+            state.uploadPortfolioFile(picked) { uploaded ->
+                if (uploaded != null) {
+                    portfolioFileId = uploaded.fileId
+                    portfolioFileName = uploaded.fileName
+                    portfolioFileMime = uploaded.fileMime
+                    portfolioFileSize = uploaded.fileSize
+                }
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize().siriusBackground()) {
@@ -179,6 +197,10 @@ fun EditProfileScreen(state: AppState) {
                                 portfolioTitle = item.title
                                 portfolioDescription = item.description
                                 portfolioUrl = item.url
+                                portfolioFileId = item.fileId
+                                portfolioFileName = item.fileName
+                                portfolioFileMime = item.fileMime
+                                portfolioFileSize = item.fileSize
                                 portfolioSheet = true
                             },
                             padding = PaddingValues(14.dp),
@@ -213,6 +235,40 @@ fun EditProfileScreen(state: AppState) {
                                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                         )
                                     }
+                                    if (item.fileId.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier.padding(top = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = WireIcons.FileText,
+                                                contentDescription = null,
+                                                tint = SiriusColors.TealDark,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            WireText(
+                                                text = item.fileName.ifBlank { "Файл" },
+                                                size = 12.sp,
+                                                lineHeight = 16.sp,
+                                                weight = FontWeight.Medium,
+                                                color = SiriusColors.TealDark,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            )
+                                            if (item.fileSize > 0) {
+                                                Spacer(Modifier.width(5.dp))
+                                                WireText(
+                                                    text = formatPortfolioFileSize(item.fileSize),
+                                                    size = 11.sp,
+                                                    lineHeight = 14.sp,
+                                                    color = SiriusColors.Muted,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Box(
@@ -237,6 +293,10 @@ fun EditProfileScreen(state: AppState) {
                     portfolioTitle = ""
                     portfolioDescription = ""
                     portfolioUrl = ""
+                    portfolioFileId = ""
+                    portfolioFileName = ""
+                    portfolioFileMime = ""
+                    portfolioFileSize = 0L
                     portfolioSheet = true
                 },
             )
@@ -310,6 +370,78 @@ fun EditProfileScreen(state: AppState) {
                 placeholder = "https://...",
                 keyboardType = KeyboardType.Uri,
             )
+            Spacer(Modifier.height(12.dp))
+            WireText(
+                text = "Файл",
+                size = 11.sp,
+                lineHeight = 14.sp,
+                weight = FontWeight.SemiBold,
+                color = SiriusColors.Muted,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (portfolioFileId.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(SiriusShape)
+                        .background(SiriusColors.SoftBg)
+                        .border(1.5.dp, SiriusColors.Line, SiriusShape)
+                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = WireIcons.FileText,
+                        contentDescription = null,
+                        tint = SiriusColors.TealDark,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        WireText(
+                            text = portfolioFileName.ifBlank { "Файл" },
+                            size = 13.sp,
+                            lineHeight = 17.sp,
+                            weight = FontWeight.Bold,
+                            color = SiriusColors.Ink,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        if (portfolioFileSize > 0) {
+                            WireText(
+                                text = formatPortfolioFileSize(portfolioFileSize),
+                                size = 11.sp,
+                                lineHeight = 14.sp,
+                                color = SiriusColors.Muted,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(SiriusShape)
+                            .clickable {
+                                portfolioFileId = ""
+                                portfolioFileName = ""
+                                portfolioFileMime = ""
+                                portfolioFileSize = 0L
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WireText("×", size = 20.sp, lineHeight = 21.sp, color = SiriusColors.Muted, softWrap = false)
+                    }
+                }
+            } else {
+                PillButton(
+                    text = if (state.portfolioUploading) "Загрузка файла…" else "Прикрепить файл",
+                    onClick = pickPortfolioFile,
+                    primary = false,
+                    enabled = !state.portfolioUploading,
+                    loading = state.portfolioUploading,
+                    height = 44.dp,
+                    horizontalPadding = 14.dp,
+                    fontSize = 12.5.sp,
+                )
+            }
             Spacer(Modifier.height(16.dp))
             SiriusButton(
                 text = if (portfolioEditIndex == null) "Добавить" else "Сохранить",
@@ -320,6 +452,10 @@ fun EditProfileScreen(state: AppState) {
                             title = cleanTitle,
                             description = portfolioDescription.trim(),
                             url = portfolioUrl.trim(),
+                            fileId = portfolioFileId,
+                            fileName = portfolioFileName,
+                            fileMime = portfolioFileMime,
+                            fileSize = portfolioFileSize,
                         )
                         val index = portfolioEditIndex
                         portfolio = if (index == null) {
@@ -330,7 +466,7 @@ fun EditProfileScreen(state: AppState) {
                     }
                     portfolioSheet = false
                 },
-                enabled = portfolioTitle.isNotBlank() && portfolio.size < 30,
+                enabled = portfolioTitle.isNotBlank() && portfolio.size < 30 && !state.portfolioUploading,
                 height = 50.dp,
             )
             Spacer(Modifier.height(8.dp))

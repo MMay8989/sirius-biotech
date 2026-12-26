@@ -60,6 +60,7 @@ AVATAR_DIR = Path(os.getenv('AVATAR_UPLOAD_DIR', '/data/uploads'))
 AVATAR_LIMIT = 4 * 1024 * 1024
 CHAT_IMAGE_DIR = Path(os.getenv('CHAT_IMAGE_DIR', str(AVATAR_DIR.parent / 'chat-images')))
 CHAT_FILE_DIR = Path(os.getenv('CHAT_FILE_DIR', str(AVATAR_DIR.parent / 'chat-files')))
+PORTFOLIO_FILE_DIR = Path(os.getenv('PORTFOLIO_FILE_DIR', str(AVATAR_DIR.parent / 'portfolio-files')))
 CHAT_FILE_LIMIT = 10 * 1024 * 1024
 AVATAR_NAME = re.compile(r'[0-9a-f]{64}\.(?:png|webp)', re.ASCII)
 CHAT_ID_PATTERN = r'(?:[0-9a-f]{32}|grp_[A-Za-z0-9_-]{3,64})'
@@ -449,10 +450,15 @@ def parse_portfolio(row):
         title = str(item.get('title') or '').strip()[:200]
         if not title:
             continue
+        file_id = str(item.get('file_id') or '').strip()[:64]
         result.append({
             'title': title,
             'description': str(item.get('description') or '').strip()[:2000],
             'url': str(item.get('url') or '').strip()[:1000],
+            'file_id': file_id if re.fullmatch(r'[0-9a-f]{64}', file_id) else '',
+            'file_name': str(item.get('file_name') or '').strip()[:200] if file_id else '',
+            'file_mime': str(item.get('file_mime') or '').strip()[:120] if file_id else '',
+            'file_size': int(item.get('file_size') or 0) if file_id else 0,
         })
     return result
 
@@ -739,6 +745,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS group_messages(id INTEGER PRIMARY KEY AUTOINCREMENT,group_id TEXT REFERENCES groups(id) ON DELETE CASCADE,sender_id TEXT REFERENCES people(id),text TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,client_message_id TEXT,attachments TEXT NOT NULL DEFAULT '[]',reply_to_id INTEGER,reply_preview TEXT NOT NULL DEFAULT '',reply_sender TEXT NOT NULL DEFAULT '',forwarded_from TEXT NOT NULL DEFAULT '',kind TEXT NOT NULL DEFAULT 'message');
         CREATE TABLE IF NOT EXISTS chat_images(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, uploader_id TEXT NOT NULL, created REAL NOT NULL, message_id INTEGER);
         CREATE TABLE IF NOT EXISTS chat_files(id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, uploader_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, created REAL NOT NULL, message_id INTEGER);
+        CREATE TABLE IF NOT EXISTS portfolio_files(id TEXT PRIMARY KEY, owner_id TEXT REFERENCES people(id), name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, created REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS meetings(id TEXT PRIMARY KEY,owner_id TEXT REFERENCES people(id),person_id TEXT REFERENCES people(id),starts_at TEXT,location TEXT,title TEXT,status TEXT,reason TEXT NOT NULL DEFAULT '',message TEXT NOT NULL DEFAULT '',table_id TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT '',cancel_reason TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS favorites(person_id TEXT REFERENCES people(id),kind TEXT,item_id TEXT,PRIMARY KEY(person_id,kind,item_id));
         CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY,person_id TEXT REFERENCES people(id),session_id TEXT,text TEXT);
@@ -2670,6 +2677,65 @@ async def upload_avatar(request: Request, user=Depends(current)):
         raise
 
 
+@app.post('/api/v1/me/portfolio/files', status_code=201)
+async def upload_portfolio_file(request: Request, user=Depends(current)):
+    rate_limit(request, 'portfolio-file:' + user['id'], 20, 60)
+    async with request.form(max_files=1, max_fields=0) as form:
+        file = form.get('file')
+        if len(form.multi_items()) != 1 or not isinstance(file, UploadFile):
+            fail(422, 'Exactly one file is required')
+        raw = await file.read(CHAT_FILE_LIMIT + 1)
+        if len(raw) > CHAT_FILE_LIMIT:
+            fail(413, 'File must not exceed 10 MiB')
+        name, mime = validate_chat_file_upload(
+            file.filename or 'file',
+            file.content_type or 'application/octet-stream',
+            raw,
+        )
+    PORTFOLIO_FILE_DIR.mkdir(parents=True, exist_ok=True)
+    file_id = secrets.token_hex(32)
+    path = PORTFOLIO_FILE_DIR / file_id
+    encrypted = storage_cipher().encrypt_bytes(raw)
+    try:
+        with path.open('xb') as output:
+            os.chmod(path, 0o600)
+            output.write(encrypted)
+        with db() as c:
+            c.execute(
+                'INSERT INTO portfolio_files(id, owner_id, name, mime, size, created) VALUES(?,?,?,?,?,?)',
+                (file_id, user['id'], name, mime, len(raw), time.time()),
+            )
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return {'file_id': file_id, 'name': name, 'mime': mime, 'size': len(raw)}
+
+
+@app.get('/api/v1/portfolio/files/{file_id}')
+def get_portfolio_file(file_id: str, user=Depends(current)):
+    if not re.fullmatch(r'[0-9a-f]{64}', file_id):
+        fail()
+    with db() as c:
+        row = c.execute('SELECT name, mime, size FROM portfolio_files WHERE id=?', (file_id,)).fetchone()
+    if not row:
+        fail()
+    path = PORTFOLIO_FILE_DIR / file_id
+    if path.is_symlink() or not path.is_file():
+        fail()
+    ext = Path(row['name'] or '').suffix.lower()
+    stored_mime = CANONICAL_MIME_BY_EXT.get(ext, 'application/octet-stream')
+    if stored_mime not in SAFE_SERVED_FILE_MIMES or stored_mime in BLOCKED_FILE_MIMES:
+        stored_mime = 'application/octet-stream'
+    plaintext = storage_cipher().decrypt_bytes(path.read_bytes())
+    headers = {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Content-Disposition': safe_content_disposition(row['name'], inline=False),
+    }
+    return Response(content=plaintext, media_type=stored_mime, headers=headers)
+
+
 def _avatar_requester(request: Request) -> tuple[dict, bool]:
     """Authenticate /media/avatars/* requests via Bearer API token OR admin web cookie (BT-I-002)."""
     auth = request.headers.get('authorization', '')
@@ -2752,6 +2818,10 @@ class PortfolioItem(Model):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(default='', max_length=2000)
     url: str = Field(default='', max_length=1000)
+    file_id: str = Field(default='', max_length=64)
+    file_name: str = Field(default='', max_length=200)
+    file_mime: str = Field(default='', max_length=120)
+    file_size: int = Field(default=0, ge=0)
 
 
 class OwnProfilePatch(Model):
@@ -2824,17 +2894,37 @@ def _apply_own_profile_patch(data: OwnProfilePatch, user: dict):
                     raw_title = item.get('title')
                     raw_description = item.get('description')
                     raw_url = item.get('url')
+                    raw_file_id = item.get('file_id')
                 else:
                     raw_title = getattr(item, 'title', '')
                     raw_description = getattr(item, 'description', '')
                     raw_url = getattr(item, 'url', '')
+                    raw_file_id = getattr(item, 'file_id', '')
                 title = str(raw_title or '').strip()[:200]
                 if not title:
                     continue
+                file_id = str(raw_file_id or '').strip()
+                file_name = ''
+                file_mime = ''
+                file_size = 0
+                if file_id and re.fullmatch(r'[0-9a-f]{64}', file_id):
+                    file_row = c.execute('SELECT name, mime, size FROM portfolio_files WHERE id=? AND owner_id=?', (file_id, user['id'])).fetchone()
+                    if file_row:
+                        file_name = file_row['name'] or 'file'
+                        file_mime = file_row['mime'] or 'application/octet-stream'
+                        file_size = int(file_row['size'] or 0)
+                    else:
+                        file_id = ''
+                else:
+                    file_id = ''
                 clean_portfolio.append({
                     'title': title,
                     'description': str(raw_description or '').strip()[:2000],
                     'url': str(raw_url or '').strip()[:1000],
+                    'file_id': file_id,
+                    'file_name': file_name if file_id else '',
+                    'file_mime': file_mime if file_id else '',
+                    'file_size': file_size if file_id else 0,
                 })
             c.execute('UPDATE people SET portfolio=? WHERE id=?', (json.dumps(clean_portfolio[:30], ensure_ascii=False), user['id']))
         updated = c.execute('SELECT * FROM people WHERE id=?', (user['id'],)).fetchone()

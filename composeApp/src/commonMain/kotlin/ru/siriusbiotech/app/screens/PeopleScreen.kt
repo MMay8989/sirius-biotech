@@ -65,6 +65,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.formatPortfolioFileSize
 import ru.siriusbiotech.app.data.Meeting
 import ru.siriusbiotech.app.data.Person
 import ru.siriusbiotech.app.data.Route
@@ -99,6 +100,7 @@ import ru.siriusbiotech.app.design.WireIcons
 import ru.siriusbiotech.app.design.WireStatus
 import ru.siriusbiotech.app.design.WireStatusTone
 import ru.siriusbiotech.app.design.WireText
+import ru.siriusbiotech.app.rememberFileOpener
 import ru.siriusbiotech.app.design.horizontalSwipe
 import ru.siriusbiotech.app.design.rememberPhotoPullConnection
 import ru.siriusbiotech.app.design.rememberPhotoPullState
@@ -1098,6 +1100,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
     var confirmBlock by remember { mutableStateOf(false) }
     var reportOpen by remember { mutableStateOf(false) }
     var reportSent by remember { mutableStateOf(false) }
+    val fileOpener = rememberFileOpener()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1288,6 +1291,47 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                    if (item.fileId.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 8.dp)
+                                                .clip(SiriusShape)
+                                                .background(SiriusColors.SoftBg)
+                                                .border(1.dp, SiriusColors.Line, SiriusShape)
+                                                .clickable { state.openPortfolioFile(item) { fileOpener(it) } }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = WireIcons.FileText,
+                                                contentDescription = null,
+                                                tint = SiriusColors.TealDark,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                WireText(
+                                                    text = item.fileName.ifBlank { "Файл" },
+                                                    size = 12.5.sp,
+                                                    lineHeight = 16.sp,
+                                                    weight = FontWeight.SemiBold,
+                                                    color = SiriusColors.Ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (item.fileSize > 0) {
+                                                    WireText(
+                                                        text = formatPortfolioFileSize(item.fileSize),
+                                                        size = 11.sp,
+                                                        lineHeight = 14.sp,
+                                                        color = SiriusColors.Muted,
+                                                    )
+                                                }
+                                            }
+                                            WireText("→", size = 14.sp, lineHeight = 17.sp, color = SiriusColors.Muted)
+                                        }
                                     }
                                 }
                             }
