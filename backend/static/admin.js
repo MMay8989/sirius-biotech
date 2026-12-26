@@ -888,9 +888,58 @@ async function v1Api(path, method = 'GET', body, {auth = true} = {}) {
   return data;
 }
 
+const REMOVED_SECTIONS = new Set(['components', 'audit']);
+
+function resolveSafeSection(raw) {
+  const sec = String(raw || '').trim();
+  if (!sec || REMOVED_SECTIONS.has(sec) || !sections[sec]) return 'sessions';
+  return sec;
+}
+
+function syncActiveNav(section = kind) {
+  const activeKind = section === 'recovery' ? 'people' : section;
+  document.querySelectorAll('[data-kind]').forEach(btn => {
+    const active = btn.dataset.kind === activeKind;
+    btn.classList.toggle('selected', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+}
+
+function selectSection(nextSection) {
+  kind = resolveSafeSection(nextSection);
+  feedbackOffset = 0;
+  if ($('search')) $('search').value = '';
+  if ($('feedback-session')) $('feedback-session').value = '';
+  if ($('question-status')) $('question-status').value = '';
+  if ($('exhibitor-category')) $('exhibitor-category').value = '';
+  if ($('audit-action')) $('audit-action').value = '';
+  syncActiveNav(kind);
+  const content = $('content-area');
+  if (content) {
+    content.classList.remove('mss-spring-in');
+    void content.offsetWidth;
+    content.classList.add('mss-spring-in');
+  }
+  return load();
+}
+
 function showWorkspace(user) {
   profile = user;
   if (isViewer()) apiAuth.clear();
+  if (typeof location !== 'undefined' && location.hash) {
+    const hashSec = location.hash.replace(/^#/, '').trim();
+    if (REMOVED_SECTIONS.has(hashSec)) {
+      kind = 'sessions';
+      if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+        try { history.replaceState(null, '', '#sessions'); } catch {}
+      }
+    } else if (sections[hashSec]) {
+      kind = hashSec;
+    }
+  }
+  kind = resolveSafeSection(kind);
+  syncActiveNav(kind);
   updateUserBadge(user);
   $('login').hidden = true;
   $('workspace').hidden = false;
@@ -2272,12 +2321,14 @@ const mapEditor = (() => {
   // Pointer & gesture state
   const activePointers = new Map();
   let pinchState = null;
-  let pointerAction = null; // {type: 'pan' | 'drag-poi', startX, startY, moved, origTx, origTy, poi, origLocalX, origLocalY}
+  let pointerAction = null; // {type: 'pan' | 'drag-poi' | 'drag-closure-center' | 'resize-closure-radius' | 'drag-poly-vertex', ...}
   let hoverLocal = null;
   let hoverCanvas = null;
   let hoverPoiId = null;
   let hoverClosureId = null;
   let hoverZoneId = null;
+  let hoverHandle = null;
+  let quickMenuLocal = null;
   let spacePanning = false;
   let lastClickStamp = 0;
   let lastClickPos = null;
@@ -3248,20 +3299,22 @@ const mapEditor = (() => {
     // Dynamic Admin Masked Zones (#DAEEEC fill + subtle dashed #0F9D8A border in Admin)
     if (layers.zones) {
       zones.forEach(z => {
-        const poly = Array.isArray(z.polygon) ? z.polygon : [];
-        if (poly.length < 3) return;
         const isSel = mode === 'zones' && z.id === selectedZoneId;
-        const isHov = mode === 'zones' && z.id === hoverZoneId;
+        const isHov = (mode === 'zones' || mode === 'view') && z.id === hoverZoneId;
+        const poly = (isSel && !isViewer() && zoneDraftPoly.length >= 3)
+          ? zoneDraftPoly
+          : (Array.isArray(z.polygon) ? z.polygon : []);
+        if (poly.length < 3) return;
         ctx.save();
         drawPolygonCanvas(poly);
         ctx.fillStyle = z.active ? 'rgba(218, 238, 236, 0.92)' : 'rgba(143, 157, 173, 0.24)';
         ctx.fill();
         ctx.setLineDash([7, 5]);
-        ctx.lineWidth = isSel ? 2.6 : isHov ? 2.2 : 1.7;
-        ctx.strokeStyle = isSel ? '#356AFF' : z.active ? '#0F9D8A' : '#8F9DAD';
+        ctx.lineWidth = isSel ? 2.6 : isHov ? 2.4 : 1.7;
+        ctx.strokeStyle = isSel ? '#356AFF' : isHov ? '#356AFF' : z.active ? '#0F9D8A' : '#8F9DAD';
         ctx.stroke();
         ctx.setLineDash([]);
-        if (isSel) {
+        if (isSel && isViewer()) {
           poly.forEach(pt => {
             const [vx, vy] = localToCanvas(pt[0], pt[1]);
             ctx.beginPath();
@@ -3277,7 +3330,14 @@ const mapEditor = (() => {
         const [clx, cly] = polygonCentroid(poly);
         const [cx, cy] = localToCanvas(clx, cly);
         const lbl = z.active ? z.label : z.label + ' (выкл.)';
-        drawPillLabel(cx, cy, lbl, 'rgba(255, 255, 255, 0.94)', z.active ? '#0B7A6B' : '#8F9DAD', z.active ? '#9ED6CE' : '#D4DAE5');
+        drawPillLabel(
+          cx,
+          cy,
+          lbl,
+          isHov ? '#252650' : 'rgba(255, 255, 255, 0.94)',
+          isHov ? '#FFFFFF' : (z.active ? '#0B7A6B' : '#8F9DAD'),
+          isHov ? null : (z.active ? '#9ED6CE' : '#D4DAE5')
+        );
       });
     }
 
@@ -3290,7 +3350,7 @@ const mapEditor = (() => {
     if (layers.closures) {
       closures.forEach(c => {
         const isSel = mode === 'closures' && c.id === selectedClosureId;
-        const isHov = mode === 'closures' && c.id === hoverClosureId;
+        const isHov = (mode === 'closures' || mode === 'view') && c.id === hoverClosureId;
         const active = Boolean(c.active);
         const strokeMain = active ? '#EF4444' : '#8F9DAD';
         const fillCol = active ? 'rgba(239, 68, 68, 0.22)' : 'rgba(143, 157, 173, 0.22)';
@@ -3326,29 +3386,79 @@ const mapEditor = (() => {
           ctx.strokeStyle = '#FFFFFF';
           ctx.stroke();
           ctx.setLineDash([]);
-          if (isSel) {
+          if (isSel || isHov) {
             ctx.beginPath();
             ctx.arc(sx, sy, rPx + 4, 0, Math.PI * 2);
-            ctx.strokeStyle = '#252650';
+            ctx.strokeStyle = isSel ? '#252650' : '#356AFF';
             ctx.lineWidth = 1.8;
             ctx.stroke();
           }
-          // Center stop badge
+          // Center stop badge (draggable when selected & non-viewer)
+          const centerHot = isLiveCircleEdit && (pointerAction?.type === 'drag-closure-center' || hoverHandle?.type === 'closure-center');
+          if (centerHot) {
+            ctx.beginPath();
+            ctx.arc(sx, sy, 13, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(53, 106, 255, 0.22)';
+            ctx.fill();
+          }
           ctx.beginPath();
-          ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+          ctx.arc(sx, sy, centerHot ? 10 : 9, 0, Math.PI * 2);
           ctx.fillStyle = strokeMain;
           ctx.fill();
-          ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = 1.8;
+          ctx.strokeStyle = centerHot ? '#356AFF' : '#FFFFFF';
+          ctx.lineWidth = centerHot ? 2.4 : 1.8;
           ctx.stroke();
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(sx - 4.5, sy - 1.4, 9, 2.8);
+
+          // Direct radius resize handle on right perimeter (sx + rPx, sy)
+          if (isLiveCircleEdit) {
+            const rimX = sx + rPx;
+            const rimY = sy;
+            const rimHot = pointerAction?.type === 'resize-closure-radius' || hoverHandle?.type === 'closure-radius';
+            ctx.beginPath();
+            ctx.setLineDash([3, 3]);
+            ctx.moveTo(sx + 10, sy);
+            ctx.lineTo(rimX - 7, rimY);
+            ctx.strokeStyle = 'rgba(53, 106, 255, 0.65)';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            if (rimHot) {
+              ctx.beginPath();
+              ctx.arc(rimX, rimY, 10.5, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(53, 106, 255, 0.22)';
+              ctx.fill();
+            }
+            ctx.beginPath();
+            ctx.arc(rimX, rimY, rimHot ? 7.5 : 6.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fill();
+            ctx.strokeStyle = '#356AFF';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+            ctx.fillStyle = '#356AFF';
+            ctx.font = '700 9px -apple-system, Roboto, Arial, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('↔', rimX, rimY + 0.5);
+          }
           ctx.restore();
 
           const tag = c.title + ' · ' + effR.toFixed(1) + ' м';
-          drawPillLabel(sx, sy - rPx - 14, tag, active ? 'rgba(255,255,255,0.96)' : 'rgba(244,245,247,0.94)', active ? '#B91C1C' : '#64748B', active ? '#FCA5A5' : '#D4DAE5');
+          drawPillLabel(
+            sx,
+            sy - rPx - 14,
+            tag,
+            isHov ? '#252650' : (active ? 'rgba(255,255,255,0.96)' : 'rgba(244,245,247,0.94)'),
+            isHov ? '#FFFFFF' : (active ? '#B91C1C' : '#64748B'),
+            isHov ? null : (active ? '#FCA5A5' : '#D4DAE5')
+          );
         } else if (c.kind === 'polygon' && Array.isArray(c.polygon) && c.polygon.length >= 3) {
-          const pathFn = () => drawPolygonCanvas(c.polygon);
+          const poly = (isSel && closureKind === 'polygon' && !isViewer() && closureDraftPoly.length >= 3)
+            ? closureDraftPoly
+            : c.polygon;
+          const pathFn = () => drawPolygonCanvas(poly);
           ctx.save();
           pathFn();
           ctx.fillStyle = fillCol;
@@ -3367,8 +3477,8 @@ const mapEditor = (() => {
           ctx.strokeStyle = '#FFFFFF';
           ctx.stroke();
           ctx.setLineDash([]);
-          if (isSel) {
-            c.polygon.forEach(pt => {
+          if (isSel && isViewer()) {
+            poly.forEach(pt => {
               const [vx, vy] = localToCanvas(pt[0], pt[1]);
               ctx.beginPath();
               ctx.arc(vx, vy, 4.5, 0, Math.PI * 2);
@@ -3381,9 +3491,16 @@ const mapEditor = (() => {
           }
           ctx.restore();
 
-          const [clx, cly] = polygonCentroid(c.polygon);
+          const [clx, cly] = polygonCentroid(poly);
           const [cx, cy] = localToCanvas(clx, cly);
-          drawPillLabel(cx, cy, c.title, active ? 'rgba(255,255,255,0.96)' : 'rgba(244,245,247,0.94)', active ? '#B91C1C' : '#64748B', active ? '#FCA5A5' : '#D4DAE5');
+          drawPillLabel(
+            cx,
+            cy,
+            c.title,
+            isHov ? '#252650' : (active ? 'rgba(255,255,255,0.96)' : 'rgba(244,245,247,0.94)'),
+            isHov ? '#FFFFFF' : (active ? '#B91C1C' : '#64748B'),
+            isHov ? null : (active ? '#FCA5A5' : '#D4DAE5')
+          );
         }
       });
     }
@@ -3568,9 +3685,16 @@ const mapEditor = (() => {
         }
       }
 
-      // 5b. Draft Polygon Closure
+      // 5b. Draft / Editable Polygon Closure
       if (mode === 'closures' && closureKind === 'polygon' && closureDraftPoly.length > 0) {
-        drawDraftPolygon(closureDraftPoly, closurePolyClosed, '#EF4444', 'rgba(239, 68, 68, 0.22)');
+        if (selectedClosureId && closurePolyClosed && layers.closures) {
+          drawPolygonEditHandles(closureDraftPoly, 'closure');
+        } else {
+          drawDraftPolygon(closureDraftPoly, closurePolyClosed, '#EF4444', 'rgba(239, 68, 68, 0.22)');
+          if (closurePolyClosed && closureDraftPoly.length >= 3) {
+            drawPolygonEditHandles(closureDraftPoly, 'closure');
+          }
+        }
       }
 
       // 5c. Draft New POI
@@ -3598,9 +3722,16 @@ const mapEditor = (() => {
         }
       }
 
-      // 5d. Draft Masked Zone Polygon
+      // 5d. Draft / Editable Masked Zone Polygon
       if (mode === 'zones' && zoneDraftPoly.length > 0) {
-        drawDraftPolygon(zoneDraftPoly, zonePolyClosed, '#0F9D8A', 'rgba(218, 238, 236, 0.85)');
+        if (selectedZoneId && zonePolyClosed && layers.zones) {
+          drawPolygonEditHandles(zoneDraftPoly, 'zone');
+        } else {
+          drawDraftPolygon(zoneDraftPoly, zonePolyClosed, '#0F9D8A', 'rgba(218, 238, 236, 0.85)');
+          if (zonePolyClosed && zoneDraftPoly.length >= 3) {
+            drawPolygonEditHandles(zoneDraftPoly, 'zone');
+          }
+        }
       }
     }
 
@@ -3608,6 +3739,54 @@ const mapEditor = (() => {
     if (vectorMode) {
       drawVectorHud();
     }
+  }
+
+  function drawPolygonEditHandles(points, target) {
+    if (!Array.isArray(points) || points.length < 3) return;
+    ctx.save();
+    // Subtle midpoint '+' insertion handles on each edge
+    for (let i = 0; i < points.length; i++) {
+      const a = points[i];
+      const b = points[(i + 1) % points.length];
+      const [ax, ay] = localToCanvas(a[0], a[1]);
+      const [bx, by] = localToCanvas(b[0], b[1]);
+      if (Math.hypot(bx - ax, by - ay) < 16) continue;
+      const mx = (ax + bx) * 0.5;
+      const my = (ay + by) * 0.5;
+      const hot = hoverHandle?.type === 'poly-midpoint' && hoverHandle.target === target && hoverHandle.insertIndex === i + 1;
+      ctx.beginPath();
+      ctx.arc(mx, my, hot ? 5.5 : 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = hot ? '#BFDBFE' : '#DBEAFE';
+      ctx.fill();
+      ctx.strokeStyle = '#356AFF';
+      ctx.lineWidth = hot ? 1.8 : 1.4;
+      ctx.stroke();
+      ctx.fillStyle = '#356AFF';
+      ctx.font = '700 8.5px -apple-system, Roboto, Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('+', mx, my + 0.4);
+    }
+    // Crisp draggable vertex handles (6px white circle with #356AFF stroke)
+    for (let i = 0; i < points.length; i++) {
+      const [vx, vy] = localToCanvas(points[i][0], points[i][1]);
+      const activeDrag = pointerAction?.type === 'drag-poly-vertex' && pointerAction.target === target && pointerAction.index === i;
+      const hot = activeDrag || (hoverHandle?.type === 'poly-vertex' && hoverHandle.target === target && hoverHandle.index === i);
+      if (hot) {
+        ctx.beginPath();
+        ctx.arc(vx, vy, 10, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(53, 106, 255, 0.22)';
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.arc(vx, vy, hot ? 7 : 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.strokeStyle = '#356AFF';
+      ctx.lineWidth = hot ? 2.6 : 2.1;
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   function drawDraftPolygon(points, isClosed, strokeColor, fillColor) {
@@ -3708,6 +3887,82 @@ const mapEditor = (() => {
     return null;
   }
 
+  function getEditableCircleClosure() {
+    if (isViewer() || mode !== 'closures' || !selectedClosureId || closureKind !== 'circle') return null;
+    const c = (state?.closures || []).find(item => item.id === selectedClosureId);
+    const center = Array.isArray(closureDraftCenter)
+      ? closureDraftCenter
+      : (c && isFiniteNum(c.x) && isFiniteNum(c.y) ? [Number(c.x), Number(c.y)] : null);
+    if (!center) return null;
+    const radius = isFiniteNum(closureDraftRadius) ? Number(closureDraftRadius) : (Number(c?.radius_m) || 4.0);
+    const [sx, sy] = localToCanvas(center[0], center[1]);
+    const rPx = Math.max(10, metresToCanvasPx(radius));
+    return {id: selectedClosureId, closure: c, center, radius, sx, sy, rPx, rimX: sx + rPx, rimY: sy};
+  }
+
+  function getEditablePolygon() {
+    if (isViewer()) return null;
+    if (mode === 'closures' && closureKind === 'polygon' && closureDraftPoly.length >= 3 && closurePolyClosed) {
+      return {target: 'closure', poly: closureDraftPoly, savedId: selectedClosureId};
+    }
+    if (mode === 'zones' && zoneDraftPoly.length >= 3 && zonePolyClosed) {
+      return {target: 'zone', poly: zoneDraftPoly, savedId: selectedZoneId};
+    }
+    return null;
+  }
+
+  function hitTestInteractiveHandle(sx, sy) {
+    const circleInfo = getEditableCircleClosure();
+    if (circleInfo) {
+      if (Math.hypot(sx - circleInfo.rimX, sy - circleInfo.rimY) <= 12) {
+        return {type: 'closure-radius', info: circleInfo};
+      }
+      if (Math.hypot(sx - circleInfo.sx, sy - circleInfo.sy) <= 14) {
+        return {type: 'closure-center', info: circleInfo};
+      }
+    }
+    const polyInfo = getEditablePolygon();
+    if (polyInfo) {
+      const {target, poly, savedId} = polyInfo;
+      let bestV = -1;
+      let bestVD = 11;
+      for (let i = 0; i < poly.length; i++) {
+        const [vx, vy] = localToCanvas(poly[i][0], poly[i][1]);
+        const d = Math.hypot(sx - vx, sy - vy);
+        if (d <= bestVD) {
+          bestVD = d;
+          bestV = i;
+        }
+      }
+      if (bestV >= 0) {
+        return {type: 'poly-vertex', target, poly, savedId, index: bestV};
+      }
+      let bestM = -1;
+      let bestMD = 9;
+      let bestLocal = null;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        const [ax, ay] = localToCanvas(a[0], a[1]);
+        const [bx, by] = localToCanvas(b[0], b[1]);
+        if (Math.hypot(bx - ax, by - ay) < 16) continue;
+        const mxL = (a[0] + b[0]) * 0.5;
+        const myL = (a[1] + b[1]) * 0.5;
+        const [mx, my] = localToCanvas(mxL, myL);
+        const d = Math.hypot(sx - mx, sy - my);
+        if (d <= bestMD) {
+          bestMD = d;
+          bestM = i + 1;
+          bestLocal = [round2(mxL), round2(myL)];
+        }
+      }
+      if (bestM >= 0) {
+        return {type: 'poly-midpoint', target, poly, savedId, insertIndex: bestM, local: bestLocal};
+      }
+    }
+    return null;
+  }
+
   /* ---- UI Hint & Cursor Sync ---- */
 
   function syncCanvasHint() {
@@ -3721,11 +3976,11 @@ const mapEditor = (() => {
     if (mode === 'closures') {
       if (closureKind === 'polygon') {
         text = closurePolyClosed
-          ? 'Контур перекрытия замкнут — заполните название и нажмите «Сохранить перекрытие».'
-          : 'Полигон перекрытия: клик — вершина · двойной клик или Enter — замкнуть · Esc — сброс';
+          ? 'Перетаскивайте вершины, кликайте + на гранях или Alt+клик / ПКМ по вершине для удаления.'
+          : 'Полигон перекрытия: клик — вершина · двойной клик или Enter — замкнуть · Ctrl+Z — шаг назад · Esc — сброс';
       } else {
         text = selectedClosureId
-          ? 'Редактирование перекрытия: клик по карте перенесёт центр · или выберите другое перекрытие'
+          ? 'Потяните центр для переноса или маркер ↔ на краю для изменения радиуса'
           : 'Клик по карте ставит круговое перекрытие (радиус регулируется слайдером справа)';
       }
     } else if (mode === 'pois') {
@@ -3734,8 +3989,8 @@ const mapEditor = (() => {
         : 'Кликните на маркер для редактирования или перетащите его мышью прямо по схеме';
     } else if (mode === 'zones') {
       text = zonePolyClosed
-        ? 'Скрытая зона замкнута — укажите название и нажмите «Сохранить зону».'
-        : 'Скрытая зона: кликайте вершины многоугольника · двойной клик или Enter — замкнуть · Esc — сброс';
+        ? 'Перетаскивайте вершины, кликайте + на гранях или Alt+клик / ПКМ по вершине для удаления.'
+        : 'Скрытая зона: кликайте вершины многоугольника · двойной клик или Enter — замкнуть · Ctrl+Z — шаг назад';
     }
     hint.textContent = text;
     hint.hidden = !text;
@@ -3743,7 +3998,20 @@ const mapEditor = (() => {
 
   function syncCursor() {
     if (!canvas) return;
-    canvas.classList.remove('is-grabbing', 'is-crosshair', 'is-pointer');
+    canvas.classList.remove('is-grabbing', 'is-crosshair', 'is-pointer', 'is-move', 'is-ew-resize');
+    if (pointerAction?.type === 'resize-closure-radius' || hoverHandle?.type === 'closure-radius') {
+      canvas.classList.add('is-ew-resize');
+      return;
+    }
+    if (pointerAction?.type === 'drag-closure-center' || pointerAction?.type === 'drag-poly-vertex' ||
+        hoverHandle?.type === 'closure-center' || hoverHandle?.type === 'poly-vertex') {
+      canvas.classList.add('is-move');
+      return;
+    }
+    if (hoverHandle?.type === 'poly-midpoint') {
+      canvas.classList.add('is-pointer');
+      return;
+    }
     if (pointerAction?.type === 'pan' || spacePanning) {
       canvas.classList.add('is-grabbing');
       return;
@@ -3752,7 +4020,11 @@ const mapEditor = (() => {
       canvas.classList.add('is-grabbing');
       return;
     }
-    if ((mode === 'pois' || mode === 'view') && hoverPoiId && !addingPoi) {
+    if (mode === 'view' && (hoverPoiId || hoverClosureId || hoverZoneId)) {
+      canvas.classList.add('is-pointer');
+      return;
+    }
+    if (mode === 'pois' && hoverPoiId && !addingPoi) {
       canvas.classList.add('is-pointer');
       return;
     }
@@ -3809,6 +4081,7 @@ const mapEditor = (() => {
     mode = ['view', 'closures', 'pois', 'zones'].includes(nextMode) ? nextMode : 'view';
     addingPoi = false;
     draftNewPoiPos = null;
+    hoverHandle = null;
     document.querySelectorAll('[data-map-mode]').forEach(btn => {
       const active = btn.dataset.mapMode === mode;
       btn.classList.toggle('selected', active);
@@ -4264,6 +4537,102 @@ const mapEditor = (() => {
     syncCanvasHint();
   }
 
+  /* ---- Quick Context Menu & Search Jump Dropdown ---- */
+
+  function hideQuickMenu() {
+    const menu = $('map-quick-menu');
+    if (menu) menu.hidden = true;
+    quickMenuLocal = null;
+  }
+
+  function openQuickMenu(sx, sy, lx, ly) {
+    const menu = $('map-quick-menu');
+    if (!menu || isViewer()) return;
+    setLayersPopoverOpen(false);
+    hideSearchResults();
+    quickMenuLocal = [round2(lx), round2(ly)];
+    menu.hidden = false;
+    const menuW = menu.offsetWidth || 216;
+    const menuH = menu.offsetHeight || 124;
+    const left = Math.max(8, Math.min(Math.max(8, viewW - menuW - 8), Math.round(sx)));
+    const top = Math.max(8, Math.min(Math.max(8, viewH - menuH - 8), Math.round(sy)));
+    const qx = Math.max(0, Math.min(20, Math.round((left / Math.max(1, viewW)) * 20)));
+    const qy = Math.max(0, Math.min(20, Math.round((top / Math.max(1, viewH)) * 20)));
+    menu.setAttribute('data-qx', String(qx));
+    menu.setAttribute('data-qy', String(qy));
+  }
+
+  function hideSearchResults() {
+    const box = $('map-search-results');
+    if (!box) return;
+    box.hidden = true;
+    box.replaceChildren();
+  }
+
+  function renderSearchDropdown() {
+    const box = $('map-search-results');
+    if (!box) return;
+    const q = searchQuery.trim().toLocaleLowerCase('ru');
+    if (!q || !state) {
+      hideSearchResults();
+      return;
+    }
+    const matches = [];
+    for (const poi of (state.merged_places || [])) {
+      const hay = [poi.name, poi.shortName, poi.short_name, poi.id, POI_CATEGORIES[poi.category], poi.description, poi.partner_id, poiBoothNumber(poi)]
+        .filter(Boolean).join(' ').toLocaleLowerCase('ru');
+      if (!hay.includes(q)) continue;
+      const [lx, ly] = poiLocalXY(poi);
+      const title = poi.name || poi.shortName || poi.id;
+      const prefix = title.toLocaleLowerCase('ru').startsWith(q) ? 0 : 1;
+      matches.push({kind: 'poi', obj: poi, title, meta: POI_CATEGORIES[poi.category] || 'Точка', lx, ly, rank: prefix});
+    }
+    for (const c of (state.closures || [])) {
+      const hay = [c.title, c.reason, 'перекрытие'].filter(Boolean).join(' ').toLocaleLowerCase('ru');
+      if (!hay.includes(q)) continue;
+      let lx = 0;
+      let ly = 0;
+      if (c.kind === 'circle' && isFiniteNum(c.x) && isFiniteNum(c.y)) {
+        lx = Number(c.x);
+        ly = Number(c.y);
+      } else if (Array.isArray(c.polygon) && c.polygon.length) {
+        [lx, ly] = polygonCentroid(c.polygon);
+      }
+      const title = c.title || 'Перекрытие';
+      const prefix = title.toLocaleLowerCase('ru').startsWith(q) ? 0 : 1;
+      matches.push({kind: 'closure', obj: c, title, meta: 'Перекрытие', lx, ly, rank: prefix});
+    }
+    for (const z of (state.masked_zones || [])) {
+      const hay = [z.label, 'скрытая зона'].filter(Boolean).join(' ').toLocaleLowerCase('ru');
+      if (!hay.includes(q)) continue;
+      const [lx, ly] = (Array.isArray(z.polygon) && z.polygon.length) ? polygonCentroid(z.polygon) : [0, 0];
+      const title = z.label || 'Скрытая зона';
+      const prefix = title.toLocaleLowerCase('ru').startsWith(q) ? 0 : 1;
+      matches.push({kind: 'zone', obj: z, title, meta: 'Скрытая зона', lx, ly, rank: prefix});
+    }
+    matches.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title, 'ru'));
+    const top = matches.slice(0, 8);
+    if (!top.length) {
+      hideSearchResults();
+      return;
+    }
+    box.replaceChildren(...top.map(item => {
+      const btn = el('button', undefined, 'map-search-hit');
+      btn.type = 'button';
+      btn.setAttribute('role', 'option');
+      btn.append(el('span', item.title), el('span', item.meta, 'map-search-hit-meta'));
+      btn.addEventListener('click', () => {
+        hideSearchResults();
+        focusLocal(item.lx, item.ly, 0.85);
+        if (item.kind === 'poi') selectPoi(item.obj);
+        else if (item.kind === 'closure') editClosure(item.obj);
+        else if (item.kind === 'zone') editZone(item.obj);
+      });
+      return btn;
+    }));
+    box.hidden = false;
+  }
+
   /* ---- Pointer Events on Canvas ---- */
 
   function getCanvasCoords(event) {
@@ -4279,8 +4648,17 @@ const mapEditor = (() => {
     if (mode === 'view') {
       const hitPoi = hitTestPoi(sx, sy);
       if (hitPoi) {
-        setMode('pois');
         selectPoi(hitPoi);
+        return;
+      }
+      const hitCls = hitTestClosure(sx, sy);
+      if (hitCls) {
+        editClosure(hitCls);
+        return;
+      }
+      const hitZn = hitTestZone(sx, sy);
+      if (hitZn) {
+        editZone(hitZn);
       }
       return;
     }
@@ -4431,7 +4809,7 @@ const mapEditor = (() => {
       await api('/admin/api/map/pois/' + pathId(poi.id), 'PATCH', {x, y});
       await reloadState();
       const updated = (state?.merged_places || []).find(p => p.id === poi.id);
-      if (updated) selectPoi(updated);
+      if (updated && (mode === 'pois' || selectedPoiId === poi.id)) selectPoi(updated);
       status(`Точка «${poi.name}» перемещена (${x.toFixed(1)}, ${y.toFixed(1)} м).`);
     } catch (error) {
       if (!error?.sessionExpired) status(error.message, true);
@@ -4439,17 +4817,99 @@ const mapEditor = (() => {
     }
   }
 
+  async function commitClosureCircleUpdate(id, patch, toastMsg, rollbackFn) {
+    try {
+      await api('/admin/api/map/closures/' + pathId(id), 'PATCH', patch);
+      await reloadState();
+      const updated = (state?.closures || []).find(c => c.id === id);
+      if (updated && selectedClosureId === id) editClosure(updated);
+      status(toastMsg);
+    } catch (error) {
+      if (typeof rollbackFn === 'function') rollbackFn();
+      if (!error?.sessionExpired) status(error.message, true);
+      scheduleDraw();
+    }
+  }
+
+  async function commitPolygonUpdate(target, id, poly, toastMsg, rollbackPoly = null) {
+    const normalized = poly.map(p => [round2(p[0]), round2(p[1])]);
+    const url = target === 'closure'
+      ? '/admin/api/map/closures/' + pathId(id)
+      : '/admin/api/map/zones/' + pathId(id);
+    try {
+      await api(url, 'PATCH', {polygon: normalized});
+      await reloadState();
+      if (target === 'closure') {
+        const updated = (state?.closures || []).find(c => c.id === id);
+        if (updated && selectedClosureId === id) editClosure(updated);
+      } else {
+        const updated = (state?.masked_zones || []).find(z => z.id === id);
+        if (updated && selectedZoneId === id) editZone(updated);
+      }
+      status(toastMsg || (target === 'closure' ? 'Контур перекрытия обновлён.' : 'Контур скрытой зоны обновлён.'));
+    } catch (error) {
+      if (rollbackPoly) {
+        if (target === 'closure') {
+          closureDraftPoly = rollbackPoly.map(p => [p[0], p[1]]);
+          closurePolyClosed = closureDraftPoly.length >= 3;
+          syncClosurePolyUI();
+        } else {
+          zoneDraftPoly = rollbackPoly.map(p => [p[0], p[1]]);
+          zonePolyClosed = zoneDraftPoly.length >= 3;
+          syncZonePolyUI();
+        }
+      }
+      if (!error?.sessionExpired) status(error.message, true);
+      scheduleDraw();
+    }
+  }
+
+  function removePolygonVertex(handle) {
+    if (!handle || handle.type !== 'poly-vertex' || isViewer()) return false;
+    if (handle.poly.length <= 3) {
+      status('В полигоне должно остаться минимум 3 вершины.', true);
+      return true;
+    }
+    const rollback = handle.poly.map(p => [p[0], p[1]]);
+    handle.poly.splice(handle.index, 1);
+    if (handle.target === 'closure') syncClosurePolyUI();
+    else syncZonePolyUI();
+    hoverHandle = null;
+    syncCursor();
+    scheduleDraw();
+    if (handle.savedId) {
+      commitPolygonUpdate(handle.target, handle.savedId, handle.poly, 'Вершина удалена.', rollback);
+    } else {
+      status('Вершина удалена.');
+    }
+    return true;
+  }
+
   function bindCanvasEvents() {
     canvas.addEventListener('wheel', event => {
       event.preventDefault();
+      hideQuickMenu();
       const [sx, sy] = getCanvasCoords(event);
       const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
       zoomAt(factor, sx, sy);
     }, {passive: false});
 
-    canvas.addEventListener('contextmenu', event => event.preventDefault());
+    canvas.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      if (isViewer()) return;
+      const [sx, sy] = getCanvasCoords(event);
+      const h = hitTestInteractiveHandle(sx, sy);
+      if (h?.type === 'poly-vertex') {
+        hideQuickMenu();
+        removePolygonVertex(h);
+        return;
+      }
+      const [lx, ly] = canvasToLocal(sx, sy);
+      openQuickMenu(sx, sy, lx, ly);
+    });
 
     canvas.addEventListener('pointerdown', event => {
+      if (event.button !== 2) hideQuickMenu();
       canvas.setPointerCapture(event.pointerId);
       const [sx, sy] = getCanvasCoords(event);
       activePointers.set(event.pointerId, {x: sx, y: sy});
@@ -4467,7 +4927,74 @@ const mapEditor = (() => {
       }
 
       const forcePan = event.button === 1 || event.button === 2 || spacePanning;
-      if (!forcePan && mode === 'pois' && !addingPoi && !isViewer()) {
+      if (!forcePan && !isViewer()) {
+        const h = hitTestInteractiveHandle(sx, sy);
+        if (h?.type === 'closure-radius') {
+          pointerAction = {
+            type: 'resize-closure-radius',
+            startX: sx,
+            startY: sy,
+            moved: false,
+            id: h.info.id,
+            center: [...h.info.center],
+            origRadius: h.info.radius
+          };
+          syncCursor();
+          return;
+        }
+        if (h?.type === 'closure-center') {
+          pointerAction = {
+            type: 'drag-closure-center',
+            startX: sx,
+            startY: sy,
+            moved: false,
+            id: h.info.id,
+            origCenter: [...h.info.center]
+          };
+          syncCursor();
+          return;
+        }
+        if (h?.type === 'poly-vertex') {
+          if (event.altKey) {
+            removePolygonVertex(h);
+            return;
+          }
+          pointerAction = {
+            type: 'drag-poly-vertex',
+            startX: sx,
+            startY: sy,
+            moved: false,
+            inserted: false,
+            target: h.target,
+            savedId: h.savedId,
+            index: h.index,
+            origPoly: h.poly.map(p => [p[0], p[1]])
+          };
+          syncCursor();
+          return;
+        }
+        if (h?.type === 'poly-midpoint') {
+          const origPoly = h.poly.map(p => [p[0], p[1]]);
+          h.poly.splice(h.insertIndex, 0, [...h.local]);
+          if (h.target === 'closure') syncClosurePolyUI();
+          else syncZonePolyUI();
+          pointerAction = {
+            type: 'drag-poly-vertex',
+            startX: sx,
+            startY: sy,
+            moved: false,
+            inserted: true,
+            target: h.target,
+            savedId: h.savedId,
+            index: h.insertIndex,
+            origPoly
+          };
+          syncCursor();
+          scheduleDraw();
+          return;
+        }
+      }
+      if (!forcePan && (mode === 'pois' || mode === 'view') && !addingPoi && !isViewer()) {
         const hit = hitTestPoi(sx, sy);
         if (hit) {
           const [ox, oy] = poiLocalXY(hit);
@@ -4508,7 +5035,8 @@ const mapEditor = (() => {
       if (pointerAction) {
         const dx = sx - pointerAction.startX;
         const dy = sy - pointerAction.startY;
-        if (!pointerAction.moved && Math.hypot(dx, dy) > 5) {
+        const moveThresh = pointerAction.inserted ? 2 : 5;
+        if (!pointerAction.moved && Math.hypot(dx, dy) > moveThresh) {
           pointerAction.moved = true;
         }
         if (pointerAction.moved) {
@@ -4525,6 +5053,26 @@ const mapEditor = (() => {
             }
             syncCursor();
             scheduleDraw();
+          } else if (pointerAction.type === 'resize-closure-radius') {
+            const distM = Math.hypot(hoverLocal[0] - pointerAction.center[0], hoverLocal[1] - pointerAction.center[1]);
+            closureDraftRadius = Math.max(0.5, Math.min(60, Math.round(distM * 2) / 2));
+            if ($('closure-radius')) $('closure-radius').value = String(closureDraftRadius);
+            if ($('closure-radius-val')) $('closure-radius-val').textContent = closureDraftRadius.toFixed(1) + ' м';
+            syncCursor();
+            scheduleDraw();
+          } else if (pointerAction.type === 'drag-closure-center') {
+            closureDraftCenter = [round2(hoverLocal[0]), round2(hoverLocal[1])];
+            if ($('closure-x')) $('closure-x').value = String(closureDraftCenter[0]);
+            if ($('closure-y')) $('closure-y').value = String(closureDraftCenter[1]);
+            syncCursor();
+            scheduleDraw();
+          } else if (pointerAction.type === 'drag-poly-vertex') {
+            const poly = pointerAction.target === 'closure' ? closureDraftPoly : zoneDraftPoly;
+            if (poly && poly[pointerAction.index]) {
+              poly[pointerAction.index] = [round2(hoverLocal[0]), round2(hoverLocal[1])];
+              syncCursor();
+              scheduleDraw();
+            }
           }
         }
         return;
@@ -4534,11 +5082,23 @@ const mapEditor = (() => {
       const prevPoi = hoverPoiId;
       const prevCls = hoverClosureId;
       const prevZone = hoverZoneId;
-      hoverPoiId = (mode === 'pois' || mode === 'view') ? (hitTestPoi(sx, sy)?.id || null) : null;
-      hoverClosureId = mode === 'closures' ? (hitTestClosure(sx, sy)?.id || null) : null;
-      hoverZoneId = mode === 'zones' ? (hitTestZone(sx, sy)?.id || null) : null;
+      const prevHandleKey = hoverHandle ? `${hoverHandle.type}:${hoverHandle.target || ''}:${hoverHandle.index ?? hoverHandle.insertIndex ?? ''}` : '';
+      hoverHandle = hitTestInteractiveHandle(sx, sy);
+      const nextHandleKey = hoverHandle ? `${hoverHandle.type}:${hoverHandle.target || ''}:${hoverHandle.index ?? hoverHandle.insertIndex ?? ''}` : '';
+      if (mode === 'view') {
+        const hPoi = hitTestPoi(sx, sy);
+        const hCls = hPoi ? null : hitTestClosure(sx, sy);
+        const hZn = (hPoi || hCls) ? null : hitTestZone(sx, sy);
+        hoverPoiId = hPoi?.id || null;
+        hoverClosureId = hCls?.id || null;
+        hoverZoneId = hZn?.id || null;
+      } else {
+        hoverPoiId = mode === 'pois' ? (hitTestPoi(sx, sy)?.id || null) : null;
+        hoverClosureId = mode === 'closures' ? (hitTestClosure(sx, sy)?.id || null) : null;
+        hoverZoneId = mode === 'zones' ? (hitTestZone(sx, sy)?.id || null) : null;
+      }
       syncCursor();
-      if (prevPoi !== hoverPoiId || prevCls !== hoverClosureId || prevZone !== hoverZoneId ||
+      if (prevPoi !== hoverPoiId || prevCls !== hoverClosureId || prevZone !== hoverZoneId || prevHandleKey !== nextHandleKey ||
           (mode === 'closures' && (!selectedClosureId || closureDraftPoly.length > 0)) ||
           (mode === 'pois' && addingPoi) ||
           (mode === 'zones' && zoneDraftPoly.length > 0)) {
@@ -4557,6 +5117,22 @@ const mapEditor = (() => {
         if (act?.type === 'drag-poi' && selectedPoiId === act.poi?.id) {
           if ($('poi-x')) $('poi-x').value = String(round2(act.origLocalX));
           if ($('poi-y')) $('poi-y').value = String(round2(act.origLocalY));
+        } else if (act?.type === 'resize-closure-radius') {
+          closureDraftRadius = act.origRadius;
+          if ($('closure-radius')) $('closure-radius').value = String(closureDraftRadius);
+          if ($('closure-radius-val')) $('closure-radius-val').textContent = closureDraftRadius.toFixed(1) + ' м';
+        } else if (act?.type === 'drag-closure-center') {
+          closureDraftCenter = [...act.origCenter];
+          if ($('closure-x')) $('closure-x').value = String(closureDraftCenter[0]);
+          if ($('closure-y')) $('closure-y').value = String(closureDraftCenter[1]);
+        } else if (act?.type === 'drag-poly-vertex') {
+          if (act.target === 'closure') {
+            closureDraftPoly = act.origPoly.map(p => [p[0], p[1]]);
+            syncClosurePolyUI();
+          } else {
+            zoneDraftPoly = act.origPoly.map(p => [p[0], p[1]]);
+            syncZonePolyUI();
+          }
         }
         syncCursor();
         scheduleDraw();
@@ -4574,6 +5150,60 @@ const mapEditor = (() => {
           commitPoiDrag(act.poi, dragged.x, dragged.y);
         } else {
           selectPoi(act.poi);
+        }
+        syncCursor();
+        scheduleDraw();
+        return;
+      }
+
+      if (act.type === 'resize-closure-radius') {
+        if (act.moved && act.id) {
+          const nextR = closureDraftRadius;
+          commitClosureCircleUpdate(
+            act.id,
+            {radius_m: nextR},
+            `Радиус перекрытия обновлён: ${nextR.toFixed(1)} м.`,
+            () => {
+              closureDraftRadius = act.origRadius;
+              if ($('closure-radius')) $('closure-radius').value = String(closureDraftRadius);
+              if ($('closure-radius-val')) $('closure-radius-val').textContent = closureDraftRadius.toFixed(1) + ' м';
+            }
+          );
+        }
+        syncCursor();
+        scheduleDraw();
+        return;
+      }
+
+      if (act.type === 'drag-closure-center') {
+        if (act.moved && act.id && Array.isArray(closureDraftCenter)) {
+          const nextCenter = [...closureDraftCenter];
+          commitClosureCircleUpdate(
+            act.id,
+            {x: nextCenter[0], y: nextCenter[1]},
+            `Центр перекрытия перенесён (${nextCenter[0].toFixed(1)}, ${nextCenter[1].toFixed(1)} м).`,
+            () => {
+              closureDraftCenter = [...act.origCenter];
+              if ($('closure-x')) $('closure-x').value = String(closureDraftCenter[0]);
+              if ($('closure-y')) $('closure-y').value = String(closureDraftCenter[1]);
+            }
+          );
+        }
+        syncCursor();
+        scheduleDraw();
+        return;
+      }
+
+      if (act.type === 'drag-poly-vertex') {
+        if ((act.moved || act.inserted) && act.savedId) {
+          const poly = act.target === 'closure' ? closureDraftPoly : zoneDraftPoly;
+          commitPolygonUpdate(
+            act.target,
+            act.savedId,
+            poly,
+            act.inserted ? 'Вершина добавлена и контур обновлён.' : (act.target === 'closure' ? 'Контур перекрытия обновлён.' : 'Контур скрытой зоны обновлён.'),
+            act.origPoly
+          );
         }
         syncCursor();
         scheduleDraw();
@@ -4599,6 +5229,8 @@ const mapEditor = (() => {
       hoverPoiId = null;
       hoverClosureId = null;
       hoverZoneId = null;
+      hoverHandle = null;
+      syncCursor();
       scheduleDraw();
     });
   }
@@ -4626,9 +5258,50 @@ const mapEditor = (() => {
     document.addEventListener('pointerdown', event => {
       const pop = $('map-layers-popover');
       const btn = $('map-layers-btn');
-      if (!pop || pop.hidden) return;
-      if (pop.contains(event.target) || btn?.contains(event.target)) return;
-      setLayersPopoverOpen(false);
+      if (pop && !pop.hidden && !pop.contains(event.target) && !btn?.contains(event.target)) {
+        setLayersPopoverOpen(false);
+      }
+      const qmenu = $('map-quick-menu');
+      if (qmenu && !qmenu.hidden && !qmenu.contains(event.target)) {
+        hideQuickMenu();
+      }
+      const sbox = $('map-search-results');
+      const sinput = $('map-poi-search');
+      if (sbox && !sbox.hidden && !sbox.contains(event.target) && !sinput?.contains(event.target)) {
+        hideSearchResults();
+      }
+    });
+    document.querySelectorAll('[data-quick-add]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (isViewer() || !quickMenuLocal) {
+          hideQuickMenu();
+          return;
+        }
+        const pos = [...quickMenuLocal];
+        const kindAdd = btn.dataset.quickAdd;
+        hideQuickMenu();
+        if (kindAdd === 'closure') {
+          setMode('closures');
+          setClosureKind('circle');
+          resetClosureForm();
+          closureDraftCenter = pos;
+          if ($('closure-x')) $('closure-x').value = String(pos[0]);
+          if ($('closure-y')) $('closure-y').value = String(pos[1]);
+          if ($('closure-title')) $('closure-title').focus();
+          scheduleDraw();
+        } else if (kindAdd === 'poi') {
+          setMode('pois');
+          openNewPoiFormAt(pos[0], pos[1]);
+        } else if (kindAdd === 'zone') {
+          setMode('zones');
+          resetZoneForm();
+          zoneDraftPoly = [pos];
+          zonePolyClosed = false;
+          syncZonePolyUI();
+          syncCanvasHint();
+          scheduleDraw();
+        }
+      });
     });
     document.querySelectorAll('[data-closure-kind]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -4670,7 +5343,11 @@ const mapEditor = (() => {
       renderClosureList();
       renderPoiList();
       renderZoneList();
+      renderSearchDropdown();
       scheduleDraw();
+    });
+    $('map-poi-search')?.addEventListener('focus', () => {
+      if (searchQuery.trim()) renderSearchDropdown();
     });
 
     // Closure form controls
@@ -4988,34 +5665,84 @@ const mapEditor = (() => {
         return;
       }
       if (event.key === 'Escape') {
+        const qmenu = $('map-quick-menu');
+        if (qmenu && !qmenu.hidden) {
+          hideQuickMenu();
+          return;
+        }
+        const sbox = $('map-search-results');
+        if (sbox && !sbox.hidden) {
+          hideSearchResults();
+          return;
+        }
         const pop = $('map-layers-popover');
         if (pop && !pop.hidden) {
           setLayersPopoverOpen(false);
           $('map-layers-btn')?.focus();
           return;
         }
-        if (isViewer() || typing) return;
-        if (addingPoi) {
+        if (typing) return;
+        if (!isViewer() && addingPoi) {
           addingPoi = false;
           draftNewPoiPos = null;
           syncPoiAddButton();
           syncCanvasHint();
           syncCursor();
           scheduleDraw();
-        } else if (mode === 'closures' && closureKind === 'polygon' && closureDraftPoly.length) {
+        } else if (!isViewer() && mode === 'closures' && closureKind === 'polygon' && closureDraftPoly.length && !closurePolyClosed) {
           closureDraftPoly = [];
           closurePolyClosed = false;
           syncClosurePolyUI();
           syncCanvasHint();
           scheduleDraw();
-        } else if (mode === 'zones' && zoneDraftPoly.length) {
+        } else if (!isViewer() && mode === 'zones' && zoneDraftPoly.length && !zonePolyClosed) {
           zoneDraftPoly = [];
           zonePolyClosed = false;
           syncZonePolyUI();
           syncCanvasHint();
           scheduleDraw();
+        } else if (mode !== 'view') {
+          setMode('view');
         }
-      } else if (event.key === 'Backspace' && !typing && !isViewer()) {
+        return;
+      }
+      if (typing) return;
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z' && !isViewer()) {
+        if (mode === 'closures' && closureKind === 'polygon' && closureDraftPoly.length) {
+          event.preventDefault();
+          closureDraftPoly.pop();
+          if (closureDraftPoly.length < 3) closurePolyClosed = false;
+          syncClosurePolyUI();
+          syncCanvasHint();
+          scheduleDraw();
+        } else if (mode === 'zones' && zoneDraftPoly.length) {
+          event.preventDefault();
+          zoneDraftPoly.pop();
+          if (zoneDraftPoly.length < 3) zonePolyClosed = false;
+          syncZonePolyUI();
+          syncCanvasHint();
+          scheduleDraw();
+        }
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (event.key === '+' || event.key === '=') {
+          event.preventDefault();
+          zoomAt(1.25);
+          return;
+        }
+        if (event.key === '-') {
+          event.preventDefault();
+          zoomAt(0.8);
+          return;
+        }
+        if (event.key === '0') {
+          event.preventDefault();
+          fitView();
+          return;
+        }
+      }
+      if (event.key === 'Backspace' && !isViewer()) {
         if (mode === 'closures' && closureKind === 'polygon' && closureDraftPoly.length) {
           event.preventDefault();
           closureDraftPoly.pop();
@@ -5029,7 +5756,7 @@ const mapEditor = (() => {
           syncZonePolyUI();
           scheduleDraw();
         }
-      } else if (event.key === 'Enter' && !typing && !isViewer()) {
+      } else if (event.key === 'Enter' && !isViewer()) {
         if (mode === 'closures' && closureKind === 'polygon' && closureDraftPoly.length >= 3 && !closurePolyClosed) {
           closurePolyClosed = true;
           syncClosurePolyUI();
@@ -5105,6 +5832,8 @@ const mapEditor = (() => {
     selectPoi(null);
     resetZoneForm();
     setLayersPopoverOpen(false);
+    hideQuickMenu();
+    hideSearchResults();
     setMode('view');
     ['closure-delete', 'zone-delete', 'poi-revert', 'poi-form'].forEach(id => {
       if ($(id)) $(id).hidden = true;
@@ -5112,6 +5841,7 @@ const mapEditor = (() => {
     addingPoi = false;
     draftNewPoiPos = null;
     draggingPoi = null;
+    hoverHandle = null;
     cam.fitted = false;
     cam.userMoved = false;
   }
@@ -5405,6 +6135,7 @@ function buildCoreRecordCard(item) {
 }
 
 function render() {
+  if (REMOVED_SECTIONS.has(kind) || !sections[kind]) { selectSection('sessions'); return; }
   if (kind === 'polls') { renderPolls(); return; }
   if (kind === 'exhibitors') { renderExhibitors(); return; }
   if (kind === 'components') { syncViewControls(); renderComponents(); return; }
@@ -5617,6 +6348,12 @@ function syncSectionShell(section) {
 }
 
 async function loadExtended(section, {background = false} = {}) {
+  const safeSection = resolveSafeSection(section);
+  if (safeSection !== section || !isExtendedSection(safeSection)) {
+    kind = safeSection;
+    syncActiveNav(kind);
+    return load({background});
+  }
   const ticket = ++generation;
   const owner = csrf;
   loadingSections++;
@@ -5732,6 +6469,10 @@ async function loadExtended(section, {background = false} = {}) {
 }
 
 async function load({background = false, keepSecret = false} = {}) {
+  if (REMOVED_SECTIONS.has(kind) || !sections[kind]) {
+    kind = 'sessions';
+    syncActiveNav(kind);
+  }
   if (isExtendedSection(kind)) return loadExtended(kind, {background});
   const ticket = ++generation;
   const section = kind;
@@ -5962,27 +6703,21 @@ window.addEventListener('resize', () => {
 
 document.querySelectorAll('[data-kind]').forEach(node => {
   node.onclick = () => {
-    kind = node.dataset.kind;
-    feedbackOffset = 0;
-    $('search').value = '';
-    $('feedback-session').value = '';
-    $('question-status').value = '';
-    if ($('exhibitor-category')) $('exhibitor-category').value = '';
-    if ($('audit-action')) $('audit-action').value = '';
-    document.querySelectorAll('[data-kind]').forEach(btn => {
-      const active = btn === node;
-      btn.classList.toggle('selected', active);
-      if (active) btn.setAttribute('aria-current', 'page');
-      else btn.removeAttribute('aria-current');
-    });
-    const content = $('content-area');
-    if (content) {
-      content.classList.remove('mss-spring-in');
-      void content.offsetWidth;
-      content.classList.add('mss-spring-in');
-    }
-    load();
+    selectSection(node.dataset.kind);
   };
+});
+
+window.addEventListener('hashchange', () => {
+  if (!csrf || !location.hash) return;
+  const hashSec = location.hash.replace(/^#/, '').trim();
+  if (REMOVED_SECTIONS.has(hashSec)) {
+    if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+      try { history.replaceState(null, '', '#sessions'); } catch {}
+    }
+    selectSection('sessions');
+  } else if (sections[hashSec] && hashSec !== kind) {
+    selectSection(hashSec);
+  }
 });
 
 document.querySelectorAll('[data-participant-tab]').forEach(tab => {

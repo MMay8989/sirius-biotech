@@ -106,18 +106,6 @@
               <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M5 4v16M5 5h11l-2 4.5L16 14H5"/></svg></span>
               <span class="nav-text">Жалобы</span>
             </button>
-
-            <span class="nav-divider" aria-hidden="true"></span>
-            <p class="nav-heading nav-heading-sub">Платформа</p>
-
-            <button type="button" data-kind="components">
-              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></span>
-              <span class="nav-text">Компоненты саммита</span>
-            </button>
-            <button type="button" data-kind="audit">
-              <span class="nav-badge" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 12h6M9 16h4"/></svg></span>
-              <span class="nav-text">Журнал аудита</span>
-            </button>
           </nav>
         </div>
       </aside>
@@ -262,6 +250,11 @@
               <canvas id="map-canvas" class="map-canvas" tabindex="0" aria-label="Интерактивная схема 2-го этажа НТУ Сириус"></canvas>
               <div id="map-canvas-hint" class="map-canvas-hint" hidden></div>
               <div id="map-loading-overlay" class="map-loading-overlay" hidden>Загружаем схему 2-го этажа…</div>
+              <div id="map-quick-menu" class="map-quick-menu" role="menu" hidden>
+                <button type="button" role="menuitem" data-quick-add="closure">⊘ Перекрытие здесь</button>
+                <button type="button" role="menuitem" data-quick-add="poi">◉ Новая точка / стенд</button>
+                <button type="button" role="menuitem" data-quick-add="zone">◫ Скрытая зона здесь</button>
+              </div>
             </div>
 
             <!-- Floating Top-Center Editor Tool Dock -->
@@ -322,6 +315,7 @@
               <div class="map-dock-search">
                 <svg class="dock-search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5"/></svg>
                 <input id="map-poi-search" type="search" placeholder="Поиск точки или стенда…" autocomplete="off" aria-label="Поиск на карте">
+                <div id="map-search-results" class="map-search-results" role="listbox" hidden></div>
               </div>
             </div>
 
