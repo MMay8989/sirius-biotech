@@ -2016,9 +2016,7 @@ def public_bootstrap(response: Response):
         result['posts'] = published_posts(c)
         result['partners'] = [item for item in content(c, 'partners') if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
         result['speakers'] = _published_speakers(c)
-        directory_rows = [r for r in c.execute(f"SELECT * FROM people WHERE {_directory_visibility_sql()} ORDER BY name")]
-        result['people'] = [public_person(r, None, c) for r in directory_rows]
-        result['people'].extend(_published_speakers(c))
+        result['people'] = []
         return result
 
 
