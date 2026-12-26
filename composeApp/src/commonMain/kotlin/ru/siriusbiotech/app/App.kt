@@ -29,10 +29,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.geometry.Rect
@@ -43,7 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.delay
 import kotlin.math.max
 import ru.siriusbiotech.app.data.AppRepository
@@ -56,6 +55,7 @@ import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.AppEaseInOut
 import ru.siriusbiotech.app.design.AppMotionFastMs
 import ru.siriusbiotech.app.design.AppMotionMediumMs
+import ru.siriusbiotech.app.design.AppMotionSlowMs
 import ru.siriusbiotech.app.design.BottomTabBar
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
@@ -244,8 +244,14 @@ private fun appSlideTransition(forward: Boolean, durationMs: Int = AppMotionMedi
 
 private sealed interface MainNavDestination {
     data object Tabs : MainNavDestination
-    data class RouteDestination(val route: Route, val key: String) : MainNavDestination
+    data class RouteDestination(
+        val route: Route,
+        val key: String,
+        val stackDepth: Int,
+    ) : MainNavDestination
 }
+
+private enum class NavTransitionStyle { SlideForward, SlideBackward, ProfileCircle }
 
 private class NavRevealState(initial: MainNavDestination) {
     var current: MainNavDestination = initial
@@ -253,6 +259,7 @@ private class NavRevealState(initial: MainNavDestination) {
     var progress by mutableStateOf(1f)
     var generation: Int = 0
     var startBounds: Rect? = null
+    var style: NavTransitionStyle = NavTransitionStyle.SlideForward
     val clipPath: Path = Path()
 }
 
@@ -264,6 +271,28 @@ private fun NavDestinationContent(state: AppState, destination: MainNavDestinati
     }
 }
 
+private fun nextNavStyle(
+    previous: MainNavDestination,
+    target: MainNavDestination,
+): NavTransitionStyle {
+    if (target is MainNavDestination.RouteDestination && target.route == Route.Profile) {
+        return NavTransitionStyle.ProfileCircle
+    }
+    val forward = when (previous) {
+        MainNavDestination.Tabs -> true
+        is MainNavDestination.RouteDestination -> when (target) {
+            MainNavDestination.Tabs -> false
+            is MainNavDestination.RouteDestination ->
+                if (target.stackDepth != previous.stackDepth) {
+                    target.stackDepth > previous.stackDepth
+                } else {
+                    true
+                }
+        }
+    }
+    return if (forward) NavTransitionStyle.SlideForward else NavTransitionStyle.SlideBackward
+}
+
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
 private fun RevealNavHost(
@@ -273,19 +302,28 @@ private fun RevealNavHost(
 ) {
     val reveal = remember { NavRevealState(destination) }
     if (reveal.current != destination) {
+        val previous = reveal.current
         reveal.startBounds = boundsProvider()
-        reveal.outgoing = reveal.current
+        reveal.style = nextNavStyle(previous, destination)
+        reveal.outgoing = previous
         reveal.current = destination
         reveal.progress = 0f
         reveal.generation += 1
     }
     val generation = reveal.generation
+    val style = reveal.style
     LaunchedEffect(generation) {
         if (reveal.outgoing != null) {
             val animation = Animatable(reveal.progress.coerceIn(0f, 1f))
             animation.animateTo(
                 targetValue = 1f,
-                animationSpec = appTween(durationMillis = AppMotionMediumMs),
+                animationSpec = appTween(
+                    durationMillis = if (reveal.style == NavTransitionStyle.ProfileCircle) {
+                        AppMotionSlowMs
+                    } else {
+                        AppMotionMediumMs
+                    },
+                ),
             ) {
                 if (reveal.generation == generation) reveal.progress = value
             }
@@ -296,45 +334,65 @@ private fun RevealNavHost(
         }
     }
     val outgoing = reveal.outgoing
-    Box(modifier = Modifier.fillMaxSize()) {
+    val hasOutgoing = outgoing != null
+    Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
         if (outgoing != null) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            val oldModifier = if (style == NavTransitionStyle.ProfileCircle) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier.fillMaxSize().graphicsLayer {
+                    val eased = AppEaseInOut.transform(reveal.progress.coerceIn(0f, 1f))
+                    translationX = if (style == NavTransitionStyle.SlideForward) {
+                        -size.width * eased
+                    } else {
+                        size.width * eased
+                    }
+                }
+            }
+            Box(modifier = oldModifier) {
                 NavDestinationContent(state, outgoing)
             }
         }
-        Box(
-            modifier = Modifier
+        val incomingModifier = when {
+            !hasOutgoing -> Modifier.fillMaxSize()
+            style == NavTransitionStyle.ProfileCircle -> Modifier
                 .fillMaxSize()
                 .drawWithContent {
                     if (reveal.outgoing != null && reveal.progress < 0.999f) {
-                        val progress = reveal.progress.coerceIn(0f, 1f)
-                        val eased = AppEaseInOut.transform(progress)
-                        val fallbackSize = 58.dp.toPx()
-                        val start = reveal.startBounds?.takeIf { it.width > 0f && it.height > 0f } ?: Rect(
-                            left = size.width / 2f - fallbackSize / 2f,
-                            top = size.height / 2f - fallbackSize / 2f,
-                            right = size.width / 2f + fallbackSize / 2f,
-                            bottom = size.height / 2f + fallbackSize / 2f,
-                        )
-                        val left = lerp(start.left, 0f, eased)
-                        val top = lerp(start.top, 0f, eased)
-                        val right = lerp(start.right, size.width, eased)
-                        val bottom = lerp(start.bottom, size.height, eased)
-                        val startRadius = minOf(10.dp.toPx(), start.width / 2f, start.height / 2f)
-                        val radius = startRadius * (1f - eased)
+                        val eased = AppEaseInOut.transform(reveal.progress.coerceIn(0f, 1f))
+                        val start = reveal.startBounds
+                        val center = if (start != null) {
+                            Offset((start.left + start.right) / 2f, (start.top + start.bottom) / 2f)
+                        } else {
+                            Offset(size.width / 2f, size.height / 2f)
+                        }
+                        val dx = max(center.x, size.width - center.x)
+                        val dy = max(center.y, size.height - center.y)
+                        val radius = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat() * eased
                         reveal.clipPath.reset()
-                        reveal.clipPath.addRoundRect(
-                            RoundRect(
-                                rect = Rect(left, top, right, bottom),
-                                cornerRadius = CornerRadius(radius, radius),
+                        reveal.clipPath.addOval(
+                            Rect(
+                                left = center.x - radius,
+                                top = center.y - radius,
+                                right = center.x + radius,
+                                bottom = center.y + radius,
                             ),
                         )
                         clipPath(reveal.clipPath) { this@drawWithContent.drawContent() }
                     } else {
                         drawContent()
                     }
-                },
-        ) {
+                }
+            else -> Modifier.fillMaxSize().graphicsLayer {
+                val eased = AppEaseInOut.transform(reveal.progress.coerceIn(0f, 1f))
+                translationX = if (style == NavTransitionStyle.SlideForward) {
+                    size.width * (1f - eased)
+                } else {
+                    -size.width * (1f - eased)
+                }
+            }
+        }
+        Box(modifier = incomingModifier) {
             NavDestinationContent(state, destination)
         }
     }
@@ -349,6 +407,7 @@ private fun MainShell(state: AppState) {
         MainNavDestination.RouteDestination(
             route = route,
             key = "${state.stack.size}:${state.stack.joinToString("|") { it.hashCode().toString() }}",
+            stackDepth = state.stack.size,
         )
     }
     val revealSource = LocalNavRevealSource.current

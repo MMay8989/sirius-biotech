@@ -342,6 +342,15 @@ def get_current_user(request: Request) -> dict:
     return _lookup_token_user(auth[7:].strip(), "api")[0]
 
 
+def require_onboarded(request: Request) -> dict:
+    user = get_current_user(request)
+    for mod_name in ("main", "sbs_main"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None and callable(getattr(mod, "require_onboarded_user", None)):
+            return mod.require_onboarded_user(user)
+    return user
+
+
 def require_admin(request: Request) -> dict:
     auth = request.headers.get("authorization", "")
     if auth.startswith("Bearer "):
@@ -575,7 +584,7 @@ def list_polls(
     response: Response,
     session_id: str | None = Query(default=None, max_length=100),
     status: Literal["active", "closed"] | None = Query(default=None),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded),
 ):
     response.headers["Cache-Control"] = "no-store"
     with _get_db() as conn:
@@ -601,7 +610,7 @@ def list_polls(
 def vote_poll(
     poll_id: str,
     data: PollVoteRequest,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded),
 ):
     with _get_db() as conn:
         _ensure_tables(conn)
@@ -769,7 +778,7 @@ def list_session_qa(
     session_id: str,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded),
 ):
     with _get_db() as conn:
         _ensure_tables(conn)
@@ -823,7 +832,7 @@ def list_session_qa(
 def submit_session_qa(
     session_id: str,
     data: SessionQACreateRequest,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded),
 ):
     qa_id = "qa_" + secrets.token_hex(8)
     now = _utcnow_iso()
@@ -855,7 +864,7 @@ def submit_session_qa(
 def toggle_session_qa_upvote(
     session_id: str,
     qa_id: str,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded),
 ):
     with _get_db() as conn:
         _ensure_tables(conn)
@@ -898,7 +907,7 @@ def toggle_session_qa_upvote(
 @router.get("/api/v1/sessions/{session_id}/rating")
 def get_session_rating(
     session_id: str,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded),
 ):
     with _get_db() as conn:
         _ensure_tables(conn)
@@ -910,7 +919,7 @@ def get_session_rating(
 def upsert_session_rating(
     session_id: str,
     data: SessionRatingRequest,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_onboarded),
 ):
     now = _utcnow_iso()
     with _get_db() as conn:

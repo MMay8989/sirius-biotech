@@ -1921,21 +1921,26 @@ fun WireBottomSheet(
                 ),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(SiriusShape)
-                    .background(SiriusColors.Surface)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 30.dp),
-                content = content,
-            )
+            ScaleInFromOrigin(
+                origin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(SiriusShape)
+                        .background(SiriusColors.Surface)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 30.dp),
+                    content = content,
+                )
+            }
         }
     }
 }

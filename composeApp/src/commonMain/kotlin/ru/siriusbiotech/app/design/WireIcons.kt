@@ -289,4 +289,10 @@ object WireIcons {
         emptyList(),
         listOf("M12 3.3l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.2 6.6 20.1l1-6.1L3.2 9.7l6.1-.9z"),
     )
+
+    val Reply: ImageVector = stroke(
+        "reply",
+        "M10 14 4 8l6-6",
+        "M4 8h10a6 6 0 0 1 6 6v2",
+    )
 }

@@ -1,6 +1,12 @@
 package ru.siriusbiotech.app.screens
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.animateColorAsState
@@ -67,6 +73,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,6 +94,8 @@ import ru.siriusbiotech.app.data.Route
 import ru.siriusbiotech.app.data.personCategory
 import ru.siriusbiotech.app.data.personInterests
 import ru.siriusbiotech.app.design.AppCard
+import ru.siriusbiotech.app.design.ScaleInFromOrigin
+import ru.siriusbiotech.app.design.CascadeList
 import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.Avatar
 import ru.siriusbiotech.app.design.CloseButton
@@ -170,22 +179,325 @@ fun PeopleScreen(state: AppState) {
                     onSelect = { state.peopleTab = it },
                 )
                 Spacer(Modifier.height(12.dp))
-                when (state.peopleTab) {
-                    0 -> PeopleSearchTab(state, compact)
-                    1 -> if (state.isGuest) GuestPromptCard(
-                        state = state,
-                        title = "Рекомендации доступны после входа",
-                        text = "Войдите в аккаунт, чтобы видеть персональные рекомендации участников.",
-                    ) else PeopleRecommendationsTab(state, compact)
-                    else -> if (state.isGuest) GuestPromptCard(
-                        state = state,
-                        title = "Встречи доступны после входа",
-                        text = "Войдите в аккаунт, чтобы назначать встречи и управлять заявками.",
-                    ) else MeetingsTab(state, compact)
-                }
+                PeopleBody(state, compact)
                 MainTabBottomSpacer(extra = 28.dp)
             }
         }
+        }
+    }
+}
+
+private data class PeopleRowModel(
+    val kind: Int,
+    val person: Person? = null,
+    val meeting: Meeting? = null,
+    val showHideLink: Boolean = false,
+    val mode: Int = 0,
+)
+
+@Composable
+private fun PeopleBody(state: AppState, compact: Boolean) {
+    val tab = state.peopleTab
+    if (tab == 1 && state.isGuest) {
+        GuestPromptCard(
+            state = state,
+            title = "Рекомендации доступны после входа",
+            text = "Войдите в аккаунт, чтобы видеть персональные рекомендации участников.",
+        )
+        return
+    }
+    if (tab == 2 && state.isGuest) {
+        GuestPromptCard(
+            state = state,
+            title = "Встречи доступны после входа",
+            text = "Войдите в аккаунт, чтобы назначать встречи и управлять заявками.",
+        )
+        return
+    }
+
+    var query by rememberSaveable { mutableStateOf("") }
+    var filtersOpen by remember { mutableStateOf(false) }
+    var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCompany by rememberSaveable { mutableStateOf<String?>(null) }
+    var expandedRecId by remember { mutableStateOf<String?>(null) }
+    var cancelTarget by remember { mutableStateOf<Meeting?>(null) }
+    var acceptTarget by remember { mutableStateOf<Meeting?>(null) }
+    var declineTarget by remember { mutableStateOf<Meeting?>(null) }
+    LaunchedEffect(tab) { filtersOpen = false }
+
+    val me = state.profile?.id
+    val basePeople = remember(state.people, me) { state.people.filter { it.id != me } }
+    val categories = remember(basePeople) { basePeople.map { it.categoryLabel }.distinct().sorted() }
+    val companies = remember(basePeople) { basePeople.map { it.company }.filter { it.isNotBlank() }.distinct().sorted() }
+    val visiblePeople = remember(basePeople, query, selectedCategory, selectedCompany) {
+        val q = query.trim()
+        basePeople
+            .filter { selectedCategory == null || it.categoryLabel == selectedCategory }
+            .filter { selectedCompany == null || it.company == selectedCompany }
+            .filter { person ->
+                q.isBlank() || (
+                    listOf(person.name, person.company, person.position, person.bio) +
+                        person.interestList
+                    ).any { it.contains(q, ignoreCase = true) }
+            }
+    }
+    val recommended = remember(state.people, state.profile, state.hiddenRecommendations, state.aiRecommendations) {
+        state.recommendedPeople()
+    }
+    val meId = state.profile?.id.orEmpty()
+    val incoming = remember(state.meetings, meId) {
+        state.meetings.filter { it.isIncoming(meId) && it.status == "pending" }.sortedBy { it.startsAt }
+    }
+    val outgoing = remember(state.meetings, meId) {
+        state.meetings.filter { it.isOutgoing(meId) && it.status == "pending" }.sortedBy { it.startsAt }
+    }
+    val scheduled = remember(state.meetings, meId) {
+        state.meetings.filter { (it.ownerId == meId || it.personId == meId) && it.status == "accepted" }
+            .sortedBy { it.startsAt }
+    }
+    val history = remember(state.meetings, meId) {
+        state.meetings.filter { (it.ownerId == meId || it.personId == meId) && it.status in listOf("declined", "cancelled") }
+            .sortedByDescending { it.startsAt }
+    }
+    val subTab = state.meetingsTab
+    if (tab == 0) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = if (compact) "Имя, компания, тег" else "Имя, организация или тег",
+                modifier = Modifier.weight(1f),
+                minHeight = 44.dp,
+            )
+            PillButton(
+                text = "Фильтры",
+                onClick = { filtersOpen = true },
+                modifier = Modifier.width(if (compact) 72.dp else 78.dp),
+                height = 44.dp,
+                horizontalPadding = 10.dp,
+                fontSize = 12.sp,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        WireText(
+            text = "Найдено: ${visiblePeople.size}",
+            size = 12.5.sp,
+            lineHeight = 16.sp,
+            color = SiriusColors.Muted,
+        )
+        Spacer(Modifier.height(8.dp))
+    } else if (tab == 1) {
+        AppCard(padding = PaddingValues(17.dp)) {
+            WireText(
+                text = "Рекомендации для вас",
+                size = 18.sp,
+                lineHeight = 22.sp,
+                weight = FontWeight.Bold,
+                color = SiriusColors.Ink,
+            )
+            WireText(
+                text = "Подбираем участников на основе ваших интересов, целей и взаимодополняемости запросов. Чем полнее профиль, тем точнее подбор.",
+                size = if (compact) 13.sp else 14.sp,
+                lineHeight = if (compact) 19.sp else 20.sp,
+                color = SiriusColors.Muted,
+                modifier = Modifier.padding(top = 7.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+    } else {
+        MeetingsSubTabs(
+            compact = compact,
+            selected = subTab,
+            incomingCount = incoming.size,
+            outgoingCount = outgoing.size,
+            scheduledCount = scheduled.size,
+            historyCount = history.size,
+            onSelect = { state.meetingsTab = it },
+        )
+        Spacer(Modifier.height(12.dp))
+    }
+
+    val rows: List<PeopleRowModel> = when (tab) {
+        0 -> visiblePeople.map { PeopleRowModel(kind = 0, person = it) }
+        1 -> recommended.mapIndexed { index, person ->
+            PeopleRowModel(kind = 1, person = person, showHideLink = index == 0)
+        }
+        else -> {
+            val list = when (subTab) {
+                0 -> incoming
+                1 -> outgoing
+                2 -> scheduled
+                else -> history
+            }
+            list.map { PeopleRowModel(kind = 2, meeting = it, mode = subTab) }
+        }
+    }
+    val cascadeKey = when (tab) {
+        0 -> "people:search:${selectedCategory.orEmpty()}|${selectedCompany.orEmpty()}"
+        1 -> "people:recs"
+        else -> "people:meetings:$subTab"
+    }
+    val emptyTitle: String
+    val emptyText: String
+    when (tab) {
+        0 -> {
+            emptyTitle = "Никого не нашли"
+            emptyText = "Попробуйте изменить запрос или сбросить фильтры."
+        }
+        1 -> {
+            emptyTitle = "Рекомендации закончились"
+            emptyText = "Скрытые рекомендации можно вернуть в разделе «Настройки → Скрытые рекомендации»."
+        }
+        else -> {
+            emptyTitle = when (subTab) {
+                0 -> "Входящих встреч нет"
+                1 -> "Нет исходящих приглашений"
+                2 -> "Запланированных встреч нет"
+                else -> "История встреч пуста"
+            }
+            emptyText = when (subTab) {
+                0 -> "Когда участник предложит встречу, она появится здесь."
+                1 -> "Назначьте встречу из профиля участника — она появится здесь."
+                2 -> "Принятые встречи появятся здесь. Их можно отменить с указанием причины."
+                else -> "Отклонённые и отменённые встречи будут здесь."
+            }
+        }
+    }
+
+    CascadeList(
+        items = rows,
+        contentKey = cascadeKey,
+        spacing = if (tab == 1) 12.dp else 10.dp,
+        emptyContent = { EmptyState(title = emptyTitle, text = emptyText) },
+    ) { row ->
+        when (row.kind) {
+            0 -> {
+                val person = row.person ?: return@CascadeList
+                PersonListCard(
+                    person = person,
+                    compact = compact,
+                    onClick = { state.openPerson(person.id) },
+                )
+            }
+            1 -> {
+                val person = row.person ?: return@CascadeList
+                RecommendationCard(
+                    state = state,
+                    person = person,
+                    compact = compact,
+                    expanded = expandedRecId == person.id,
+                    showHideLink = row.showHideLink,
+                    onToggleExpand = {
+                        expandedRecId = if (expandedRecId == person.id) null else person.id
+                    },
+                    onHide = {
+                        if (expandedRecId == person.id) expandedRecId = null
+                        state.hideRecommendation(person)
+                    },
+                )
+            }
+            else -> {
+                val meeting = row.meeting ?: return@CascadeList
+                MeetingListCard(
+                    state = state,
+                    meeting = meeting,
+                    me = meId,
+                    compact = compact,
+                    mode = row.mode,
+                    onAccept = { acceptTarget = meeting },
+                    onDecline = { declineTarget = meeting },
+                    onReschedule = { state.openCounterOffer(meeting.id) },
+                    onCancel = { cancelTarget = meeting },
+                )
+            }
+        }
+    }
+
+    if (tab == 0 && filtersOpen) {
+        WireBottomSheet(onDismiss = { filtersOpen = false }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WireText(
+                    text = "Фильтры каталога",
+                    size = 19.sp,
+                    lineHeight = 23.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.Ink,
+                    modifier = Modifier.weight(1f),
+                )
+                CloseButton(onClick = { filtersOpen = false })
+            }
+            Spacer(Modifier.height(18.dp))
+            WireText("Категория", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+            Spacer(Modifier.height(8.dp))
+            PeopleFilterChips(
+                options = listOf<String?>(null) + categories,
+                selected = selectedCategory,
+                allLabel = "Все",
+                onSelect = { selectedCategory = it },
+            )
+            Spacer(Modifier.height(14.dp))
+            WireText("Организация", size = 12.5.sp, lineHeight = 16.sp, color = SiriusColors.Muted)
+            Spacer(Modifier.height(8.dp))
+            PeopleFilterChips(
+                options = listOf<String?>(null) + companies,
+                selected = selectedCompany,
+                allLabel = "Все",
+                onSelect = { selectedCompany = it },
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SiriusButton(
+                    text = "Сбросить",
+                    onClick = {
+                        selectedCategory = null
+                        selectedCompany = null
+                    },
+                    kind = SiriusButtonKind.Secondary,
+                    modifier = Modifier.weight(1f),
+                    height = 50.dp,
+                )
+                SiriusButton(
+                    text = "Применить",
+                    onClick = { filtersOpen = false },
+                    modifier = Modifier.weight(1f),
+                    height = 50.dp,
+                )
+            }
+        }
+    }
+
+    if (tab == 2) {
+        cancelTarget?.let { target ->
+            CancelMeetingSheet(
+                state = state,
+                meeting = target,
+                compact = compact,
+                loading = state.meetingActionId == target.id,
+                onDismiss = {
+                    if (state.meetingActionId == null) cancelTarget = null
+                },
+                onConfirm = { reason ->
+                    state.cancelScheduledMeeting(target.id, reason) {
+                        cancelTarget = null
+                    }
+                },
+            )
+        }
+        acceptTarget?.let { target ->
+            AcceptMeetingConfirmModal(state = state, meeting = target, onDismiss = { acceptTarget = null })
+        }
+        declineTarget?.let { target ->
+            DeclineMeetingConfirmModal(state = state, meeting = target, onDismiss = { declineTarget = null })
         }
     }
 }
@@ -521,25 +833,34 @@ private fun RecommendationCard(
                 )
             }
         }
-        if (expanded) {
-            Spacer(Modifier.height(10.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
-            Spacer(Modifier.height(10.dp))
-            WireText(
-                text = "Сходства с вами",
-                size = if (compact) 12.sp else 12.5.sp,
-                lineHeight = 15.sp,
-                weight = FontWeight.Bold,
-                color = SiriusColors.Ink,
-            )
-            state.recommendationReasons(person).forEachIndexed { index, reason ->
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(appTween(180)) +
+                expandVertically(appTween(220), expandFrom = Alignment.Top) +
+                scaleIn(appTween(220), initialScale = 0.96f, transformOrigin = TransformOrigin(0.5f, 0f)),
+            exit = fadeOut(appTween(130)) +
+                shrinkVertically(appTween(180), shrinkTowards = Alignment.Top),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
+                Spacer(Modifier.height(10.dp))
                 WireText(
-                    text = "• $reason",
+                    text = "Сходства с вами",
                     size = if (compact) 12.sp else 12.5.sp,
-                    lineHeight = if (compact) 16.5.sp else 17.5.sp,
-                    color = SiriusColors.Muted,
-                    modifier = Modifier.padding(top = if (index == 0) 6.dp else 3.dp),
+                    lineHeight = 15.sp,
+                    weight = FontWeight.Bold,
+                    color = SiriusColors.Ink,
                 )
+                state.recommendationReasons(person).forEachIndexed { index, reason ->
+                    WireText(
+                        text = "• $reason",
+                        size = if (compact) 12.sp else 12.5.sp,
+                        lineHeight = if (compact) 16.5.sp else 17.5.sp,
+                        color = SiriusColors.Muted,
+                        modifier = Modifier.padding(top = if (index == 0) 6.dp else 3.dp),
+                    )
+                }
             }
         }
     }
@@ -1665,6 +1986,7 @@ private fun PersonMoreMenuButton(hero: Boolean, muted: Boolean, onToggleMute: ()
                 properties = PopupProperties(focusable = true),
             ) {
                 val shape = SiriusShape
+                ScaleInFromOrigin(origin = TransformOrigin(1f, 0f)) {
                 Column(
                     modifier = Modifier
                         .width(224.dp)
@@ -1718,6 +2040,7 @@ private fun PersonMoreMenuButton(hero: Boolean, muted: Boolean, onToggleMute: ()
                             color = SiriusColors.Danger,
                         )
                     }
+                }
                 }
             }
         }

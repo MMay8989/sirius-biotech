@@ -36,10 +36,11 @@ services:
     environment:
       SBS_ENV: production
       SBS_DEMO_MAIL: "0"
+      SBS_ALLOW_LEGACY_CODE_LOGIN: "0"
       SBS_ENCRYPT_MESSAGES: "1"
       SBS_ADMIN_IDLE_SECONDS: "1800"
       SBS_STORAGE_KEY: ${SBS_STORAGE_KEY:-}
-      SBS_REQUIRE_VERIFIED_ONBOARDING: ${SBS_REQUIRE_VERIFIED_ONBOARDING:-false}
+      SBS_REQUIRE_VERIFIED_ONBOARDING: ${SBS_REQUIRE_VERIFIED_ONBOARDING:-true}
       ADMIN_CODE: ${ADMIN_CODE:?Required}
       ADMIN_VIEWER_CODE: ${ADMIN_VIEWER_CODE:-}
       PIN_LOOKUP_SECRET: ${PIN_LOOKUP_SECRET:?Required}
@@ -52,8 +53,8 @@ services:
       RECSYS_MODEL_DIR: /app/models
       SBS_APP_URL: ${SBS_APP_URL:-https://158.160.205.107}
       SBS_PUBLIC_URL: ${SBS_PUBLIC_URL:-https://158.160.205.107}
-      SBS_FORUM_START: ${SBS_FORUM_START:-2027-05-20}
-      SBS_FORUM_END: ${SBS_FORUM_END:-2027-05-22}
+      SBS_FORUM_START: ${SBS_FORUM_START:-2027-05-17}
+      SBS_FORUM_END: ${SBS_FORUM_END:-2027-05-21}
       SBS_FORUM_CLOSED: ${SBS_FORUM_CLOSED:-false}
       SBS_MAINTENANCE: ${SBS_MAINTENANCE:-false}
       SBS_SSE_HEARTBEAT: ${SBS_SSE_HEARTBEAT:-20}
@@ -203,7 +204,7 @@ services:
         max-file: "3"
 
   proxy:
-    image: nginx:1.27-alpine
+    image: nginx:1.30.7-alpine
     ports:
       - "80:80"
       - "443:443"

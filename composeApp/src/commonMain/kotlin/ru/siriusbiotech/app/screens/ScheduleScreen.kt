@@ -78,6 +78,7 @@ import ru.siriusbiotech.app.data.formatDayMonthYear
 import ru.siriusbiotech.app.data.initialSummitDay
 import ru.siriusbiotech.app.data.summitDayDates
 import ru.siriusbiotech.app.design.AppCard
+import ru.siriusbiotech.app.design.CascadeList
 import ru.siriusbiotech.app.design.Avatar
 import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.DetailTopBar
@@ -306,91 +307,6 @@ private data class ScheduleRowModel(
     val ratingSession: SessionItem? = null,
 )
 
-private sealed interface CascadeCell<out T> {
-    data class Item<T>(val value: T) : CascadeCell<T>
-    data object Empty : CascadeCell<Nothing>
-}
-
-private data class CascadeSlotTarget<T>(
-    val contentKey: Any,
-    val index: Int,
-    val cell: CascadeCell<T>?,
-)
-
-@OptIn(androidx.compose.animation.ExperimentalAnimationApi::class)
-@Composable
-private fun <T> ScheduleCascadeList(
-    items: List<T>,
-    contentKey: Any,
-    spacing: Dp,
-    emptyTitle: String,
-    content: @Composable (T) -> Unit,
-) {
-    val density = LocalDensity.current
-    val liftPx = with(density) { 9.dp.roundToPx() }
-    val exitMs = 130
-    val enterMs = 140
-    val staggerMs = 20
-    val capacity = maxOf(16, items.size)
-    val targetCells: List<CascadeCell<T>?> = if (items.isEmpty()) {
-        listOf(CascadeCell.Empty)
-    } else {
-        items.map { CascadeCell.Item(it) }
-    }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        for (index in 0 until capacity) {
-            key(index) {
-                val target = CascadeSlotTarget(
-                    contentKey = contentKey,
-                    index = index,
-                    cell = targetCells.getOrNull(index),
-                )
-                AnimatedContent(
-                    targetState = target,
-                    contentKey = { slot -> if (slot.cell == null) "empty" else slot.contentKey },
-                    transitionSpec = {
-                        val exitDelay = index * staggerMs
-                        val hasOld = initialState.cell != null
-                        val enterDelay = exitDelay + if (hasOld) exitMs else 0
-                        val enterSpec = tween<IntOffset>(
-                            durationMillis = enterMs,
-                            delayMillis = enterDelay,
-                            easing = AppEaseInOut,
-                        )
-                        val exitSpec = tween<IntOffset>(
-                            durationMillis = exitMs,
-                            delayMillis = exitDelay,
-                            easing = AppEaseInOut,
-                        )
-                        (
-                            fadeIn(tween(enterMs, enterDelay, AppEaseInOut)) +
-                                slideInVertically(enterSpec) { liftPx }
-                            ) togetherWith (
-                            fadeOut(tween(exitMs, exitDelay, AppEaseInOut)) +
-                                slideOutVertically(exitSpec) { -liftPx }
-                            )
-                    },
-                    label = "scheduleCascadeSlot$index",
-                ) { slot ->
-                    when (val cell = slot.cell) {
-                        is CascadeCell.Item -> Box(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = spacing),
-                        ) {
-                            content(cell.value)
-                        }
-                        CascadeCell.Empty -> Box(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = spacing),
-                        ) {
-                            EmptyState(title = emptyTitle)
-                        }
-                        null -> Unit
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun ScheduleBody(state: AppState, date: String, compact: Boolean) {
     val isProgram = state.scheduleTab != 0
@@ -538,11 +454,11 @@ private fun ScheduleBody(state: AppState, date: String, compact: Boolean) {
     }
     val scheduleKey = "tab=${state.scheduleTab}:date=$date"
 
-    ScheduleCascadeList(
+    CascadeList(
         items = rows,
         contentKey = scheduleKey,
         spacing = if (compact) 12.dp else 14.dp,
-        emptyTitle = emptyTitle,
+        emptyContent = { EmptyState(title = emptyTitle) },
     ) { row ->
         ScheduleTimelineRow(
             state = state,

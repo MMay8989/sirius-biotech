@@ -5081,13 +5081,6 @@ function buildCoreRecordCard(item) {
           status(nextPublish ? 'Участник опубликован в каталоге.' : 'Участник скрыт из каталога.');
         }));
       }
-      if (item.code_available) {
-        menu.append(button('Показать код', async () => {
-          const ticket = generation;
-          const result = await api(endpoint('people') + '/' + pathId(item.id) + '/code/view', 'POST', {});
-          if (ticket === generation && csrf) oneTime(result.code);
-        }));
-      }
       if (item.recovery_email && item.active) {
         menu.append(button('Отправить код по email', async () => {
           if (!item.code_available) {

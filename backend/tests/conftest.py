@@ -14,6 +14,9 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _sbs_testing_mode_scope(request, monkeypatch):
+    # Legacy permanent-code login is disabled in production; existing test
+    # helpers still use it to mint tokens, so enable it explicitly in pytest.
+    monkeypatch.setenv('SBS_ALLOW_LEGACY_CODE_LOGIN', '1')
     if request.path.name == 'test_security_baturin.py':
         monkeypatch.delenv('SBS_TESTING', raising=False)
         monkeypatch.setenv('SBS_ENV', 'production')

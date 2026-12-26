@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.animation.core.animateFloatAsState
@@ -113,6 +114,7 @@ import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.SearchField
 import ru.siriusbiotech.app.design.SharedHeader
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.ScaleInFromOrigin
 import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
@@ -985,10 +987,10 @@ internal fun ChatMessageBubble(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = WireIcons.SendArrow,
+                            imageVector = WireIcons.Reply,
                             contentDescription = "Ответить",
                             tint = SiriusColors.TealDark,
-                            modifier = Modifier.size(16.dp).rotate(180f),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                 }
@@ -1204,6 +1206,9 @@ internal fun ChatMessageBubble(
                     properties = androidx.compose.ui.window.PopupProperties(focusable = true),
                 ) {
                     Box(Modifier.padding(16.dp)) {
+                        ScaleInFromOrigin(
+                            origin = if (own) TransformOrigin(1f, 0f) else TransformOrigin(0f, 0f),
+                        ) {
                         Row(verticalAlignment = Alignment.Top) {
                             if (isGroup && own) {
                                 if (receiptsOpen) {
@@ -1244,6 +1249,7 @@ internal fun ChatMessageBubble(
                                     MessageMenuItem("Пожаловаться", danger = true) { menuOpen = false; receiptsOpen = false; onReport() }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -1456,6 +1462,7 @@ private fun ChatMenuButton(onClearChat: () -> Unit, onBlockUser: () -> Unit) {
             ) {
                 val shape = SiriusShape
                 Box(Modifier.padding(14.dp)) {
+                    ScaleInFromOrigin(origin = TransformOrigin(1f, 0f)) {
                     Column(
                         modifier = Modifier
                             .width(190.dp)
@@ -1481,6 +1488,7 @@ private fun ChatMenuButton(onClearChat: () -> Unit, onBlockUser: () -> Unit) {
                         ) {
                             WireText("Заблокировать", size = 13.sp, lineHeight = 16.sp, weight = FontWeight.Medium, color = SiriusColors.Danger)
                         }
+                    }
                     }
                 }
             }

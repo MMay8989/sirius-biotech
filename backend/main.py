@@ -19,7 +19,7 @@ import unicodedata
 from email.message import EmailMessage
 import warnings
 from contextlib import asynccontextmanager, contextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
@@ -826,15 +826,17 @@ def init_db():
             for column, definition in columns.items():
                 if column not in existing_columns:
                     c.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
-        # Migrate pre-upgrade active rows that already had a name so existing live accounts don't break (BT-I-012).
-        if not had_email_verified:
-            c.execute("UPDATE people SET email_verified=1, profile_completed=1 WHERE active=1 AND deleted=0 AND trim(name)!=''")
+        # Do not auto-verify legacy rows: BT-I-012 requires verified email + completed profile explicitly.
         # Backfill last_activity_at on pre-existing tokens.
         c.execute('UPDATE tokens SET last_activity_at=COALESCE(last_seen, created, ?) WHERE last_activity_at IS NULL', (time.time(),))
         # Backfill group_membership_intervals for legacy group_members rows without intervals.
         c.execute(
             'INSERT INTO group_membership_intervals(group_id,person_id,joined_at,left_at,joined_msg_id,left_msg_id) '
-            'SELECT gm.group_id, gm.person_id, gm.joined_at, NULL, 0, NULL '
+            "SELECT gm.group_id, gm.person_id, gm.joined_at, NULL, "
+            "CASE WHEN trim(COALESCE(gm.joined_at,''))='' THEN "
+            "  COALESCE((SELECT MAX(g2.id)+1 FROM group_messages g2 WHERE g2.group_id=gm.group_id),0) "
+            "ELSE COALESCE((SELECT MAX(g2.id)+1 FROM group_messages g2 WHERE g2.group_id=gm.group_id AND g2.created_at < gm.joined_at),0) END, "
+            "NULL "
             'FROM group_members gm '
             'WHERE NOT EXISTS (SELECT 1 FROM group_membership_intervals gmi WHERE gmi.group_id=gm.group_id AND gmi.person_id=gm.person_id)'
         )
@@ -1336,6 +1338,14 @@ class PasswordModel(BaseModel):
 
 class Login(Model):
     code: str = Field(min_length=1, max_length=256)
+
+
+def legacy_code_login_enabled() -> bool:
+    """Permanent participant-code login is disabled in production unless explicitly enabled for local demo/tests."""
+    raw = os.environ.get('SBS_ALLOW_LEGACY_CODE_LOGIN')
+    if raw is not None and raw.strip() != '':
+        return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+    return os.environ.get('SBS_TESTING', '0').strip() == '1'
 
 
 def rate_limit(request, bucket='login', maximum=10, window=900):
@@ -2072,6 +2082,8 @@ def get_person(person_id: str, user=Depends(require_onboarded_user)):
 
 @app.post('/api/v1/auth/login')
 def login(data: Login, request: Request):
+    if not legacy_code_login_enabled():
+        fail(403, 'Вход по постоянному коду отключён. Используйте код из письма или пароль.')
     rate_limit(request)
     user, stored_hash, stored_key = _authenticate_code_row(data.code)
     if user['role'] == 'viewer':
@@ -3832,11 +3844,31 @@ def _msg_in_intervals(msg_id: int, intervals: list[tuple[int, int | None]] | Non
     return False
 
 
-def group_message_view(row, members, user_id, member_intervals: dict[str, list[tuple[int, int | None]]] | None = None):
+def group_message_view(
+    row,
+    members,
+    user_id,
+    member_intervals: dict[str, list[tuple[int, int | None]]] | None = None,
+    c=None,
+    group_id: str | None = None,
+):
+    def sanitized(value):
+        # BT-II-002: never leak quoted text from before the viewer's membership interval.
+        if row['reply_to_id'] is not None:
+            can_read_quote = False
+            if c is not None and group_id is not None and can_access_group_message(c, group_id, user_id, int(row['reply_to_id'])):
+                can_read_quote = bool(c.execute(
+                    'SELECT 1 FROM group_messages WHERE id=? AND group_id=?',
+                    (int(row['reply_to_id']), group_id),
+                ).fetchone())
+            if not can_read_quote:
+                value['reply_preview'] = ''
+                value['reply_sender'] = ''
+        return value
     if row['kind'] == 'system':
-        return message_view(row, user_id, read=False, read_by=[], read_count=0)
+        return sanitized(message_view(row, user_id, read=False, read_by=[], read_count=0))
     if row['sender_id'] != user_id:
-        return message_view(row, user_id, read=False, read_by=[], read_count=0)
+        return sanitized(message_view(row, user_id, read=False, read_by=[], read_count=0))
     msg_id = int(row['id'])
     readers = [
         {'id': m['person_id'], 'name': m['name'], 'avatar_url': m['avatar_url'] or ''}
@@ -3845,7 +3877,7 @@ def group_message_view(row, members, user_id, member_intervals: dict[str, list[t
         and (m['last_read'] or 0) >= msg_id
         and _msg_in_intervals(msg_id, member_intervals.get(m['person_id'], []) if member_intervals is not None else None)
     ]
-    return message_view(row, user_id, read=bool(readers), read_by=readers, read_count=len(readers))
+    return sanitized(message_view(row, user_id, read=bool(readers), read_by=readers, read_count=len(readers)))
 
 
 def group_message_row(c, group_id, message_id):
@@ -4350,7 +4382,7 @@ def _list_conversation_messages(chat_id: str, limit: int, offset: int, user: dic
                 f"WHERE gm.group_id=? AND gm.id>? AND {_GROUP_INTERVAL_SQL} ORDER BY gm.id LIMIT ? OFFSET ?",
                 (chat_id, cleared, user['id'], limit, offset),
             ).fetchall()
-            return [group_message_view(r, members, user['id'], intervals) for r in rows]
+            return [group_message_view(r, members, user['id'], intervals, c=c, group_id=chat_id) for r in rows]
         seen = peer_last_read(c,chat_id,user['id'])
         my_state = c.execute('SELECT cleared_before FROM chat_states WHERE chat_id=? AND person_id=?', (chat_id, user['id'])).fetchone()
         cleared = int(my_state['cleared_before'] or 0) if my_state and 'cleared_before' in my_state.keys() else 0
@@ -4413,7 +4445,7 @@ def send_group_message(c, group, member, data, user):
             if existing['forwarded_from'] != (data.forwarded_from or '').strip():
                 fail(409, 'client_message_id already used with different forward')
             row = group_message_row(c, group_id, existing['id'])
-            return group_message_view(row, group_members_with_reads(c, group_id), user['id'])
+            return group_message_view(row, group_members_with_reads(c, group_id), user['id'], c=c, group_id=group_id)
     reply_preview = ''
     reply_sender = ''
     if data.reply_to_id is not None:
@@ -4467,7 +4499,7 @@ def send_group_message(c, group, member, data, user):
     for target_id in group_recipients:
         add_notification(c, target_id, 'chat', f"{user['name']} в группе «{group['title']}»", preview, 'group', group_id, actor_id=user['id'], message_id=cursor.lastrowid)
     publish_users(group_recipients + [user['id']], 'message', {'chat_id': group_id})
-    return group_message_view(row, group_members_with_reads(c, group_id), user['id'], group_member_intervals_map(c, group_id))
+    return group_message_view(row, group_members_with_reads(c, group_id), user['id'], group_member_intervals_map(c, group_id), c=c, group_id=group_id)
 
 
 @app.post('/api/v1/chats/{chat_id}/messages',status_code=201)
@@ -4984,12 +5016,49 @@ def _next_free_active_table(c, start: datetime, *, exclude_id: str | None = None
     return None
 
 
+def _meeting_pending_limit(env_name: str, default: int) -> int:
+    raw = os.environ.get(env_name, str(default))
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def enforce_pending_meeting_limits(c, owner_id: str, person_id: str, exclude_id: str | None = None) -> None:
+    """Server-side limits for outgoing/incoming pending requests and one pair (NEW-03)."""
+    max_out = _meeting_pending_limit('SBS_MEETING_MAX_OUTGOING_PENDING', 10)
+    max_in = _meeting_pending_limit('SBS_MEETING_MAX_INCOMING_PENDING', 10)
+    max_pair = _meeting_pending_limit('SBS_MEETING_MAX_PENDING_PER_PAIR', 5)
+    exclude_sql = ' AND id!=?' if exclude_id else ''
+    args_owner = (owner_id, exclude_id) if exclude_id else (owner_id,)
+    args_in = (person_id, exclude_id) if exclude_id else (person_id,)
+    outgoing = c.execute(
+        f"SELECT COUNT(*) FROM meetings WHERE owner_id=? AND status='pending'{exclude_sql}", args_owner
+    ).fetchone()[0]
+    incoming = c.execute(
+        f"SELECT COUNT(*) FROM meetings WHERE person_id=? AND status='pending'{exclude_sql}", args_in
+    ).fetchone()[0]
+    pair_args = (owner_id, person_id, person_id, owner_id) + ((exclude_id,) if exclude_id else ())
+    pair_count = c.execute(
+        "SELECT COUNT(*) FROM meetings WHERE status='pending' AND ((owner_id=? AND person_id=?) OR (owner_id=? AND person_id=?))" + (' AND id!=?' if exclude_id else ''),
+        pair_args,
+    ).fetchone()[0]
+    if outgoing >= max_out:
+        fail(429, 'Слишком много активных исходящих заявок на встречу')
+    if incoming >= max_in:
+        fail(429, 'У участника слишком много ожидающих входящих заявок')
+    if pair_count >= max_pair:
+        fail(429, 'Слишком много ожидающих заявок между этими участниками')
+
+
 def validate_meeting_slot(c, owner_id, person_id, start, exclude_id=None, table_id='', *, skip_tables: set[str] | None = None) -> str:
     """Validate 30-min MSK slot, summit dates, future time, participant availability, overlaps, and atomically allocate a table (Matrix #9)."""
     reconcile_meeting_statuses(c)
     start_msk = start.astimezone(MSK)
     if start_msk.minute not in (0, 30) or start_msk.second != 0 or start_msk.microsecond != 0:
         fail(422, 'Meeting start time must align to a 30-minute Moscow time slot (:00 or :30)')
+    if start_msk.time() < dtime(9, 0) or start_msk.time() >= dtime(19, 0):
+        fail(422, 'Meeting time must be between 09:00 and 19:00 Moscow time')
     min_d, max_d = meeting_date_bounds()
     if not (min_d <= start_msk.date() <= max_d):
         fail(422, f'Meeting date must be within summit dates ({min_d.isoformat()}..{max_d.isoformat()})')
@@ -5239,6 +5308,7 @@ def create_meeting(data: Meeting,user=Depends(require_onboarded_user)):
             fail(422,'Invalid participant')
         if blocked_pair(c, user['id'], data.person_id):
             fail(403, 'User is blocked')
+        enforce_pending_meeting_limits(c, user['id'], data.person_id)
         tried_tables: set[str] = set()
         mid = secrets.token_hex(16)
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -5284,8 +5354,9 @@ def counter_meeting(meeting_id: str,data: MeetingCounter,user=Depends(require_on
             elif blocked_pair(c, user['id'], other):
                 error = (403, 'User is blocked')
             else:
-                tried_tables: set[str] = set()
                 try:
+                    enforce_pending_meeting_limits(c, user['id'], other, exclude_id=meeting_id)
+                    tried_tables: set[str] = set()
                     allocated_table = validate_meeting_slot(
                         c, user['id'], other, data.starts_at, meeting_id, table_id=explicit_table, skip_tables=tried_tables
                     )
@@ -5625,6 +5696,8 @@ def admin_login(data: Login,request: Request,response: Response):
     user, stored_hash, stored_key = _authenticate_code_row(data.code)
     if user['role'] not in ('admin','organizer','viewer'):
         fail(403,'Organizer access required')
+    if user['role'] == 'organizer' and not legacy_code_login_enabled():
+        fail(403,'Вход организатора по постоянному коду отключён. Используйте почту и пароль.')
     token,csrf = issue(user['id'],'web',expected_code_hash=stored_hash,expected_code_key=stored_key)
     with db() as c:
         log_admin_audit(c, user['id'], user['role'], 'admin.login', 'session', user['id'], request=request)
@@ -5866,6 +5939,8 @@ def rotate_code(pid: str, request: Request, user=Depends(admin)):
 
 @app.post('/admin/api/participants/{pid}/code/view')
 def view_participant_code(pid: str, request: Request, user=Depends(admin)):
+    if not legacy_code_login_enabled():
+        fail(403, 'Просмотр постоянных кодов участников отключён.')
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         person = manageable(c,pid,user)

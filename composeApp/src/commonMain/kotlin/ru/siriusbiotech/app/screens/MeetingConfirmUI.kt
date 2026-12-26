@@ -38,6 +38,7 @@ import ru.siriusbiotech.app.data.ScheduleConflictItem
 import ru.siriusbiotech.app.data.formatDayMonthYear
 import ru.siriusbiotech.app.design.AppCard
 import ru.siriusbiotech.app.design.CloseButton
+import ru.siriusbiotech.app.design.ScaleInFromOrigin
 import ru.siriusbiotech.app.design.RemotePhoto
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
@@ -75,6 +76,7 @@ fun MeetingConfirmModal(
                 .padding(horizontal = 20.dp),
             contentAlignment = Alignment.Center,
         ) {
+            ScaleInFromOrigin(origin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.5f)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -245,6 +247,7 @@ fun MeetingConfirmModal(
                     enabled = !loading,
                     height = 50.dp,
                 )
+            }
             }
         }
     }

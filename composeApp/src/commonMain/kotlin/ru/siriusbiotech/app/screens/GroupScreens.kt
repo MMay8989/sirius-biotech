@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +82,7 @@ import ru.siriusbiotech.app.design.SearchField
 import ru.siriusbiotech.app.design.SiriusButton
 import ru.siriusbiotech.app.design.SiriusButtonKind
 import ru.siriusbiotech.app.design.SiriusColors
+import ru.siriusbiotech.app.design.ScaleInFromOrigin
 import ru.siriusbiotech.app.design.siriusBackground
 import ru.siriusbiotech.app.design.SiriusShape
 import ru.siriusbiotech.app.design.SiriusTextField
@@ -147,6 +149,7 @@ private fun AnchoredGroupMenu(
     ) {
         val shape = SiriusShape
         Box(Modifier.padding(16.dp)) {
+            ScaleInFromOrigin(origin = TransformOrigin(1f, 0f)) {
             Column(
                 modifier = Modifier
                     .width(210.dp)
@@ -173,6 +176,7 @@ private fun AnchoredGroupMenu(
                         )
                     }
                 }
+            }
             }
         }
     }

@@ -6,9 +6,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
@@ -17,8 +15,6 @@ import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.currentValueOf
-import androidx.compose.ui.node.invalidateDraw
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -69,7 +65,6 @@ private class PressCaptureNode(
     CompositionLocalConsumerModifierNode {
 
     private var bounds: Rect? = null
-    private var pressed: Boolean = false
     private var job: Job? = null
     private var revealSource: NavRevealSource? = null
 
@@ -78,18 +73,8 @@ private class PressCaptureNode(
         revealSource = currentValueOf(LocalNavRevealSource)
         job = coroutineScope.launch {
             interactionSource.interactions.collect { interaction ->
-                when (interaction) {
-                    is PressInteraction.Press -> {
-                        pressed = true
-                        bounds?.let { revealSource?.record(it) }
-                        invalidateDraw()
-                    }
-                    is PressInteraction.Release, is PressInteraction.Cancel -> {
-                        if (pressed) {
-                            pressed = false
-                            invalidateDraw()
-                        }
-                    }
+                if (interaction is PressInteraction.Press) {
+                    bounds?.let { revealSource?.record(it) }
                 }
             }
         }
@@ -107,12 +92,5 @@ private class PressCaptureNode(
 
     override fun ContentDrawScope.draw() {
         drawContent()
-        if (pressed) {
-            val radius = minOf(10.dp.toPx(), size.minDimension / 2f)
-            drawRoundRect(
-                color = Color.Black.copy(alpha = 0.07f),
-                cornerRadius = CornerRadius(radius, radius),
-            )
-        }
     }
 }

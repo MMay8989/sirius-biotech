@@ -1,5 +1,11 @@
 package ru.siriusbiotech.app.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +49,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -59,12 +66,14 @@ import ru.siriusbiotech.app.currentMoscowMillis
 import ru.siriusbiotech.app.parseMoscowDateTimeMillis
 import ru.siriusbiotech.app.data.AppState
 import ru.siriusbiotech.app.data.Greeting
+import ru.siriusbiotech.app.data.Person
 import ru.siriusbiotech.app.data.PostItem
 import ru.siriusbiotech.app.data.SessionItem
 import ru.siriusbiotech.app.data.formatEventCountdown
 import ru.siriusbiotech.app.data.meetingTargetMillis
 import ru.siriusbiotech.app.data.summitSubtitle
 import ru.siriusbiotech.app.design.AppCard
+import ru.siriusbiotech.app.design.appTween
 import ru.siriusbiotech.app.design.Avatar
 import ru.siriusbiotech.app.design.CloseButton
 import ru.siriusbiotech.app.design.EmptyState
@@ -640,33 +649,47 @@ private fun QuickRecommendations(
             }
         }
         val opened = visible.firstOrNull { it.id == openRecId }
-        if (opened != null) {
-            Spacer(Modifier.height(8.dp))
-            AppCard(
-                padding = PaddingValues(horizontal = 16.dp, vertical = 15.dp),
-                shape = SiriusShape,
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    WireText(
-                        text = "Сходства с вами",
-                        size = 11.5.sp,
-                        lineHeight = 15.sp,
-                        weight = FontWeight.Bold,
-                        color = SiriusColors.TealDark,
-                        letterSpacing = 0.3.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                    WireText(
-                        text = state.recommendationSummary(opened),
-                        size = 13.sp,
-                        lineHeight = 18.5.sp,
-                        color = SiriusColors.Ink,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 5.dp),
-                    )
+        var lastOpened by remember { mutableStateOf<Person?>(null) }
+        LaunchedEffect(opened) { if (opened != null) lastOpened = opened }
+        AnimatedVisibility(
+            visible = opened != null,
+            enter = fadeIn(appTween(180)) +
+                expandVertically(appTween(220), expandFrom = Alignment.Top) +
+                scaleIn(appTween(220), initialScale = 0.94f, transformOrigin = TransformOrigin(0.5f, 0f)),
+            exit = fadeOut(appTween(130)) +
+                shrinkVertically(appTween(180), shrinkTowards = Alignment.Top),
+        ) {
+            val shown = opened ?: lastOpened
+            if (shown != null) {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(8.dp))
+                    AppCard(
+                        padding = PaddingValues(horizontal = 16.dp, vertical = 15.dp),
+                        shape = SiriusShape,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            WireText(
+                                text = "Сходства с вами",
+                                size = 11.5.sp,
+                                lineHeight = 15.sp,
+                                weight = FontWeight.Bold,
+                                color = SiriusColors.TealDark,
+                                letterSpacing = 0.3.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            WireText(
+                                text = state.recommendationSummary(shown),
+                                size = 13.sp,
+                                lineHeight = 18.5.sp,
+                                color = SiriusColors.Ink,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 5.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
