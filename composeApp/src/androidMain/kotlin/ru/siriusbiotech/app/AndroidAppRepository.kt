@@ -1799,7 +1799,7 @@ class AndroidAppRepository(context: Context) : AppRepository {
             request("POST", path, body = postBody)
         } catch (e: ApiException) {
             if (e.code == 404 || e.code == 405) {
-                request("PUT", path, body = JSONObject().put("value", boundedStars))
+                request("PUT", path, body = JSONObject().put("value", boundedStars).put("comment", cleanComment))
             } else {
                 throw e
             }

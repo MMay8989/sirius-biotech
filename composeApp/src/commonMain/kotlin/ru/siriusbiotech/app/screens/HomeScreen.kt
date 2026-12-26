@@ -189,15 +189,7 @@ fun HomeScreen(state: AppState) {
                                     color = Color.White,
                                     letterSpacing = 0.sp,
                                 )
-                                Spacer(Modifier.height(12.dp))
-                                WireText(
-                                    text = summitSubtitle(todayMoscow),
-                                    size = if (compact) 13.5.sp else 14.5.sp,
-                                    lineHeight = if (compact) 19.sp else 20.5.sp,
-                                    weight = FontWeight.Medium,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                )
-                                Spacer(Modifier.height(14.dp))
+                                Spacer(Modifier.height(if (compact) 35.dp else 36.dp))
 
                                 if (upcoming != null) {
                                     HomeEventCard(
@@ -240,7 +232,7 @@ fun HomeScreen(state: AppState) {
                                     Spacer(Modifier.height(14.dp))
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(if (state.isGuest) 18.dp else 8.dp))
                         }
 
                         Column(

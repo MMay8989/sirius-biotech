@@ -278,4 +278,15 @@ object WireIcons {
         "M16 9c1.3 1.2 1.3 4 0 6",
         "M3 3l18 18",
     )
+
+    val Star: ImageVector = stroke(
+        "star",
+        "M12 3.3l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.2 6.6 20.1l1-6.1L3.2 9.7l6.1-.9z",
+    )
+
+    val StarFilled: ImageVector = filled(
+        "star-filled",
+        emptyList(),
+        listOf("M12 3.3l2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.2 6.6 20.1l1-6.1L3.2 9.7l6.1-.9z"),
+    )
 }

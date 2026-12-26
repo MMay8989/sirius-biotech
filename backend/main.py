@@ -811,7 +811,7 @@ def init_db():
                 'created_at': "TEXT NOT NULL DEFAULT ''",
                 'updated_at': "TEXT NOT NULL DEFAULT ''",
             },
-            'ratings': {'updated_at': "TEXT NOT NULL DEFAULT ''"},
+            'ratings': {'updated_at': "TEXT NOT NULL DEFAULT ''", 'comment': "TEXT NOT NULL DEFAULT ''"},
             'meetings': {'reason': "TEXT NOT NULL DEFAULT ''", 'message': "TEXT NOT NULL DEFAULT ''", 'table_id': "TEXT NOT NULL DEFAULT ''", 'created_at': "TEXT NOT NULL DEFAULT ''", 'cancel_reason': "TEXT NOT NULL DEFAULT ''"},
             'groups': {'permissions': "TEXT NOT NULL DEFAULT '{}'"},
             'group_messages': {'kind': "TEXT NOT NULL DEFAULT 'message'"},
@@ -2006,7 +2006,9 @@ def public_bootstrap(response: Response):
         result['posts'] = published_posts(c)
         result['partners'] = [item for item in content(c, 'partners') if item.get('label') in ('PUBLISHED', 'ARCHIVE2026', 'ADAPTED2027')]
         result['speakers'] = _published_speakers(c)
-        result['people'] = []
+        directory_rows = [r for r in c.execute(f"SELECT * FROM people WHERE {_directory_visibility_sql()} ORDER BY name")]
+        result['people'] = [public_person(r, None, c) for r in directory_rows]
+        result['people'].extend(_published_speakers(c))
         return result
 
 
@@ -5543,27 +5545,71 @@ def own_questions(session_id: str,limit: int=Query(50,ge=1,le=100),offset: int=Q
 
 
 class Rating(Model):
-    value: int = Field(ge=1,le=5,strict=True)
+    value: int | None = Field(default=None, ge=1, le=5, strict=True)
+    stars: int | None = Field(default=None, ge=1, le=5, strict=True)
+    comment: str = Field(default='', max_length=2000)
+
+
+def _session_rating_payload(c, session_id: str, user_id: str) -> dict:
+    row = c.execute(
+        'SELECT value, comment, updated_at FROM ratings WHERE session_id=? AND person_id=?',
+        (session_id, user_id),
+    ).fetchone()
+    stats = c.execute(
+        'SELECT COALESCE(AVG(value),0), COUNT(*) FROM ratings WHERE session_id=?',
+        (session_id,),
+    ).fetchone()
+    count = int(stats[1] or 0)
+    average = float(stats[0] or 0.0)
+    value = int(row['value']) if row and row['value'] is not None else None
+    comment = (row['comment'] or '') if row else ''
+    updated = (row['updated_at'] or '') if row else ''
+    return {
+        'session_id': session_id,
+        'value': value,
+        'user_rating': value,
+        'stars': value,
+        'comment': comment,
+        'user_comment': comment,
+        'my_comment': comment,
+        'average': average,
+        'average_stars': average,
+        'count': count,
+        'total_ratings': count,
+        'updated_at': updated,
+    }
+
+
+@app.get('/api/v1/sessions/{session_id}/rating')
+def get_rating(session_id: str, user=Depends(current)):
+    with db() as c:
+        require_session(c, session_id)
+        return _session_rating_payload(c, session_id, user['id'])
 
 
 @app.put('/api/v1/sessions/{session_id}/rating')
-def rating(session_id: str,data: Rating,user=Depends(current)):
+@app.post('/api/v1/sessions/{session_id}/rating')
+def rating(session_id: str, data: Rating, user=Depends(current)):
+    value = data.stars if data.stars is not None else data.value
+    if value is None:
+        fail(422, 'Rating value is required')
+    clean_comment = (data.comment or '').strip()[:2000]
     now_iso = datetime.now().astimezone().isoformat()
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        require_session(c,session_id)
+        require_session(c, session_id)
         c.execute(
-            'INSERT INTO ratings(person_id,session_id,value,updated_at) VALUES(?,?,?,?) '
-            'ON CONFLICT(person_id,session_id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at',
-            (user['id'],session_id,data.value,now_iso),
+            'INSERT INTO ratings(person_id,session_id,value,comment,updated_at) VALUES(?,?,?,?,?) '
+            'ON CONFLICT(person_id,session_id) DO UPDATE SET value=excluded.value, comment=excluded.comment, updated_at=excluded.updated_at',
+            (user['id'], session_id, value, clean_comment, now_iso),
         )
         if _table_exists(c, 'session_ratings'):
             c.execute(
-                "INSERT INTO session_ratings(session_id,person_id,stars,comment,created_at,updated_at) VALUES(?,?,?,'',?,?) "
-                'ON CONFLICT(session_id,person_id) DO UPDATE SET stars=excluded.stars, updated_at=excluded.updated_at',
-                (session_id, user['id'], data.value, now_iso, now_iso),
+                'INSERT INTO session_ratings(session_id,person_id,stars,comment,created_at,updated_at) VALUES(?,?,?,?,?,?) '
+                'ON CONFLICT(session_id,person_id) DO UPDATE SET stars=excluded.stars, comment=excluded.comment, updated_at=excluded.updated_at',
+                (session_id, user['id'], value, clean_comment, now_iso, now_iso),
             )
-    return {'session_id':session_id,'value':data.value,'user_rating':data.value,'stars':data.value}
+        return _session_rating_payload(c, session_id, user['id'])
 
 
 @app.get('/admin',include_in_schema=False)

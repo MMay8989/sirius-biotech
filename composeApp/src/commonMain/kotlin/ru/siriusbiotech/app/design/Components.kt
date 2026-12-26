@@ -872,9 +872,9 @@ fun ScheduleTimeBlock(
     modifier: Modifier = Modifier,
 ) {
     val timeWidth = if (compact) 46.dp else 52.dp
-    val blockHeight = if (compact) 62.dp else 70.dp
-    val textSize = if (compact) 15.sp else 17.sp
-    val textLine = if (compact) 18.sp else 20.sp
+    val blockHeight = if (compact) 60.dp else 68.dp
+    val textSize = if (compact) 14.sp else 16.sp
+    val textLine = if (compact) 17.sp else 19.sp
     Column(
         modifier = modifier
             .width(timeWidth)

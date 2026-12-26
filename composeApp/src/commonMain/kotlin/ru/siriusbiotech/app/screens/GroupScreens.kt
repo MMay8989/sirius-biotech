@@ -127,13 +127,16 @@ private fun AnchoredGroupMenu(
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
             ): IntOffset {
+                val inset = with(density) { 16.dp.roundToPx() }
                 val margin = with(density) { 12.dp.roundToPx() }
                 val gap = with(density) { 6.dp.roundToPx() }
-                val maxX = (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin)
-                val x = (anchorBounds.right - popupContentSize.width).coerceIn(margin, maxX)
-                val maxY = (windowSize.height - popupContentSize.height - margin).coerceAtLeast(margin)
+                val cardW = (popupContentSize.width - inset * 2).coerceAtLeast(0)
+                val cardH = (popupContentSize.height - inset * 2).coerceAtLeast(0)
+                val maxX = (windowSize.width - cardW - margin - inset).coerceAtLeast(margin + inset)
+                val x = (anchorBounds.right - cardW).coerceIn(margin + inset, maxX)
+                val maxY = (windowSize.height - cardH - margin - inset).coerceAtLeast(margin + inset)
                 val y = (anchorBounds.bottom + gap).coerceAtMost(maxY)
-                return IntOffset(x, y)
+                return IntOffset(x - inset, y - inset)
             }
         }
     }
@@ -143,30 +146,32 @@ private fun AnchoredGroupMenu(
         properties = PopupProperties(focusable = true),
     ) {
         val shape = SiriusShape
-        Column(
-            modifier = Modifier
-                .width(210.dp)
-                .shadow(14.dp, shape)
-                .clip(shape)
-                .background(SiriusColors.Surface)
-                .border(1.5.dp, SiriusColors.Line, shape)
-                .padding(5.dp),
-        ) {
-            items.forEach { (label, danger, action) ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(SiriusShape)
-                        .clickable(onClick = action)
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                ) {
-                    WireText(
-                        text = label,
-                        size = 13.sp,
-                        lineHeight = 16.sp,
-                        weight = FontWeight.Medium,
-                        color = if (danger) SiriusColors.Danger else SiriusColors.Ink,
-                    )
+        Box(Modifier.padding(16.dp)) {
+            Column(
+                modifier = Modifier
+                    .width(210.dp)
+                    .shadow(14.dp, shape)
+                    .clip(shape)
+                    .background(SiriusColors.Surface)
+                    .border(1.5.dp, SiriusColors.Line, shape)
+                    .padding(5.dp),
+            ) {
+                items.forEach { (label, danger, action) ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(SiriusShape)
+                            .clickable(onClick = action)
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                    ) {
+                        WireText(
+                            text = label,
+                            size = 13.sp,
+                            lineHeight = 16.sp,
+                            weight = FontWeight.Medium,
+                            color = if (danger) SiriusColors.Danger else SiriusColors.Ink,
+                        )
+                    }
                 }
             }
         }

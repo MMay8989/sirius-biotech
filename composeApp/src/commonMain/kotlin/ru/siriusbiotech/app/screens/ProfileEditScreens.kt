@@ -41,6 +41,8 @@ import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
 import ru.siriusbiotech.app.data.OwnProfilePatch
 import ru.siriusbiotech.app.data.PortfolioItem
+import ru.siriusbiotech.app.data.formatPhoneDisplay
+import ru.siriusbiotech.app.data.formatPhoneInput
 import ru.siriusbiotech.app.data.formatPortfolioFileSize
 import ru.siriusbiotech.app.data.normalizeProfileCategory
 import ru.siriusbiotech.app.design.AppCard
@@ -78,7 +80,7 @@ fun EditProfileScreen(state: AppState) {
     var category by rememberSaveable { mutableStateOf(normalizeProfileCategory(profile.category)) }
     var company by rememberSaveable { mutableStateOf(profile.company) }
     var position by rememberSaveable { mutableStateOf(profile.position) }
-    var phone by rememberSaveable { mutableStateOf(profile.phone) }
+    var phone by rememberSaveable { mutableStateOf(formatPhoneInput(profile.phone)) }
     var bio by rememberSaveable { mutableStateOf(profile.bio) }
     var interests by rememberSaveable { mutableStateOf(profile.interests) }
     var portfolio by remember(profile.id) { mutableStateOf(profile.portfolio) }
@@ -165,7 +167,7 @@ fun EditProfileScreen(state: AppState) {
             ProfileSection("Контакты")
             SiriusTextField("Почта", profile.email, {}, placeholder = "name@example.com", enabled = false)
             Spacer(Modifier.height(8.dp))
-            SiriusTextField("Телефон", phone, { phone = it }, placeholder = "+7 (999) 123-45-67", keyboardType = KeyboardType.Phone)
+            SiriusTextField("Телефон", phone, { phone = formatPhoneInput(it) }, placeholder = "+7 (999)-123-45-67", keyboardType = KeyboardType.Phone)
 
             ProfileSection("О себе")
             SiriusTextField("", bio, { bio = it.take(600) }, placeholder = "Расскажите о своём опыте и интересах", singleLine = false)
@@ -707,7 +709,7 @@ fun ContactVisibilityScreen(state: AppState) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     WireText("Телефон", size = 15.sp, lineHeight = 19.sp, weight = FontWeight.Bold, color = SiriusColors.Ink, modifier = Modifier.weight(1f))
                     WireText(
-                        profile?.phone.orEmpty().ifBlank { "Не указан" },
+                        formatPhoneDisplay(profile?.phone.orEmpty()).ifBlank { "Не указан" },
                         size = 12.sp,
                         lineHeight = 15.sp,
                         color = SiriusColors.Muted,

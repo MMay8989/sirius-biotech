@@ -5007,6 +5007,7 @@ function buildCoreRecordCard(item) {
   } else if (feedback()) {
     text.append(el('h2', kind === 'questions' ? item.text : 'Оценка: ' + item.value + ' из 5'));
     text.append(el('p', [sessions.find(s => s.id === item.session_id)?.title || '', item.person_name, dateText(item.created_at || item.updated_at)].filter(Boolean).join(' · '), 'meta'));
+    if (kind === 'ratings' && item.comment) text.append(el('p', item.comment, 'meta'));
     if (kind === 'questions') {
       text.append(el('span', labels[item.status] || 'Вопрос получен', 'badge'));
       text.append(questionForm(item));

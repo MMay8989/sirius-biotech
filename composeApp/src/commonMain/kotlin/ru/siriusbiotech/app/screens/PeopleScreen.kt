@@ -65,6 +65,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.formatPhoneDisplay
 import ru.siriusbiotech.app.data.formatPortfolioFileSize
 import ru.siriusbiotech.app.data.Meeting
 import ru.siriusbiotech.app.data.Person
@@ -1232,7 +1233,7 @@ fun PersonDetailScreen(state: AppState, personId: String) {
                                 Spacer(Modifier.height(10.dp))
                             }
                             if (person.contactPhone.isNotBlank()) {
-                                InfoPair("Телефон", person.contactPhone)
+                                InfoPair("Телефон", formatPhoneDisplay(person.contactPhone))
                             }
                         }
                     }

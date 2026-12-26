@@ -2,6 +2,7 @@ package ru.siriusbiotech.app
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -11,6 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import android.media.ExifInterface
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
@@ -67,11 +71,69 @@ actual fun rememberPhotoPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
 
 @Composable
 actual fun rememberCameraPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val latestOnPicked by rememberUpdatedState(onPicked)
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-        latestOnPicked(bitmap?.let(::bitmapToPicked))
+    var pendingFile by remember { mutableStateOf<File?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val file = pendingFile
+        pendingFile = null
+        if (!success || file == null || !file.exists()) {
+            runCatching { file?.delete() }
+            latestOnPicked(null)
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = file.readBytes()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 3200 || bounds.outHeight / sample > 3200) sample *= 2
+                    val decoded = BitmapFactory.decodeByteArray(
+                        raw,
+                        0,
+                        raw.size,
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    ) ?: error("camera image")
+                    val rotation = runCatching {
+                        when (ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                            else -> 0f
+                        }
+                    }.getOrDefault(0f)
+                    val oriented = if (rotation != 0f) {
+                        val matrix = Matrix().apply { postRotate(rotation) }
+                        Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                    } else decoded
+                    val maxSide = 1600
+                    val scale = minOf(1f, maxSide.toFloat() / maxOf(oriented.width, oriented.height))
+                    val scaled = if (scale < 1f) {
+                        Bitmap.createScaledBitmap(
+                            oriented,
+                            (oriented.width * scale).roundToInt().coerceAtLeast(1),
+                            (oriented.height * scale).roundToInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else oriented
+                    val output = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 92, output)
+                    PickedPhoto(output.toByteArray(), "image/jpeg")
+                }.getOrNull().also { runCatching { file.delete() } }
+            }
+            latestOnPicked(picked)
+        }
     }
-    return { launcher.launch(null) }
+    return {
+        val dir = File(context.cacheDir, "shared/camera").apply { mkdirs() }
+        val photoFile = File(dir, "camera_${System.currentTimeMillis()}.jpg")
+        pendingFile = photoFile
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".files", photoFile)
+        launcher.launch(uri)
+    }
 }
 
 @Composable

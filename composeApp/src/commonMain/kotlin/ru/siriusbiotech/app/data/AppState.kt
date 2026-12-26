@@ -3100,6 +3100,7 @@ class AppState(private val repo: AppRepository) {
                     if (isGuest || profile == null) {
                         sessions = boot.sessions
                         posts = boot.posts
+                        people = boot.people
                         if (boot.partners.isNotEmpty()) partners = boot.partners
                         loadPartners()
                         val usedCache = repo.consumeCacheFallback() || !repo.isNetworkAvailable()
@@ -4831,6 +4832,18 @@ class AppState(private val repo: AppRepository) {
             }
             runCatching { repo.getSessionRating(sessionId) }.getOrNull()?.let { rating ->
                 sessionRatingsMap[sessionId] = rating
+            }
+        }
+    }
+
+    fun loadSessionRating(sessionId: String) {
+        if (sessionId.isBlank() || isGuest || profile == null) return
+        scope.launch {
+            runCatching { repo.getSessionRating(sessionId) }.getOrNull()?.let { loaded ->
+                val current = sessionRatingsMap[sessionId]
+                if (current == null || !current.isRated) {
+                    sessionRatingsMap[sessionId] = loaded
+                }
             }
         }
     }

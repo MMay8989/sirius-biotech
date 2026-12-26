@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.formatPhoneDisplay
 import ru.siriusbiotech.app.data.formatPortfolioFileSize
 import ru.siriusbiotech.app.data.UserProfile
 import ru.siriusbiotech.app.data.personCategory
@@ -292,7 +293,7 @@ fun ProfileScreen(state: AppState) {
                     Spacer(Modifier.height(10.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
                     Spacer(Modifier.height(10.dp))
-                    OwnInfoPair("Телефон", profile.phone.ifBlank { "+7 (999) 123-45-67" })
+                    OwnInfoPair("Телефон", formatPhoneDisplay(profile.phone).ifBlank { "+7 (999)-123-45-67" })
                 }
                 Spacer(Modifier.height(16.dp))
                 AppCard(

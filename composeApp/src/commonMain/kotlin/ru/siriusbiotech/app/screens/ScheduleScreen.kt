@@ -41,10 +41,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.siriusbiotech.app.currentMoscowDate
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.parseMoscowDateTimeMillis
+import ru.siriusbiotech.app.currentMoscowMillis
+import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.MapVenueData
 import ru.siriusbiotech.app.data.MapZone
 import ru.siriusbiotech.app.data.MainTab
@@ -238,6 +244,13 @@ private fun PersonalSchedule(state: AppState, date: String, compact: Boolean) {
     val groups = remember(state.sessions, state.favorites, state.meetings, state.people, date, me) {
         buildPersonalScheduleGroups(state, date, me)
     }
+    var nowMs by remember { mutableStateOf(currentMoscowMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000)
+            nowMs = currentMoscowMillis()
+        }
+    }
     var choiceGroup by remember { mutableStateOf<ScheduleGroup?>(null) }
     val displayed = groups.map { group ->
         val selectedKey = state.scheduleChoices[group.key]
@@ -251,10 +264,15 @@ private fun PersonalSchedule(state: AppState, date: String, compact: Boolean) {
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 14.dp)) {
             displayed.forEach { (group, entry) ->
+                val session = entry.sessionId?.let { id -> state.sessions.firstOrNull { it.id == id } }
+                val ended = !entry.isMeeting && session != null &&
+                    (parseMoscowDateTimeMillis(session.date, session.endTime)?.let { it <= nowMs } == true)
                 ScheduleTimelineRow(
+                    state = state,
                     entry = entry,
                     compact = compact,
                     hasSwitch = group.options.size > 1,
+                    ratingSession = if (ended) session else null,
                     onClick = {
                         if (entry.isMeeting) entry.meetingId?.let(state::openMeeting)
                         else entry.sessionId?.let(state::openSession)
@@ -549,6 +567,7 @@ private fun ProgramSchedule(state: AppState, date: String, compact: Boolean) {
                     meetingId = null,
                 )
                 ScheduleTimelineRow(
+                    state = state,
                     entry = entry,
                     compact = compact,
                     hasSwitch = false,
@@ -641,9 +660,11 @@ private fun FilterChips(
 
 @Composable
 private fun ScheduleTimelineRow(
+    state: AppState,
     entry: ScheduleEntry,
     compact: Boolean,
     hasSwitch: Boolean,
+    ratingSession: SessionItem? = null,
     onClick: () -> Unit,
     onSwitch: () -> Unit,
 ) {
@@ -737,6 +758,136 @@ private fun ScheduleTimelineRow(
                         )
                     }
                 }
+            }
+            if (ratingSession != null) {
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(SiriusColors.Line))
+                Spacer(Modifier.height(10.dp))
+                PastSessionRatingBlock(state = state, session = ratingSession, compact = compact)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PastSessionRatingBlock(
+    state: AppState,
+    session: SessionItem,
+    compact: Boolean,
+) {
+    val summary = state.sessionRatingsMap[session.id]
+    LaunchedEffect(session.id) { state.loadSessionRating(session.id) }
+    var draftStars by remember(session.id) { mutableStateOf(0) }
+    var draftComment by remember(session.id) { mutableStateOf("") }
+    var edited by remember(session.id) { mutableStateOf(false) }
+    LaunchedEffect(summary?.myStars, summary?.myComment) {
+        if (!edited && summary != null) {
+            draftStars = summary.myStars ?: 0
+            draftComment = summary.myComment
+        }
+    }
+    val activeStars = if (edited) draftStars else (summary?.myStars ?: 0)
+    val activeComment = if (edited) draftComment else (summary?.myComment ?: "")
+    Column(Modifier.fillMaxWidth()) {
+        WireText(
+            text = "Оцените прошедшую сессию",
+            size = if (compact) 12.sp else 12.5.sp,
+            lineHeight = if (compact) 15.sp else 16.sp,
+            weight = FontWeight.SemiBold,
+            color = SiriusColors.Ink,
+        )
+        Spacer(Modifier.height(5.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            (1..5).forEach { value ->
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(SiriusShape)
+                        .clickable {
+                            if (!edited) draftComment = summary?.myComment.orEmpty()
+                            edited = true
+                            draftStars = value
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (value <= activeStars) WireIcons.StarFilled else WireIcons.Star,
+                        contentDescription = "Оценка $value из 5",
+                        tint = if (value <= activeStars) SiriusColors.TealDark else SiriusColors.LineStrong,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp, max = 70.dp)
+                    .clip(SiriusShape)
+                    .background(SiriusColors.SoftBg)
+                    .border(1.5.dp, SiriusColors.Line, SiriusShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (activeComment.isEmpty()) {
+                    WireText(
+                        text = "Комментарий (по желанию)",
+                        size = 12.5.sp,
+                        lineHeight = 16.sp,
+                        color = SiriusColors.Placeholder,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                BasicTextField(
+                    value = activeComment,
+                    onValueChange = { text ->
+                        if (!edited) draftStars = summary?.myStars ?: 0
+                        edited = true
+                        draftComment = text.take(600)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 2,
+                    textStyle = TextStyle(
+                        fontFamily = AppFontFamily,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        color = SiriusColors.Ink,
+                    ),
+                    cursorBrush = SolidColor(SiriusColors.Teal),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            val canSend = activeStars in 1..5
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(SiriusShape)
+                    .background(if (canSend) SiriusColors.Dark else SiriusColors.SoftBg)
+                    .border(
+                        1.5.dp,
+                        if (canSend) SiriusColors.Dark else SiriusColors.Line,
+                        SiriusShape,
+                    )
+                    .clickable(enabled = canSend) {
+                        state.rateSession(session.id, activeStars, activeComment)
+                        edited = false
+                        draftStars = activeStars
+                        draftComment = activeComment
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = WireIcons.Check,
+                    contentDescription = "Отправить оценку",
+                    tint = if (canSend) Color.White else SiriusColors.Muted,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }

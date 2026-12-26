@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import ru.siriusbiotech.app.AppFontFamily
 import ru.siriusbiotech.app.data.AppState
+import ru.siriusbiotech.app.data.formatPhoneInput
 import ru.siriusbiotech.app.rememberPhotoPicker
 import ru.siriusbiotech.app.data.BIOPHARMA_INTERESTS
 import ru.siriusbiotech.app.data.ONBOARDING_CATEGORIES
@@ -704,9 +705,9 @@ fun OnboardingScreen(state: AppState) {
                         Spacer(Modifier.height(10.dp))
                         SiriusTextField(
                             label = "Телефон",
-                            value = state.draftPhone,
-                            onValueChange = { state.draftPhone = it },
-                            placeholder = "+7 (999) 123-45-67",
+                            value = formatPhoneInput(state.draftPhone),
+                            onValueChange = { state.draftPhone = formatPhoneInput(it) },
+                            placeholder = "+7 (999)-123-45-67",
                             onDark = true,
                             keyboardType = KeyboardType.Phone,
                         )

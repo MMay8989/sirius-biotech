@@ -37,7 +37,7 @@ val LocalSiriusColors = staticCompositionLocalOf<SiriusColorTokens> {
  * `DrawScope` / `Canvas` callers react cleanly when switching themes.
  */
 private val OurLightTokens = GeneratedTokens.LightColorTokens.copy(
-    canvas = Color(0xFFFBFCFC),
+    canvas = Color(0xFFF2F9F9),
     surface = Color(0xFFFFFFFF),
     surfaceElevated = Color(0xFFEEF2F2),
     surfaceMuted = Color(0xFFF8FAFA),
@@ -57,7 +57,7 @@ private val OurLightTokens = GeneratedTokens.LightColorTokens.copy(
     primarySoftStrong = Color(0xFFCFEDEE),
     onPrimary = Color(0xFFFFFFFF),
     onPrimarySoft = Color(0xFF005E62),
-    ctaBg = Color(0xFF2A3A3D),
+    ctaBg = Color(0xFF249BA0),
     ctaText = Color(0xFFFFFFFF),
     success = Color(0xFF4CBF64),
     successSoft = Color(0xFFE5EFEA),
@@ -85,7 +85,7 @@ private val OurLightTokens = GeneratedTokens.LightColorTokens.copy(
     chipBg = Color(0xFFFFFFFF),
     chipBorder = Color(0xFFCFD8D9),
     chipText = Color(0xFF748184),
-    chipSelectedBg = Color(0xFF2A3A3D),
+    chipSelectedBg = Color(0xFF249BA0),
     chipSelectedText = Color(0xFFFFFFFF),
     chatBubbleMineBg = Color(0xFF007377),
     chatBubbleMineText = Color(0xFFFFFFFF),

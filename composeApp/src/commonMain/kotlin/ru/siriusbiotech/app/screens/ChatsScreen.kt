@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.shadow
@@ -55,11 +57,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -794,58 +801,50 @@ internal fun ChatCircleButton(symbol: String, contentDescription: String, onClic
 @Composable
 private fun ChatMeetingPreview(meeting: Meeting, otherName: String, onClick: () -> Unit) {
     val accepted = meeting.status == "accepted"
-    AppCard(
-        onClick = onClick,
-        background = if (accepted) SiriusColors.OkBg else SiriusColors.WarnBg,
-        borderColor = if (accepted) Color(0xFFCFE3D8) else Color(0xFFE2D1B5),
-        padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(SiriusShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(SiriusShape)
-                    .background(if (accepted) SiriusColors.Surface.copy(alpha = 0.65f) else Color(0xFFFBF1E4)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = WireIcons.Calendar,
-                    contentDescription = null,
-                    tint = if (accepted) SiriusColors.OkInk else SiriusColors.Warn,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                WireText(
-                    text = meeting.title,
-                    size = 13.sp,
-                    lineHeight = 16.sp,
-                    weight = FontWeight.Bold,
-                    color = SiriusColors.Ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                WireText(
-                    text = "${meeting.dayLabel}, ${meeting.startClock}, ${meeting.location}",
-                    size = 11.5.sp,
-                    lineHeight = 15.sp,
-                    color = SiriusColors.Muted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = WireIcons.Calendar,
+            contentDescription = null,
+            tint = if (accepted) SiriusColors.OkInk else SiriusColors.Warn,
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
             WireText(
-                text = if (accepted) "Принята" else "Ожидает",
+                text = meeting.title,
+                size = 13.sp,
+                lineHeight = 16.sp,
+                weight = FontWeight.Bold,
+                color = SiriusColors.Ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            WireText(
+                text = "${meeting.dayLabel}, ${meeting.startClock}, ${meeting.location}",
                 size = 11.5.sp,
                 lineHeight = 15.sp,
-                weight = FontWeight.SemiBold,
-                color = if (accepted) SiriusColors.OkInk else SiriusColors.Warn,
-                maxLines = 1,
-                softWrap = false,
+                color = SiriusColors.Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+        Spacer(Modifier.width(8.dp))
+        WireText(
+            text = if (accepted) "Принята" else "Ожидает",
+            size = 11.5.sp,
+            lineHeight = 15.sp,
+            weight = FontWeight.SemiBold,
+            color = if (accepted) SiriusColors.OkInk else SiriusColors.Warn,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -892,6 +891,16 @@ internal fun ChatMessageBubble(
 ) {
     var menuOpen by remember(message.id) { mutableStateOf(false) }
     var receiptsOpen by remember(message.id) { mutableStateOf(false) }
+    var swipeDragging by remember(message.id) { mutableStateOf(false) }
+    var swipeDragX by remember(message.id) { mutableStateOf(0f) }
+    val swipeOffset by animateFloatAsState(
+        targetValue = if (swipeDragging) swipeDragX else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "messageSwipe",
+    )
+    val swipeDensity = LocalDensity.current
+    val swipeMaxPx = with(swipeDensity) { 76.dp.toPx() }
+    val swipeTriggerPx = with(swipeDensity) { 48.dp.toPx() }
     val compactPopup = LocalConfiguration.current.screenWidthDp < 360
     val menuWidth = 164.dp
     val receiptsWidth = if (compactPopup) 124.dp else 172.dp
@@ -907,16 +916,19 @@ internal fun ChatMessageBubble(
                 layoutDirection: androidx.compose.ui.unit.LayoutDirection,
                 popupContentSize: androidx.compose.ui.unit.IntSize,
             ): androidx.compose.ui.unit.IntOffset {
+                val inset = with(bubbleDensity) { 16.dp.roundToPx() }
                 val margin = with(bubbleDensity) { 10.dp.roundToPx() }
                 val gap = with(bubbleDensity) { 6.dp.roundToPx() }
-                val minX = margin
-                val maxX = (windowSize.width - popupContentSize.width - margin).coerceAtLeast(minX)
-                val rawX = if (own) anchorBounds.right - popupContentSize.width else anchorBounds.left
+                val cardW = (popupContentSize.width - inset * 2).coerceAtLeast(0)
+                val cardH = (popupContentSize.height - inset * 2).coerceAtLeast(0)
+                val minX = margin + inset
+                val maxX = (windowSize.width - cardW - margin - inset).coerceAtLeast(minX)
+                val rawX = if (own) anchorBounds.right - cardW else anchorBounds.left
                 val x = rawX.coerceIn(minX, maxX)
-                val maxY = (windowSize.height - popupContentSize.height - margin).coerceAtLeast(margin)
+                val maxY = (windowSize.height - cardH - margin - inset).coerceAtLeast(margin + inset)
                 val below = anchorBounds.bottom + gap
-                val y = if (below <= maxY) below else (anchorBounds.top - gap - popupContentSize.height).coerceAtLeast(margin)
-                return androidx.compose.ui.unit.IntOffset(x, y)
+                val cardY = if (below <= maxY) below else (anchorBounds.top - gap - cardH).coerceAtLeast(margin + inset)
+                return androidx.compose.ui.unit.IntOffset(x - inset, cardY - inset)
             }
         }
     }
@@ -961,16 +973,59 @@ internal fun ChatMessageBubble(
                 }
             }
             val shape = SiriusShape
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 300.dp)
-                    .clip(shape)
-                    .clickable(enabled = !message.pending && message.id > 0) { menuOpen = true }
-                    .background(if (own) SiriusColors.Dark else SiriusColors.Surface)
-                    .then(if (own) Modifier else Modifier.border(1.5.dp, SiriusColors.Line, shape))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-            Column {
+            Box(contentAlignment = Alignment.CenterEnd) {
+                if (swipeOffset < -2f) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(SiriusColors.TealTint),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = WireIcons.SendArrow,
+                            contentDescription = "Ответить",
+                            tint = SiriusColors.TealDark,
+                            modifier = Modifier.size(16.dp).rotate(180f),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 300.dp)
+                        .graphicsLayer { translationX = swipeOffset }
+                        .pointerInput(message.id) {
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    swipeDragging = true
+                                    swipeDragX = 0f
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    if (dragAmount < 0f || swipeDragX < 0f) {
+                                        change.consume()
+                                        swipeDragX = (swipeDragX + dragAmount).coerceIn(-swipeMaxPx, 0f)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val triggered = swipeDragX <= -swipeTriggerPx
+                                    swipeDragging = false
+                                    swipeDragX = 0f
+                                    if (triggered && !message.pending) onReply()
+                                },
+                                onDragCancel = {
+                                    swipeDragging = false
+                                    swipeDragX = 0f
+                                },
+                            )
+                        }
+                        .clip(shape)
+                        .clickable(enabled = !message.pending && message.id > 0) { menuOpen = true }
+                        .background(if (own) SiriusColors.Dark else SiriusColors.Surface)
+                        .then(if (own) Modifier else Modifier.border(1.5.dp, SiriusColors.Line, shape))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                Column {
                 if (message.replyPreview.isNotBlank()) {
                     Column(
                         modifier = Modifier
@@ -1140,50 +1195,53 @@ internal fun ChatMessageBubble(
                     }
                 }
             }
+            }
             if (menuOpen) {
                 androidx.compose.ui.window.Popup(
                     popupPositionProvider = menuProvider,
                     onDismissRequest = { menuOpen = false; receiptsOpen = false },
                     properties = androidx.compose.ui.window.PopupProperties(focusable = true),
                 ) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        if (isGroup && own) {
-                            if (receiptsOpen) {
-                                ReadReceiptsPopupCard(
-                                    readers = message.readBy,
-                                    modifier = Modifier.width(receiptsWidth).height(menuHeight),
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .width(receiptsWidth)
-                                        .height(menuHeight)
-                                        .clickable { menuOpen = false; receiptsOpen = false },
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        val shape = SiriusShape
-                        Column(
-                            modifier = Modifier
-                                .width(menuWidth)
-                                .height(menuHeight)
-                                .shadow(14.dp, shape)
-                                .clip(shape)
-                                .background(SiriusColors.Surface)
-                                .border(1.5.dp, SiriusColors.Line, shape)
-                                .padding(5.dp),
-                        ) {
-                            MessageMenuItem("Ответить") { menuOpen = false; receiptsOpen = false; onReply() }
-                            MessageMenuItem("Переслать") { menuOpen = false; receiptsOpen = false; onForward() }
+                    Box(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.Top) {
                             if (isGroup && own) {
-                                val label = "Прочитали (${message.readBy.size})"
-                                MessageMenuItem(label, active = receiptsOpen) { receiptsOpen = !receiptsOpen }
+                                if (receiptsOpen) {
+                                    ReadReceiptsPopupCard(
+                                        readers = message.readBy,
+                                        modifier = Modifier.width(receiptsWidth).height(menuHeight),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(receiptsWidth)
+                                            .height(menuHeight)
+                                            .clickable { menuOpen = false; receiptsOpen = false },
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
                             }
-                            if (own) {
-                                MessageMenuItem("Удалить", danger = true) { menuOpen = false; receiptsOpen = false; onDelete() }
-                            } else {
-                                MessageMenuItem("Пожаловаться", danger = true) { menuOpen = false; receiptsOpen = false; onReport() }
+                            val shape = SiriusShape
+                            Column(
+                                modifier = Modifier
+                                    .width(menuWidth)
+                                    .height(menuHeight)
+                                    .shadow(14.dp, shape)
+                                    .clip(shape)
+                                    .background(SiriusColors.Surface)
+                                    .border(1.5.dp, SiriusColors.Line, shape)
+                                    .padding(5.dp),
+                            ) {
+                                MessageMenuItem("Ответить") { menuOpen = false; receiptsOpen = false; onReply() }
+                                MessageMenuItem("Переслать") { menuOpen = false; receiptsOpen = false; onForward() }
+                                if (isGroup && own) {
+                                    val label = "Прочитали (${message.readBy.size})"
+                                    MessageMenuItem(label, active = receiptsOpen) { receiptsOpen = !receiptsOpen }
+                                }
+                                if (own) {
+                                    MessageMenuItem("Удалить", danger = true) { menuOpen = false; receiptsOpen = false; onDelete() }
+                                } else {
+                                    MessageMenuItem("Пожаловаться", danger = true) { menuOpen = false; receiptsOpen = false; onReport() }
+                                }
                             }
                         }
                     }
@@ -1374,13 +1432,16 @@ private fun ChatMenuButton(onClearChat: () -> Unit, onBlockUser: () -> Unit) {
                 layoutDirection: androidx.compose.ui.unit.LayoutDirection,
                 popupContentSize: androidx.compose.ui.unit.IntSize,
             ): androidx.compose.ui.unit.IntOffset {
+                val inset = with(density) { 14.dp.roundToPx() }
                 val margin = with(density) { 13.dp.roundToPx() }
                 val gap = with(density) { 6.dp.roundToPx() }
-                val maxX = (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin)
-                val x = (anchorBounds.right - popupContentSize.width).coerceIn(margin, maxX)
-                val maxY = (windowSize.height - popupContentSize.height - margin).coerceAtLeast(margin)
+                val cardW = (popupContentSize.width - inset * 2).coerceAtLeast(0)
+                val cardH = (popupContentSize.height - inset * 2).coerceAtLeast(0)
+                val maxX = (windowSize.width - cardW - margin - inset).coerceAtLeast(margin + inset)
+                val x = (anchorBounds.right - cardW).coerceIn(margin + inset, maxX)
+                val maxY = (windowSize.height - cardH - margin - inset).coerceAtLeast(margin + inset)
                 val y = (anchorBounds.bottom + gap).coerceAtMost(maxY)
-                return androidx.compose.ui.unit.IntOffset(x, y)
+                return androidx.compose.ui.unit.IntOffset(x - inset, y - inset)
             }
         }
     }
@@ -1393,30 +1454,32 @@ private fun ChatMenuButton(onClearChat: () -> Unit, onBlockUser: () -> Unit) {
                 properties = androidx.compose.ui.window.PopupProperties(focusable = true),
             ) {
                 val shape = SiriusShape
-                Column(
-                    modifier = Modifier
-                        .width(190.dp)
-                        .shadow(12.dp, shape)
-                        .clip(shape)
-                        .background(SiriusColors.Surface)
-                        .border(1.5.dp, SiriusColors.Line, shape)
-                        .padding(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().clip(SiriusShape).clickable {
-                            open = false
-                            onClearChat()
-                        }.padding(horizontal = 12.dp, vertical = 11.dp),
+                Box(Modifier.padding(14.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .width(190.dp)
+                            .shadow(12.dp, shape)
+                            .clip(shape)
+                            .background(SiriusColors.Surface)
+                            .border(1.5.dp, SiriusColors.Line, shape)
+                            .padding(5.dp),
                     ) {
-                        WireText("Очистить чат", size = 13.sp, lineHeight = 16.sp, weight = FontWeight.Medium, color = SiriusColors.Ink)
-                    }
-                    Box(
-                        modifier = Modifier.fillMaxWidth().clip(SiriusShape).clickable {
-                            open = false
-                            onBlockUser()
-                        }.padding(horizontal = 12.dp, vertical = 11.dp),
-                    ) {
-                        WireText("Заблокировать", size = 13.sp, lineHeight = 16.sp, weight = FontWeight.Medium, color = SiriusColors.Danger)
+                        Box(
+                            modifier = Modifier.fillMaxWidth().clip(SiriusShape).clickable {
+                                open = false
+                                onClearChat()
+                            }.padding(horizontal = 12.dp, vertical = 11.dp),
+                        ) {
+                            WireText("Очистить чат", size = 13.sp, lineHeight = 16.sp, weight = FontWeight.Medium, color = SiriusColors.Ink)
+                        }
+                        Box(
+                            modifier = Modifier.fillMaxWidth().clip(SiriusShape).clickable {
+                                open = false
+                                onBlockUser()
+                            }.padding(horizontal = 12.dp, vertical = 11.dp),
+                        ) {
+                            WireText("Заблокировать", size = 13.sp, lineHeight = 16.sp, weight = FontWeight.Medium, color = SiriusColors.Danger)
+                        }
                     }
                 }
             }
